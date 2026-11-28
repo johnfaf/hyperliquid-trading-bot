@@ -7,6 +7,7 @@ import pytest
 
 from scripts import capture_btc_entry_timing_shadow as shadow
 from scripts import run_btc_entry_timing_lab as runner
+from scripts import verify_btc_entry_timing_lab as verifier
 from src.backtest.candle_exit_replay import Bar, Decision
 from src.backtest.entry_timing_lab import (
     BAR_MS,
@@ -123,6 +124,16 @@ def test_uncertain_holdout_never_qualifies_an_empty_sample():
     result = holdout([], "wait_one", 0, 21 * DAY_MS)
     assert result["verdict"] == "insufficient_sample"
     assert result["cases"]["stress"]["wait_one"]["net"] is None
+
+
+def test_cross_runtime_verifier_requires_exact_discrete_decisions():
+    verifier.compare(
+        {"fills": 1, "pnl": -0.32}, {"fills": 1, "pnl": -0.320000000000002}
+    )
+    with pytest.raises(ValueError, match="fills"):
+        verifier.compare({"fills": 1}, {"fills": 2})
+    with pytest.raises(ValueError, match="pnl"):
+        verifier.compare({"pnl": -0.32}, {"pnl": -0.31})
 
 
 def test_shadow_records_real_arrival_time_and_does_not_replace_earlier_quote(

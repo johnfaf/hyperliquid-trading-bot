@@ -68,6 +68,11 @@ parameter selection:
 | Wait one candle | 26 / 26 | -$6.67 | 8 / 8 | -$3.30 |
 | Retracement limit | 26 / 20 | -$4.00 | 8 / 3 | -$0.95 |
 
+As a diagnostic, removing fees, funding, and slippage from the candle-open
+entries still produced losses: immediate entry was -$2.62 long and -$1.41
+short; waiting was -$0.21 long and -$1.34 short. These are not executable
+P&L estimates. They show that costs were not the only problem in this sample.
+
 Eight short opportunities are too few to assess a short strategy broadly.
 This result does not say that trading BTC long or short is inherently
 unprofitable; it rejects changing the entry timing of this particular rule
@@ -81,6 +86,8 @@ mkdir -p /private/btc-entry-study
 python -I -B scripts/run_btc_entry_timing_lab.py --state-dir /private/btc-entry-study --end 2026-11-28
 # With the original study.sqlite3 retained, reproduce without market requests:
 python -I -B scripts/run_btc_entry_timing_lab.py --state-dir /private/btc-entry-study --end 2026-11-28 --offline
+# Across different Python/NumPy versions, verify the sealed outputs without overwriting them:
+python -I -B scripts/verify_btc_entry_timing_lab.py --state-dir /private/btc-entry-study
 ```
 
 `latest.json` contains the comparison and decision. `opportunities.json`
