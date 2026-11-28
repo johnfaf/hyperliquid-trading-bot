@@ -1,0 +1,20 @@
+[Unit]
+Description=Record read-only BTC/ETH slow-trend research quotes
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/var/lib/hyperliquid-slow-trend-forward/closed
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=hl-trend-shadow
+StateDirectory=hyperliquid-slow-trend-forward
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /opt/hyperliquid-slow-trend-forward/current/scripts/run_slow_trend_forward.py --state-dir /var/lib/hyperliquid-slow-trend-forward
+TimeoutStartSec=145
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/srv/hyperliquid-bot -/etc/hyperliquid-bot -/etc/hyperliquid-stock-paper -/etc/hyperliquid-stock-drill -/var/lib/hyperliquid-stock-paper -/var/lib/hyperliquid-stock-drill -/var/lib/private/hyperliquid-stock-paper -/var/lib/private/hyperliquid-stock-drill

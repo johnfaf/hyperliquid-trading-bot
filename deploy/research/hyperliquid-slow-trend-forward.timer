@@ -1,0 +1,10 @@
+[Unit]
+Description=Capture prospective slow-trend quotes at four-hour boundaries
+
+[Timer]
+OnCalendar=*-*-* 00,04,08,12,16,20:00:12 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
