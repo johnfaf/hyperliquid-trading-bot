@@ -4,11 +4,8 @@ Adaptive Bot Detector
 Replaces hardcoded bot detection with a continuous probability scoring system.
 Each feature contributes a weighted probability rather than a binary signal.
 
-The final bot_probability (0.0 to 1.0) allows nuanced decisions:
-- < 0.3: Likely human
-- 0.3 - 0.6: Uncertain (monitor closely)
-- 0.6 - 0.85: Likely bot (exclude from strategy analysis, keep in DB)
-- > 0.85: Almost certainly bot (mark inactive)
+The bot_probability field is a heuristic (0.0 to 1.0), not proof of wallet
+identity. The configured threshold and hard cutoffs decide whether to flag it.
 
 This enables:
 1. Continuous scoring without binary thresholds
@@ -522,17 +519,14 @@ class AdaptiveBotDetector:
         """Build a human-readable explanation of the classification."""
         parts = []
 
-        # Probability category
-        if bot_probability < 0.3:
-            category = "Likely human"
-        elif bot_probability < 0.6:
-            category = "Uncertain"
-        elif bot_probability < 0.85:
-            category = "Likely bot"
+        if is_bot:
+            category = "Detector flagged"
+        elif bot_probability < 0.3:
+            category = "Low automation evidence"
         else:
-            category = "Almost certainly bot"
+            category = "Automation signals below flag threshold"
 
-        parts.append(f"{category} (prob={bot_probability:.2f})")
+        parts.append(f"{category} (score={bot_probability:.2f})")
 
         # Top signals
         top_signals = sorted(signals.items(), key=lambda x: x[1], reverse=True)[:3]
