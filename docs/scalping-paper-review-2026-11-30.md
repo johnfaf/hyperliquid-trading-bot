@@ -19,9 +19,11 @@ route: its ledger included seven BTC and two ETH closes, with a median
 The direct paper ledger recorded $7.98 of fees, $4.46 of modeled
 slippage, and $0.09 net funding credit. Recorded net already includes
 the modeled costs, so do not subtract them a second time. An additional
-16-basis-point round-trip stress left +$48.83 for all direct closes;
-that remains an exploratory figure because five of the eight lacked
-verifiable funding coverage.
+16-basis-point round-trip stress left +$48.83 for all direct closes,
+and -$6.92 without its best stressed close. Median modeled position
+notional was $1,102.26, so these totals are not directly comparable to
+the $75 breakout research sleeve. The figures remain exploratory
+because five of the eight lacked verifiable funding coverage.
 
 Only **three direct closes, net +$6.92**, met the existing exact rule
 version and cost-evidence checks. The older champion backtest recorded
