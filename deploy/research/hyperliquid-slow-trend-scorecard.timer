@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh slow trend scorecard and capture health
+
+[Timer]
+OnCalendar=*-*-* *:0/10:00 UTC
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

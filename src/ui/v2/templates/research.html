@@ -6,6 +6,44 @@
     <div><div class="desk-kicker">{{ icon("activity",15) }} Hyperliquid</div><h1>Research</h1><p class="desk-muted">Separate ledgers &middot; No live approval</p></div>
     <div class="desk-actions"><a class="text-sm text-sky-300 underline" href="/trades?scope=all">Trade review</a><a class="desk-icon-btn" href="/research" title="Refresh research" aria-label="Refresh research">{{ icon("refresh") }}</a></div>
   </header>
+  {% set quote_study = forward_shadow.get("quote_scorecard") if forward_shadow else none %}
+  {% if quote_study %}
+  <section class="desk-panel" id="btc-eth-quote-scorecard">
+    <div class="desk-panel-heading">
+      <div><h2>BTC and ETH breakout quotes</h2><p>{{ quote_study.state }}{% if quote_study.stale %} &middot; Stale report{% endif %}{% if quote_study.through_utc %} &middot; Through {{ quote_study.through_utc[:16]|replace("T"," ") }} UTC{% endif %}</p></div>
+      {{ badge("Research only") }}
+    </div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="BTC and ETH quoted breakout coverage and benchmark">
+      <table class="desk-table">
+        <thead><tr><th>Market</th><th>Quotes / due</th><th>Signals</th><th>Stressed closes</th><th>Quoted net</th><th>Stressed net</th><th>Matched lift</th><th>Review</th></tr></thead>
+        <tbody>
+        {% for coin, row in quote_study.markets.items() %}
+          <tr>
+            <th scope="row">{{ coin }}</th>
+            <td>{{ row.coverage.get("usable_books",0) }} / {{ row.coverage.get("expected_slots",0) }}</td>
+            <td>{{ row.coverage.get("signals",0) }}</td><td>{{ row.results.stress.priced_closes }}</td>
+            <td>{{ money(row.results.quoted.net_closed,true) if row.results.quoted.net_closed is not none else "Unmeasured" }}</td>
+            <td>{{ money(row.results.stress.net_closed,true) if row.results.stress.net_closed is not none else "Unmeasured" }}</td>
+            <td>{{ money(row.matched_lift,true) if row.matched_lift is not none else "Unmeasured" }} <small>{{ row.matched }} pairs</small></td>
+            <td>{{ row.verdict }}{% if row.unresolved_exit %}<br><small>Unresolved exit</small>{% endif %}
+                {% if row.awaiting_funding %}<br><small>{{ row.awaiting_funding }} awaiting funding</small>{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if quote_study.markets.values()|selectattr("results.quoted.attribution")|list %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Quoted fill cost attribution for priced closes">
+      <table class="desk-table"><thead><tr><th>Market</th><th>Midpoint move</th><th>Spread</th><th>Fees</th><th>Funding paid</th><th>Cash</th></tr></thead>
+        <tbody>{% for coin, row in quote_study.markets.items() %}
+        {% set cost = row.results.quoted.attribution %}
+        {% if cost %}<tr><th scope="row">{{ coin }}</th><td>{{ money(cost.mid_move,true) }}</td><td>{{ money(cost.spread_and_extra_cost) }}</td><td>{{ money(cost.fees) }}</td><td>{{ money(cost.funding,true) }}</td><td>{{ money(row.cash) }}</td></tr>{% endif %}
+        {% endfor %}</tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
   <section class="desk-panel" id="investment-scorecard">
     <div class="desk-panel-heading">
       <div><h2>Investment scorecard</h2>{% if investment %}<p>Paper book: {{ investment.week_start[:10] }} to {{ investment.week_end[:10] }} UTC (end exclusive)</p>{% endif %}</div>
@@ -137,7 +175,7 @@
   {% endif %}
   <section class="desk-panel">
     <div class="desk-panel-heading"><div><h2>BTC forward shadow</h2><p>24-hour channel breakout &middot; Separate $1,000 book</p></div>{{ badge("Simulation only") }}</div>
-    {% if not forward_shadow %}<div class="desk-empty compact"><p>Forward scorecard unavailable.</p></div>
+    {% if not forward_shadow or forward_shadow.legacy_unavailable %}<div class="desk-empty compact"><p>Forward scorecard unavailable.</p></div>
     {% else %}
     <p class="desk-muted desk-research-status">{{ forward_shadow.state }}{% if forward_shadow.stale %} &middot; Stale report{% endif %}<br>{{ forward_shadow.start[:16]|replace("T", " ") }} to {{ forward_shadow.end[:16]|replace("T", " ") }} UTC</p>
     {% if forward_shadow.results %}

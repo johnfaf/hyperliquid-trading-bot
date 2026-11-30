@@ -56,3 +56,26 @@ result is expected to be unmeasured until an entry and its scheduled exit
 are both observed and funding reconciles. `--probe` checks the public
 endpoints without writing any research row. At study end the service
 stops collecting and writes a `closed` marker.
+
+## Matched Scorecard
+
+The separately armed scorecard reads the collector ledger in read-only mode
+and is published on the authenticated **Research** dashboard. If the
+collector has already started, use `--arm --next-slot` to freeze a new
+prospective tranche. Decisions before that boundary are deliberately
+excluded from both the scored sample and the controls.
+
+Match each entry, before inspecting outcomes, to an earlier neutral
+decision for the same asset in the same four-hour UTC slot and trend
+direction. Require a similar trailing candle range, an observed book
+at both ends, and a full 48-hour control ending strictly before the entry.
+The control cannot reuse or overlap a previous control or signal window.
+Apply the same quoted execution, fees, funding, and stress to both legs.
+
+Review requires 30 stressed closes, 20 priced pairs, and at least 95%
+coverage of decisions and usable books. Net without the top winner must
+beat cash, and exploratory lower bands for net and matched lift must
+both be positive. Missing data and unresolved exits prevent a pass.
+The dashboard publisher sends one deduplicated, research-only Telegram
+alert for a missing capture window or unresolved scheduled exit.
+Neither a passing score nor a notification can authorize an order.

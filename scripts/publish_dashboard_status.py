@@ -695,6 +695,54 @@ def send_telegram(config: Path, message: str) -> bool:
         return json.load(response).get("ok") is True
 
 
+def slow_trend_scorecard(path: Path, now: datetime) -> dict | None:
+    result = load_object(path, max_bytes=16_384)
+    if (result.get("protocol") != "slow_trend_forward_scorecard_v1"
+            or result.get("paper_approval") is not False or result.get("live_approval") is not False
+            or not isinstance(result.get("markets"), dict) or set(result["markets"]) != {"BTC", "ETH"}
+            or not all(isinstance(row, dict) and isinstance(row.get("results"), dict) for row in result["markets"].values())):
+        return None
+    try:
+        reported = datetime.fromisoformat(result["reported_utc"])
+        if not 0 <= (now - reported).total_seconds() <= 25 * 60:
+            return {**result, "stale": True, "alerts": []}
+    except (KeyError, ValueError, TypeError):
+        return None
+    return result
+
+
+def notify_slow_trend(score: dict | None, config: Path, state: Path) -> str:
+    reasons = {"capture_gap": "missing decision or quote", "unresolved_exit": "scheduled exit quote unresolved"}
+    if not score or score.get("stale"):
+        return "quiet"
+    previous = load_object(state, max_bytes=256_000)
+    reservation = previous.get("reserved")
+    seen = {x for x in (reservation if isinstance(reservation, list) else []) if isinstance(x, str)}
+    alerts = {}
+    items = score.get("alerts")
+    for item in (items if isinstance(items, list) else []):
+        if not isinstance(item, dict):
+            continue
+        ident, coin, kind, at = (item.get(k) for k in ("id", "coin", "kind", "utc"))
+        if (not isinstance(ident, str) or ident in seen or coin not in ("BTC", "ETH")
+                or not isinstance(kind, str) or kind not in reasons
+                or not re.fullmatch(rf"{coin}:{kind}:[0-9]{{10,15}}", ident)
+                or not isinstance(at, str) or not re.fullmatch(r"[0-9T:+-]{20,28}", at)):
+            continue
+        alerts[ident] = f"{coin}: {reasons[kind]} ({at})"
+    if not alerts:
+        return "quiet"
+    # A timed publisher might lose Telegram's response after acceptance.
+    # Keep a durable claim instead of sending the same incident again.
+    try:
+        publish(state, {"reserved": sorted(seen | alerts.keys())}, mode=0o600)
+        if send_telegram(config, "Slow-trend research only; no broker orders:\n" + "\n".join(alerts.values())):
+            return "sent"
+    except Exception:
+        pass
+    return "delivery_unavailable"
+
+
 def maybe_alert(snapshot: dict, config: Path, state_path: Path, *, now: datetime) -> str:
     reason = stock_alert(snapshot, now)
     if reason is None:
@@ -735,6 +783,7 @@ def main() -> None:
     parser.add_argument("--stock-reconciliation", type=Path, default=Path("/var/lib/hyperliquid-stock-paper/broker-reconciliation.json"))
     parser.add_argument("--isolated-stock-drill", type=Path, default=Path("/var/lib/hyperliquid-stock-drill/verified.json"))
     parser.add_argument("--investment-dir", type=Path)
+    parser.add_argument("--slow-trend-scorecard", type=Path, default=Path("/var/lib/hyperliquid-slow-trend-scorecard/latest.json"))
     parser.add_argument("--monthly-ops-usd", type=float)
     args = parser.parse_args()
     if bool(args.paper_db) != bool(args.copy_report_dir):
@@ -804,8 +853,15 @@ def main() -> None:
                 )
             except (sqlite3.Error, ValueError, OSError):
                 snapshot["investment"] = None
+    slow_trend = slow_trend_scorecard(args.slow_trend_scorecard, now)
+    if slow_trend:
+        forward_shadow = snapshot.get("forward_shadow") or {"legacy_unavailable": True}
+        snapshot["forward_shadow"] = {**forward_shadow, "quote_scorecard": slow_trend}
     publish(args.output, snapshot)
     if args.telegram_env and args.alert_state:
+        delivery = notify_slow_trend(slow_trend, args.telegram_env, args.alert_state.with_name("slow-trend-alerts.json"))
+        if delivery in {"sent", "delivery_unavailable"}:
+            print("Slow trend research:", delivery)
         delivery = notify_storage(storage, args.telegram_env, args.alert_state.with_name("storage-alerts.json"), now)
         if delivery in {"sent", "delivery_unavailable"}:
             print("VPS storage:", delivery)

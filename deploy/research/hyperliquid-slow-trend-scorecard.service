@@ -1,0 +1,17 @@
+[Unit]
+Description=Publish preregistered slow trend research evidence
+
+[Service]
+Type=oneshot
+StateDirectory=hyperliquid-slow-trend-scorecard
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /opt/hyperliquid-slow-trend-scorecard/current/scripts/build_slow_trend_scorecard.py --ledger /var/lib/hyperliquid-slow-trend-forward/observations.sqlite3 --state-dir /var/lib/hyperliquid-slow-trend-scorecard
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/srv/hyperliquid-bot -/etc/hyperliquid-bot -/etc/hyperliquid-stock-paper -/etc/hyperliquid-stock-drill
+TimeoutStartSec=50
+UMask=0077

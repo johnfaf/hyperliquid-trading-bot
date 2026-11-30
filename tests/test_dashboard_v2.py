@@ -73,6 +73,28 @@ def test_index_serves_dashboard_when_no_token_configured(client):
     assert 'href="/settings"' in r.text
 
 
+def test_quote_scorecard_is_private_and_renders_unmeasured_vals(client, monkeypatch):
+    from src.backtest.slow_trend_scorecard import score_coin, BAR
+    from src.learning import promotion_review, strategy_evidence
+    from src.ui.v2.routers import pages
+
+    market, _ = score_coin({}, {}, BAR, 0, 50*BAR)
+    monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "research-test")
+    monkeypatch.setattr(pages, "host_status", lambda *_: {"forward_shadow": {
+        "legacy_unavailable": True, "quote_scorecard": {
+            "state": "Awaiting first capture", "markets": {"BTC": market, "ETH": market},
+        },
+    }})
+    monkeypatch.setattr(strategy_evidence, "scorecard", lambda *a, **k: {"available": False})
+    monkeypatch.setattr(promotion_review, "review", lambda *_: [])
+    assert client.get("/research", follow_redirects=False).status_code == 303
+    assert client.post("/api/auth/login", data={"token": "research-test"}, follow_redirects=False).status_code == 303
+    page = client.get("/research")
+    assert page.status_code == 200
+    assert 'id="btc-eth-quote-scorecard"' in page.text
+    assert "Unmeasured" in page.text and "Awaiting first capture" in page.text
+
+
 def test_dashboard_responses_include_timing_header(client):
     r = client.get("/api/health")
     assert r.status_code == 200
