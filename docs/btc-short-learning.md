@@ -7,6 +7,7 @@ The learner tests one change in shadow: skipping an already-approved direct BTC 
 - The winner and its training sample are sealed once. For 90 days, the learner saves keep-or-skip receipts only for newly opened paper trades on the same rule, observed while still open and within five minutes of entry. Missing observations are not reconstructed. Paired scoring requires the same original score and a verified later close. An unchanged cohort, seven-day settlement window, minimum trade counts, and 95% coverage are required before a human review can be recommended. Changing rules does not start a new trial automatically.
 
 On the VPS, `hyperliquid-btc-short-learning.timer` runs the read-only learner each minute. The private `/var/lib/hyperliquid-btc-short-learning` directory holds the verified dataset, trial ledger, and aggregate report. Only aggregate status is shown on the authenticated Research page.
+The service keeps the main paper database file mounted read-only and uses a read-only SQLite connection. SQLite can recreate its WAL/SHM files when no trading connection is open.
 
 ## Copy-wallet evidence
 

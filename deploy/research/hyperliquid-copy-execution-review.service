@@ -10,6 +10,9 @@ NoNewPrivileges=yes
 PrivateNetwork=yes
 PrivateTmp=yes
 ProtectSystem=strict
+# SQLite may recreate WAL/SHM sidecars after the last connection closes.
+ReadWritePaths=/srv/hyperliquid-bot/paper
+ReadOnlyPaths=/srv/hyperliquid-bot/paper/bot.db
 ProtectHome=yes
 InaccessiblePaths=-/etc/hyperliquid-bot -/etc/hyperliquid-stock-paper -/etc/hyperliquid-stock-drill -/srv/hyperliquid-bot/rollbacks
 RestrictAddressFamilies=AF_UNIX

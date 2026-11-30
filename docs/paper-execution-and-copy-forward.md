@@ -80,6 +80,9 @@ not relabeled.
 
 The isolated `hyperliquid-copy-execution-review.timer` refreshes the
 aggregate every 15 minutes. It needs no exchange connection and cannot
-write to the paper ledger. The funnel can report without new telemetry, but
+change the paper ledger through SQLite. Its connection uses `mode=ro`,
+and the service mounts the main database file read-only. SQLite can still
+maintain its WAL/SHM files in the parent directory between trading cycles.
+The funnel can report without new telemetry, but
 group measurement starts only after the worker that writes receipts is
 deployed. The original 28-day paired study remains frozen.
