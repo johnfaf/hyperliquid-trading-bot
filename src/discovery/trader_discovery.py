@@ -693,9 +693,10 @@ class TraderDiscovery:
             bot_score = self._get_bot_score(fills, positions, trade_analysis)
         else:
             try:
+                from src.core import clock_provider
                 from src.discovery.wallet_automation_evidence import detector_receipt
                 detector_evidence = detector_receipt(bot_result, _detector.threshold, len(fills))
-                detector_evidence["observed_utc"] = datetime.now(timezone.utc).isoformat()
+                detector_evidence["observed_utc"] = clock_provider.utc_now().isoformat()
             except Exception:
                 detector_evidence = {"method": "adaptive_receipt_unavailable"}
                 logger.warning("Adaptive detector result could not be recorded", exc_info=True)

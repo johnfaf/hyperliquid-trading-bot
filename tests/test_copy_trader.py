@@ -565,7 +565,9 @@ def test_new_copy_receipt_is_captured_before_pause_without_using_missing_mid(mon
 
     ct = CopyTrader()
     address = "0x" + "a" * 40
-    ct._position_cache_ts[address] = time.time() - 10
+    observed_at = route.clock_provider.utc_now()
+    monkeypatch.setattr(route.clock_provider, "utc_now", lambda: observed_at)
+    ct._position_cache_ts[address] = observed_at.timestamp() - 10
     monkeypatch.setattr(ct, "_subbook_passes", lambda *_: True)
     signal, = ct._detect_position_changes(
         address, {}, {"BTC": {"side": "long", "size": 1, "entry_price": 50000, "leverage": 2}},
@@ -573,6 +575,7 @@ def test_new_copy_receipt_is_captured_before_pause_without_using_missing_mid(mon
     )
     receipt = signal["copy_observation"]
     assert receipt["recent_poll"] and receipt["observed_mid"] is None
+    assert receipt["observed_utc"] == observed_at.isoformat()
     assert receipt["source_ref"] == 50000 and receipt["wallet"] == {}
     monkeypatch.setattr(route.db, "get_paper_account", lambda: {"balance": 1000})
     monkeypatch.setattr(route.db, "get_open_paper_trades", lambda: [])

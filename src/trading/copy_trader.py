@@ -18,6 +18,7 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
+from src.core import clock_provider
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
@@ -721,7 +722,7 @@ class CopyTrader:
             return []
 
         # Evict stale cache entries
-        now = time.time()
+        now = clock_provider.unix_now()
         active_addrs = {t["address"] for t in traders}
         stale = [
             addr for addr, ts in self._position_cache_ts.items()
@@ -827,7 +828,7 @@ class CopyTrader:
             })
             try:
                 prior_poll = self._position_cache_ts.get(address)
-                detected = datetime.now(timezone.utc)
+                detected = clock_provider.utc_now()
                 signals[-1]["copy_observation"] = {
                     "observed_utc": detected.isoformat(),
                     "wallet": copy_wallet_receipt(trader.get("metadata")),
