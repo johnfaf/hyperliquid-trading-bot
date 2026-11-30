@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh copy execution evidence every fifteen minutes
+
+[Timer]
+OnCalendar=*-*-* *:00,15,30,45:40 UTC
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

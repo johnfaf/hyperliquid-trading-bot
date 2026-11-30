@@ -106,6 +106,9 @@ def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, 
             "training_ready_rows": 3, "minimum_training_rows": 30, "reference_notional": 75.,
             "copy_wallet_review": {"available": True, "active": 12, "coverage": {"capped": 5}},
         },
+        "copy_execution": {"window_days": 7, "events": 0, "intake": {
+            "attempts": 203, "performance_guard": 203, "paper_links": 0,
+        }},
     }})
     monkeypatch.setattr(strategy_evidence, "scorecard", lambda *a, **k: {"available": False})
     monkeypatch.setattr(promotion_review, "review", lambda *_: [])
@@ -120,6 +123,9 @@ def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, 
     assert page.status_code == 200
     assert 'id="btc-short-learning"' in page.text and 'id="copy-wallet-evidence"' in page.text
     assert "No challenger locked. Forward comparison unmeasured." in page.text
+    assert 'id="copy-execution-review"' in page.text
+    assert "No point-in-time wallet receipts." in page.text
+    assert "Blocked by performance guard" in page.text
     directory = client.get("/traders")
     assert directory.status_code == 200 and "Automation evidence" in directory.text
     assert "Unverified" in directory.text and ">HUMAN<" not in directory.text

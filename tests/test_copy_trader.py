@@ -560,6 +560,36 @@ def test_execute_rejects_truncated_hex_source_before_firewall(monkeypatch, caplo
     assert "truncated_source_trader_address" in caplog.text
 
 
+def test_new_copy_receipt_is_captured_before_pause_without_using_missing_mid(monkeypatch):
+    from src.trading import copy_trader as route
+
+    ct = CopyTrader()
+    address = "0x" + "a" * 40
+    ct._position_cache_ts[address] = time.time() - 10
+    monkeypatch.setattr(ct, "_subbook_passes", lambda *_: True)
+    signal, = ct._detect_position_changes(
+        address, {}, {"BTC": {"side": "long", "size": 1, "entry_price": 50000, "leverage": 2}},
+        {"win_rate": .7, "metadata": '{"bot_score":0}'}, {},
+    )
+    receipt = signal["copy_observation"]
+    assert receipt["recent_poll"] and receipt["observed_mid"] is None
+    assert receipt["source_ref"] == 50000 and receipt["wallet"] == {}
+    monkeypatch.setattr(route.db, "get_paper_account", lambda: {"balance": 1000})
+    monkeypatch.setattr(route.db, "get_open_paper_trades", lambda: [])
+    monkeypatch.setattr(route.hl, "get_all_mids", lambda: {})
+    monkeypatch.setattr(ct, "_refresh_copy_guardrail_status", lambda: {"status": "blocked", "reason": "test guard"})
+    monkeypatch.setattr(ct, "_open_copy_trade", MagicMock(side_effect=AssertionError("guard bypassed")))
+    monkeypatch.setattr(route.decision_journal, "record_decision_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(route.decision_journal, "record_stage_event", observed := MagicMock())
+    monkeypatch.setattr(ct, "_journal_entry_result", rejected := MagicMock())
+    assert ct.execute_copy_signals([signal]) == []
+    observed.assert_called_once()
+    assert observed.call_args.kwargs["stage"] == route.COPY_OBSERVATION
+    assert observed.call_args.kwargs["metadata"] == receipt
+    assert rejected.call_args.args[-1] == "test guard"
+    ct._open_copy_trade.assert_not_called()
+
+
 def test_open_copy_trade_logs_sizer_fallback(monkeypatch, caplog):
     class BrokenSizer:
         pass

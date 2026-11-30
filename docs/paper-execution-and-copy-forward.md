@@ -50,3 +50,36 @@ connection and public market data. It writes its own ledger under
 `/var/lib/hyperliquid-copy-forward`, with model receipts in `trace.json`.
 It does not alter the frozen SPY or BTC study, production filters, or
 broker execution. The prior weekly fixed-fill attribution remains separate.
+
+## Copy execution evidence
+
+The authenticated Research page includes a rolling seven-day decision funnel.
+It counts journal evaluations, not unique marketplace opportunities. The
+reported performance-guard count is the journal's explicit recent copy
+underperformance rejection, not a wallet-classification decision.
+
+For new-position signals only, the copy worker records the discovery receipt
+and reference prices before the normal gates run. Classification uses only
+the adaptive receipt available then, no more than seven days old. Except for
+explicit detector flags, capped, thin, or low-confidence history stays
+unverified. Golden-wallet signals, flips, scale-ins, and older signals are
+not relabeled.
+
+- Wallet-to-mid measures adverse price drift from the source position's
+  average entry to the observed mid, and only after a recent successful
+  prior poll. Neither the source average nor the mid is a confirmed fill.
+- Mid-to-paper and detection-to-paper require an exact paper link. The delay
+  is internal processing time, not time since the source wallet traded. Paper
+  copy paths can book the input price with no explicit slippage.
+- Net and stressed net require timely receipts, uniquely linked ordinary
+  closes, and verified cost arithmetic and funding. Results are normalized
+  to $75 entry notional and separately stressed by 16 basis points round
+  trip. Missing observations stay unmeasured, never zero. These groups are
+  descriptive; they do not rank sources, establish causation, or approve
+  copy eligibility changes.
+
+The isolated `hyperliquid-copy-execution-review.timer` refreshes the
+aggregate every 15 minutes. It needs no exchange connection and cannot
+write to the paper ledger. The funnel can report without new telemetry, but
+group measurement starts only after the worker that writes receipts is
+deployed. The original 28-day paired study remains frozen.

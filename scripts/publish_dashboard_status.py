@@ -755,6 +755,19 @@ def btc_short_learning_status(path: Path, now: datetime) -> dict | None:
     return {**study, "stale": not 0 <= age <= 180}
 
 
+def copy_execution_status(path: Path, now: datetime) -> dict | None:
+    study = load_object(path, max_bytes=8192)
+    if (study.get("protocol") != "copy_execution_review_v1" or study.get("paper_approval") is not False
+            or study.get("live_approval") is not False or not isinstance(study.get("intake"), dict)
+            or not isinstance(study.get("groups"), list) or len(study["groups"]) != 4):
+        return None
+    try:
+        age = (now - datetime.fromisoformat(study["reported_utc"])).total_seconds()
+    except (TypeError, ValueError, KeyError):
+        return None
+    return {**study, "stale": not 0 <= age <= 20 * 60}
+
+
 def maybe_alert(snapshot: dict, config: Path, state_path: Path, *, now: datetime) -> str:
     reason = stock_alert(snapshot, now)
     if reason is None:
@@ -797,6 +810,7 @@ def main() -> None:
     parser.add_argument("--investment-dir", type=Path)
     parser.add_argument("--slow-trend-scorecard", type=Path, default=Path("/var/lib/hyperliquid-slow-trend-scorecard/latest.json"))
     parser.add_argument("--btc-short-learning", type=Path, default=Path("/var/lib/hyperliquid-btc-short-learning/latest.json"))
+    parser.add_argument("--copy-execution-review", type=Path, default=Path("/var/lib/hyperliquid-copy-execution-review/latest.json"))
     parser.add_argument("--monthly-ops-usd", type=float)
     args = parser.parse_args()
     if bool(args.paper_db) != bool(args.copy_report_dir):
@@ -868,9 +882,11 @@ def main() -> None:
                 snapshot["investment"] = None
     slow_trend = slow_trend_scorecard(args.slow_trend_scorecard, now)
     learning = btc_short_learning_status(args.btc_short_learning, now)
-    if slow_trend or learning:
+    copy_execution = copy_execution_status(args.copy_execution_review, now)
+    if slow_trend or learning or copy_execution:
         forward_shadow = snapshot.get("forward_shadow") or {"legacy_unavailable": True}
-        snapshot["forward_shadow"] = {**forward_shadow, "quote_scorecard": slow_trend, "btc_short_learning": learning}
+        snapshot["forward_shadow"] = {**forward_shadow, "quote_scorecard": slow_trend,
+                                      "btc_short_learning": learning, "copy_execution": copy_execution}
     publish(args.output, snapshot)
     if args.telegram_env and args.alert_state:
         delivery = notify_slow_trend(slow_trend, args.telegram_env, args.alert_state.with_name("slow-trend-alerts.json"))

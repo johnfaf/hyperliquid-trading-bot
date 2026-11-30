@@ -1,0 +1,17 @@
+[Unit]
+Description=Report copy decisions and wallet evidence without execution access
+
+[Service]
+Type=oneshot
+StateDirectory=hyperliquid-copy-execution-review
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /opt/hyperliquid-copy-execution-review/current/scripts/run_copy_execution_review.py --paper-db /srv/hyperliquid-bot/paper/bot.db --output /var/lib/hyperliquid-copy-execution-review/latest.json
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/hyperliquid-bot -/etc/hyperliquid-stock-paper -/etc/hyperliquid-stock-drill -/srv/hyperliquid-bot/rollbacks
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=20
+UMask=0077

@@ -119,6 +119,36 @@
     <div class="desk-decision-empty">{{ replay.omitted_copy.base.n }} copy closes omitted &middot; {{ replay.carry_in_copy_closes }} carry-in copy closes kept &middot; {{ replay.open_at_end }} unscored at cutoff &middot; +{{ replay.extra_roundtrip_bps }} bps stress.<br>No replacement trades or reallocation modeled.</div>
   </section>
   {% endif %}
+  {% set copy_exec = forward_shadow.get("copy_execution") if forward_shadow else none %}
+  {% if copy_exec %}
+  <section class="desk-panel" id="copy-execution-review">
+    <div class="desk-panel-heading"><div><h2>Copy execution evidence</h2><p>Last {{ copy_exec.window_days }} days{% if copy_exec.stale %} &middot; Stale report{% endif %}</p></div>{{ badge("Paper only") }}</div>
+    <div class="desk-kpis">
+      <div><span>Copy evaluations</span><strong>{{ copy_exec.intake.attempts }}</strong></div>
+      <div><span>Blocked by performance guard</span><strong>{{ copy_exec.intake.performance_guard }}</strong></div>
+      <div><span>Decisions linked to paper</span><strong>{{ copy_exec.intake.paper_links }}</strong></div>
+      <div><span>New-position evidence receipts</span><strong>{{ copy_exec.events }}</strong></div>
+    </div>
+    {% if copy_exec.events %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Paper copy execution by wallet evidence group">
+      <table class="desk-table">
+        <thead><tr><th>Wallet evidence</th><th>Attempts / wallets</th><th>Wallet to mid</th><th>Mid to paper</th><th>Internal delay</th><th>Verified closes</th><th>Net / stressed net</th></tr></thead>
+        <tbody>{% for row in copy_exec.groups %}<tr>
+          <th scope="row">{{ row.group }}</th><td>{{ row.attempts }} / {{ row.wallets }}</td>
+          <td>{{ "%+.1f bps"|format(row.source_bps) ~ " (" ~ row.source_n ~ ")" if row.source_bps is not none else "Unmeasured" }}</td>
+          <td>{{ "%+.1f bps"|format(row.paper_bps) ~ " (" ~ row.paper_n ~ ")" if row.paper_bps is not none else "Unmeasured" }}</td>
+          <td>{{ "%.1f s"|format(row.delay_s) ~ " (" ~ row.delay_n ~ ")" if row.delay_s is not none else "Unmeasured" }}</td>
+          <td>{{ row.verified_closes }} / {{ row.closed }}</td>
+          <td>{{ money(row.net,true) }} / {{ money(row.stressed_net,true) }}</td>
+        </tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    <div class="desk-decision-empty">Median drift and delay (sample count). Paper P&amp;L normalized to $75 per entry, with a 16 bps stress scenario.</div>
+    {% else %}
+    <div class="desk-empty compact"><p>No point-in-time wallet receipts. Delay, drift and P&amp;L by wallet group are unmeasured.</p></div>
+    {% endif %}
+  </section>
+  {% endif %}
   <section class="desk-panel" id="copy-forward">
     <div class="desk-panel-heading"><div><h2>Forward copy comparison</h2><p>BTC, ETH and SOL &middot; Two independent simulated books</p></div>{{ badge("Research only") }}</div>
     {% if not copy_forward %}<div class="desk-empty compact"><p>Forward comparison unavailable.</p></div>

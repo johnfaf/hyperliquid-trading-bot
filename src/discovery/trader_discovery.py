@@ -695,6 +695,7 @@ class TraderDiscovery:
             try:
                 from src.discovery.wallet_automation_evidence import detector_receipt
                 detector_evidence = detector_receipt(bot_result, _detector.threshold, len(fills))
+                detector_evidence["observed_utc"] = datetime.now(timezone.utc).isoformat()
             except Exception:
                 detector_evidence = {"method": "adaptive_receipt_unavailable"}
                 logger.warning("Adaptive detector result could not be recorded", exc_info=True)

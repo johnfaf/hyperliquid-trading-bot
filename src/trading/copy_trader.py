@@ -22,6 +22,7 @@ from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
 from src.data import hyperliquid_client as hl
+from src.discovery.wallet_automation_evidence import COPY_OBSERVATION, copy_wallet_receipt
 from src.analysis.trade_analytics import evaluate_source_policy, evaluate_side_source_policy
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal, signal_from_copy_trade
 from src.signals.decision_firewall import DecisionFirewall
@@ -30,7 +31,7 @@ from src.signals.kelly_sizing import KellySizer
 from src.trading.trade_memory import TradeMemory
 from src.trading.portfolio_rotation import PortfolioRotationManager
 from src.trading.paper_risk import size_for_planned_stop
-from src.trading.trade_decision_memory import COPY_REASONS, entry_memory
+from src.trading.trade_decision_memory import COPY_REASONS, entry_memory, number
 from src.signals.calibration import (
     CalibrationTracker,
     bucket_regime as _calibration_bucket_regime,
@@ -824,6 +825,18 @@ class CopyTrader:
                 "confidence": self._calculate_signal_confidence("copy_open", win_rate),
                 "confidence_inputs": {**confidence_inputs, "signal_type": "copy_open"},
             })
+            try:
+                prior_poll = self._position_cache_ts.get(address)
+                detected = datetime.now(timezone.utc)
+                signals[-1]["copy_observation"] = {
+                    "observed_utc": detected.isoformat(),
+                    "wallet": copy_wallet_receipt(trader.get("metadata")),
+                    "source_ref": number(pos.get("entry_price")),
+                    "observed_mid": number(mids.get(coin)),
+                    "recent_poll": prior_poll is not None and 0 <= detected.timestamp() - prior_poll <= 600,
+                }
+            except Exception:
+                logger.warning("Copy decision observation unavailable", exc_info=True)
 
         # Positions closed by the trader (they exited)
         for coin in old_coins - new_coins:
@@ -1147,6 +1160,14 @@ class CopyTrader:
                         trade_signal, regime_data=regime_data, account_balance=account.get("balance"),
                         metadata={"copy_signal_type": signal["type"]},
                     )
+                    if signal["type"] == "copy_open" and isinstance(signal.get("copy_observation"), dict):
+                        try:
+                            decision_journal.record_stage_event(
+                                signal["decision_id"], stage=COPY_OBSERVATION, status="observed",
+                                metadata=signal["copy_observation"],
+                            )
+                        except Exception:
+                            logger.warning("Copy decision observation could not be journaled", exc_info=True)
                     decision_coverage.bind_signal(ref, trade_signal)
 
                     def reject(reason):
