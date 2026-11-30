@@ -1,0 +1,17 @@
+[Unit]
+Description=Score verified BTC short paper outcomes without trading access
+
+[Service]
+Type=oneshot
+StateDirectory=hyperliquid-btc-short-learning
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /opt/hyperliquid-btc-short-learning/current/scripts/run_btc_short_learning.py --paper-db /srv/hyperliquid-bot/paper/bot.db --state-dir /var/lib/hyperliquid-btc-short-learning
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/etc/hyperliquid-bot -/etc/hyperliquid-stock-paper -/etc/hyperliquid-stock-drill
+TimeoutStartSec=25
+UMask=0077

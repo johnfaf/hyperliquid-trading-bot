@@ -18,6 +18,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from src.ui.v2.auth import require_auth, verify_cookie
+from src.discovery.wallet_automation_evidence import automation_label
 
 logger = logging.getLogger(__name__)
 
@@ -37,24 +38,10 @@ def _loads_dict(value: Any) -> Dict[str, Any]:
     return {}
 
 
-def _bot_tone(score: Optional[float]) -> str:
-    """Map bot_score (0-N) to a UI tone bucket."""
-    if score is None:
-        return "unknown"
-    s = float(score)
-    if s >= 3:
-        return "bot"
-    if s >= 1:
-        return "suspect"
-    return "human"
-
-
 def _format_trader(row: Dict[str, Any], known_bots: set) -> Dict[str, Any]:
     addr = str(row.get("address") or "")
-    bot_score = row.get("bot_score")
-    if bot_score is None:
-        # Active list omits bots; use the membership signal as a proxy.
-        bot_score = 0 if addr not in known_bots else 3
+    excluded = addr.lower() in known_bots
+    automation = automation_label(_loads_dict(row.get("metadata")), stored_score=row.get("bot_score"), excluded=excluded)
     return {
         "address": addr,
         "address_short": addr[:10] if addr else "",
@@ -64,9 +51,8 @@ def _format_trader(row: Dict[str, Any], known_bots: set) -> Dict[str, Any]:
         "win_rate": float(row.get("win_rate") or 0.0),
         "trade_count": int(row.get("trade_count") or 0),
         "account_value": float(row.get("account_value") or 0.0),
-        "bot_score": bot_score,
-        "bot_tone": _bot_tone(bot_score),
-        "is_known_bot": addr in known_bots,
+        **automation,
+        "is_known_bot": excluded,
     }
 
 
@@ -83,7 +69,7 @@ def _summary_payload() -> Dict[str, Any]:
         logger.warning("traders: get_active_traders failed: %s", exc)
         active = []
     try:
-        known_bots = db.get_known_bot_addresses() or set()
+        known_bots = {str(wallet).lower() for wallet in (db.get_known_bot_addresses() or ())}
     except Exception:
         known_bots = set()
 
@@ -111,6 +97,7 @@ def _summary_payload() -> Dict[str, Any]:
         "active": sum(1 for r in rows if not r["is_known_bot"]),
         "known_bots": len(known_bots),
         "suspect": sum(1 for r in rows if r["bot_tone"] == "suspect"),
+        "unverified": sum(1 for r in rows if r["bot_tone"] == "unknown"),
         "low_evidence_hidden": low_evidence,
         "total_tracked": len(rows) + len(known_bots) + low_evidence,
     }
@@ -128,7 +115,7 @@ def _trader_detail_payload(address: str) -> Optional[Dict[str, Any]]:
     if not row:
         return None
     try:
-        known_bots = db.get_known_bot_addresses() or set()
+        known_bots = {str(wallet).lower() for wallet in (db.get_known_bot_addresses() or ())}
     except Exception:
         known_bots = set()
     trader = _format_trader(row, known_bots)
@@ -175,6 +162,10 @@ def _trader_detail_payload(address: str) -> Optional[Dict[str, Any]]:
     bot_signals = {
         "bot_score": trader.get("bot_score"),
         "tone": trader.get("bot_tone"),
+        "label": trader.get("automation_label"),
+        "heuristic_score": trader.get("automation_score"),
+        "heuristic_confidence": trader.get("automation_confidence"),
+        "observations": trader.get("automation_observations"),
         "known_bot": trader.get("is_known_bot"),
         "metadata_flags": {
             key: metadata.get(key)

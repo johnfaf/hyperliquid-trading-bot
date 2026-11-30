@@ -1,0 +1,9 @@
+[Unit]
+Description=Capture timely read-only BTC short challenger decisions
+
+[Timer]
+OnCalendar=*-*-* *:*:25 UTC
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

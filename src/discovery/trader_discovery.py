@@ -664,7 +664,8 @@ class TraderDiscovery:
         # position_snapshots, so the reorder is functionally equivalent
         # apart from removing the FK race.
 
-        # V6: Adaptive bot detection (continuous probability 0-1)
+        # Keep the existing exclusion decision, but retain the classifier evidence.
+        detector_evidence = {"method": "legacy_fallback"}
         try:
             from src.discovery.adaptive_bot_detector import AdaptiveBotDetector
             _detector = AdaptiveBotDetector()
@@ -690,6 +691,13 @@ class TraderDiscovery:
             except Exception:
                 pass
             bot_score = self._get_bot_score(fills, positions, trade_analysis)
+        else:
+            try:
+                from src.discovery.wallet_automation_evidence import detector_receipt
+                detector_evidence = detector_receipt(bot_result, _detector.threshold, len(fills))
+            except Exception:
+                detector_evidence = {"method": "adaptive_receipt_unavailable"}
+                logger.warning("Adaptive detector result could not be recorded", exc_info=True)
 
         # Statistical-anomaly separation.  The detectors above are
         # frequency-based and do NOT catch a ~100% win rate, a wallet that
@@ -731,6 +739,7 @@ class TraderDiscovery:
             metadata={
                 "last_profile": profile.get("position_analysis", {}),
                 "bot_score": bot_score,
+                "bot_detector": detector_evidence,
                 "status": (
                     "bot_detected"
                     if bot_score >= float(getattr(config, "BOT_THRESHOLD", 3))

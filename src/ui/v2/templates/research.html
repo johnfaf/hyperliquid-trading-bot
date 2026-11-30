@@ -6,6 +6,42 @@
     <div><div class="desk-kicker">{{ icon("activity",15) }} Hyperliquid</div><h1>Research</h1><p class="desk-muted">Separate ledgers &middot; No live approval</p></div>
     <div class="desk-actions"><a class="text-sm text-sky-300 underline" href="/trades?scope=all">Trade review</a><a class="desk-icon-btn" href="/research" title="Refresh research" aria-label="Refresh research">{{ icon("refresh") }}</a></div>
   </header>
+  {% set learning = forward_shadow.get("btc_short_learning") if forward_shadow else none %}
+  {% if learning %}
+  <section class="desk-panel" id="btc-short-learning">
+    <div class="desk-panel-heading">
+      <div><h2>BTC short learning trial</h2><p>Direct strategy only &middot; {{ learning.verdict }}{% if learning.stale %} &middot; Stale report{% endif %}</p></div>
+      {{ badge("Shadow only") }}
+    </div>
+    <div class="desk-kpis">
+      <div><span>Verified paper closes</span><strong>{{ learning.verified }} / {{ learning.closed }}</strong></div>
+      <div><span>Settled training rows</span><strong>{{ learning.training_ready_rows }} / {{ learning.minimum_training_rows }}</strong></div>
+      <div><span>Reference notional</span><strong>{{ money(learning.reference_notional) }}</strong></div>
+    </div>
+    {% if learning.forward %}
+    {% set score = learning.forward %}
+    <p class="desk-muted">Paired {{ score.opportunities }} of {{ score.opportunities_due }} opportunities &middot; Review {{ score.review_utc[:10] }} UTC &middot; Cost stressed</p>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Current BTC short policy versus frozen skip-only challenger">
+      <table class="desk-table"><thead><tr><th>Scored</th><th>Skipped</th><th>Current net</th><th>Challenger net</th><th>Lift</th><th>Without best</th></tr></thead>
+      <tbody><tr><td>{{ score.opportunities }}</td><td>{{ score.skipped }}</td><td>{{ money(score.current_net,true) }}</td>
+        <td>{{ money(score.challenger_net,true) }}</td><td>{{ money(score.lift,true) }}</td><td>{{ money(score.without_best,true) }}</td></tr></tbody></table>
+    </div>
+    {% else %}
+    <div class="desk-empty compact"><p>No challenger locked. Forward comparison unmeasured.</p></div>
+    {% endif %}
+  </section>
+  {% if learning.copy_wallet_review.available %}
+  {% set wallets = learning.copy_wallet_review %}
+  <section class="desk-panel" id="copy-wallet-evidence">
+    <div class="desk-panel-heading"><div><h2>Copy wallet evidence</h2><p>Active discovery ledger</p></div>{{ badge("Classification review") }}</div>
+    <div class="desk-kpis">
+      <div><span>Active wallets</span><strong>{{ wallets.active }}</strong></div>
+      <div><span>Missing adaptive score</span><strong>{{ wallets.coverage.get("without_adaptive_score",0) }}</strong></div>
+      <div><span>Capped history</span><strong>{{ wallets.coverage.get("capped",0) }}</strong></div>
+    </div>
+  </section>
+  {% endif %}
+  {% endif %}
   {% set quote_study = forward_shadow.get("quote_scorecard") if forward_shadow else none %}
   {% if quote_study %}
   <section class="desk-panel" id="btc-eth-quote-scorecard">

@@ -95,6 +95,36 @@ def test_quote_scorecard_is_private_and_renders_unmeasured_vals(client, monkeypa
     assert "Unmeasured" in page.text and "Awaiting first capture" in page.text
 
 
+def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, monkeypatch):
+    from src.learning import promotion_review, strategy_evidence
+    from src.ui.v2.routers import pages, traders
+
+    monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "learning-test")
+    monkeypatch.setattr(pages, "host_status", lambda *_: {"forward_shadow": {
+        "legacy_unavailable": True, "btc_short_learning": {
+            "verdict": "Insufficient verified training evidence", "verified": 3, "closed": 8,
+            "training_ready_rows": 3, "minimum_training_rows": 30, "reference_notional": 75.,
+            "copy_wallet_review": {"available": True, "active": 12, "coverage": {"capped": 5}},
+        },
+    }})
+    monkeypatch.setattr(strategy_evidence, "scorecard", lambda *a, **k: {"available": False})
+    monkeypatch.setattr(promotion_review, "review", lambda *_: [])
+    monkeypatch.setattr(traders, "_summary_payload", lambda: {"available": True, "totals": {}, "rows": [{
+        "bot_tone": "human", "bot_score": 0, "address": "0x" + "1" * 40, "address_short": "0x111",
+        "trade_count": 14, "win_rate": .5, "total_pnl": 10., "account_value": 100., "roi_pct": 10.,
+    }]})
+    assert client.get("/research", follow_redirects=False).status_code == 303
+    assert client.get("/traders", follow_redirects=False).status_code == 303
+    assert client.post("/api/auth/login", data={"token": "learning-test"}, follow_redirects=False).status_code == 303
+    page = client.get("/research")
+    assert page.status_code == 200
+    assert 'id="btc-short-learning"' in page.text and 'id="copy-wallet-evidence"' in page.text
+    assert "No challenger locked. Forward comparison unmeasured." in page.text
+    directory = client.get("/traders")
+    assert directory.status_code == 200 and "Automation evidence" in directory.text
+    assert "Unverified" in directory.text and ">HUMAN<" not in directory.text
+
+
 def test_dashboard_responses_include_timing_header(client):
     r = client.get("/api/health")
     assert r.status_code == 200
