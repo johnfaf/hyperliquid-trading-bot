@@ -17,12 +17,7 @@ def encode(payload: str) -> str:
     return packed if len(packed) < len(raw) else payload
 
 
-def decode(payload: str | dict) -> dict:
-    body = json.loads(payload) if isinstance(payload, str) else payload
-    if not isinstance(body, dict):
-        raise ValueError("market snapshot is not an object")
-    if body.keys() != {BLOB, SIZE}:
-        return body
+def _inflate(body: dict) -> bytes:
     size, blob = body[SIZE], body[BLOB]
     if type(size) is not int or not 0 < size <= MAX_BYTES or not isinstance(blob, str) or len(blob) > 2*MAX_BYTES:
         raise ValueError("invalid compressed snapshot envelope")
@@ -33,7 +28,24 @@ def decode(payload: str | dict) -> dict:
         raise ValueError("invalid compressed snapshot stream") from error
     if len(raw) != size or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
         raise ValueError("compressed snapshot length or stream boundary mismatch")
-    result = json.loads(raw)
-    if not isinstance(result, dict):
-        raise ValueError("decoded snapshot is not an object")
-    return result
+    return raw
+
+
+def raw_text(payload: str) -> str:
+    """Recover the exact original text, including whitespace and field order."""
+    if BLOB in payload:
+        body = json.loads(payload)
+        if isinstance(body, dict) and body.keys() == {BLOB, SIZE}:
+            return _inflate(body).decode("utf-8")
+    return payload
+
+
+def decode(payload: str | dict) -> dict:
+    body = json.loads(payload) if isinstance(payload, str) else payload
+    if not isinstance(body, dict):
+        raise ValueError("market snapshot is not an object")
+    if body.keys() == {BLOB, SIZE}:
+        body = json.loads(_inflate(body))
+        if not isinstance(body, dict):
+            raise ValueError("decoded snapshot is not an object")
+    return body

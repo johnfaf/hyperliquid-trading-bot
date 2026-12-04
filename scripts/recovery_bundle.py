@@ -65,9 +65,11 @@ def bundle_paths(root, revision):
     return paths
 
 
-def pack(root, revision, stream):
+def pack(root, revision, stream, *, captured_after=None):
     paths = bundle_paths(root, revision)
-    snapshot = datetime.fromtimestamp(paths["bot.db"].stat().st_mtime, timezone.utc)
+    snapshot = captured_after or datetime.fromtimestamp(paths["bot.db"].stat().st_mtime, timezone.utc)
+    if snapshot.utcoffset() is None:
+        raise ValueError("backup capture timestamp must have a timezone")
     manifest = {"version": 1, "revision": revision, "sealed_at": datetime.now(timezone.utc).isoformat(),
                 "snapshot_at": snapshot.isoformat(), "files": {}}
     with gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=1, mtime=0) as zipped:

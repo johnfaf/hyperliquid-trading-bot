@@ -25,3 +25,22 @@ trade history, or historical database rows. Older application versions
 should not be used to replay snapshots created with the new codec;
 they cannot decode the new evidence format. No migration or automatic
 VACUUM is part of this release.
+
+## Off-host restore drill
+
+On the trusted recovery computer, `scripts/capture_offhost_paper.py` pulls a
+fresh replica of each existing SQLite ledger using the same pinned version
+of SQLite's remote-copy tool at both ends. The remote service mounts the
+source database file read-only and aborts below 4 GiB of server free space.
+It stages no full copy on the server. Separately captured journals are not a
+single cross-database transaction. The only retained capture is compressed
+and encrypted with the recovery keyring's public recipient.
+
+Use `scripts/verify_offhost_paper.py` with the reported encrypted SHA-256.
+Feed the existing recovery identity through stdin only. It authenticates and
+restores the archive into off-host scratch, hashes the contents, and checks
+the required SQLite tables. With `--compact`, it also tests the current
+Polymarket codec on that disposable restore, measures the compact candidate,
+and compares the decoded snapshot data and core trading tables. Scratch is
+discarded; the encrypted archive is retained unchanged. Neither command
+changes the running database, worker version, or rollout capacity gate.
