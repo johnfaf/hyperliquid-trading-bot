@@ -14,7 +14,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.recovery_bundle import LIMIT, REVISION, restore
+from scripts.recovery_bundle import GIB, LIMIT, REVISION, add_ledger_limit, restore
 from src.data.polymarket_snapshot_codec import encode, raw_text
 
 TABLE = "polymarket_market_snapshots"
@@ -166,7 +166,9 @@ def compact_verified_restore(root):
     }
 
 
-def verified_archive(archive, age, revision, directory, identity, *, compact=False):
+def verified_archive(
+    archive, age, revision, directory, identity, *, compact=False, byte_limit=LIMIT
+):
     with TemporaryDirectory(dir=directory, prefix="fresh-offhost-test-") as tmp:
         root = Path(tmp)
         with subprocess.Popen(
@@ -177,7 +179,7 @@ def verified_archive(archive, age, revision, directory, identity, *, compact=Fal
             try:
                 with cipher.stdin as key:
                     key.write(identity)
-                evidence = restore(cipher.stdout, root, revision)
+                evidence = restore(cipher.stdout, root, revision, byte_limit=byte_limit)
                 while cipher.stdout.read(1024 * 1024):
                     pass
                 if cipher.wait(timeout=30) != 0:
@@ -201,6 +203,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--compact", action="store_true")
+    add_ledger_limit(parser)
     args = parser.parse_args()
     if not REVISION.fullmatch(args.revision):
         parser.error("expected a full deployment SHA")
@@ -208,11 +211,11 @@ def main():
     with args.archive.open("rb") as stream:
         if file_digest(stream, "sha256").hexdigest() != args.sha256.lower():
             raise ValueError("encrypted archive differs from capture")
-    if (
-        shutil.disk_usage(scratch).free
-        < (2 if args.compact else 1) * LIMIT + 2 * 1024**3
-    ):
-        raise ValueError("insufficient off-host scratch space to test restore")
+    needed = (2 if args.compact else 1) * args.byte_limit + 2 * GIB
+    if shutil.disk_usage(scratch).free < needed:
+        raise ValueError(
+            f"off-host scratch drive needs {needed / GIB:g} GiB free to test restore"
+        )
     key = native_age_identity(sys.stdin.buffer.read(MAX_IDENTITY_BYTES + 1))
     verified_archive(
         args.archive.resolve(strict=True),
@@ -221,6 +224,7 @@ def main():
         scratch,
         key,
         compact=args.compact,
+        byte_limit=args.byte_limit,
     )
 
 

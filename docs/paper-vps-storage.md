@@ -36,6 +36,14 @@ It stages no full copy on the server. Separately captured journals are not a
 single cross-database transaction. The only retained capture is compressed
 and encrypted with the recovery keyring's public recipient.
 
+The live capture and its restore verifier both support `--max-ledger-gib`.
+It defaults to 20 GiB and accepts integer limits up to 64 GiB. Use the same
+explicit limit on both commands when a ledger exceeds the default. Capture
+checks the current database and WAL sizes before transferring, sizes local
+scratch space from that measured total, and keeps checking server and local
+free space during transfer. Restore still reserves its selected limit plus
+2 GiB locally, or two copies plus 2 GiB for the compaction experiment.
+
 Use `scripts/verify_offhost_paper.py` with the reported encrypted SHA-256.
 Feed the existing recovery identity through stdin only. It authenticates and
 restores the archive into off-host scratch, hashes the contents, and checks

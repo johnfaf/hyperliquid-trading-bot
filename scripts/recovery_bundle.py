@@ -1,5 +1,5 @@
 """Stream immutable rollout ledgers and verify a decrypted copy in scratch."""
-from argparse import ArgumentParser
+from argparse import ArgumentParser, ArgumentTypeError
 from contextlib import closing
 from datetime import datetime, timezone
 import gzip
@@ -27,7 +27,9 @@ LEDGERS = {
     "stock.db": {"orders", "fills"},
 }
 REQUIRED = {"bot.db", "decisions.db", "risk.db", "funding.db", "stock.db"}
-LIMIT = 20 * 1024**3
+GIB = 1024**3
+LIMIT = 20 * GIB
+MAXIMUM_GIB = 64
 MANIFEST = "manifest.json"
 REVISION = re.compile("[a-f0-9]{40}")
 
@@ -53,31 +55,50 @@ def immutable(path):
             and not any(Path(str(path)+suffix).exists() for suffix in ("-wal", "-journal", "-shm")))
 
 
-def bundle_paths(root, revision):
+def ledger_limit(value):
+    try:
+        gib = int(value)
+    except ValueError as exc:
+        raise ArgumentTypeError("expected an integer GiB limit") from exc
+    if not 1 <= gib <= MAXIMUM_GIB:
+        raise ArgumentTypeError(f"ledger size limit must be between 1 and {MAXIMUM_GIB} GiB")
+    return gib * GIB
+
+
+def add_ledger_limit(parser):
+    parser.add_argument("--max-ledger-gib", dest="byte_limit", type=ledger_limit, default=LIMIT,
+                        metavar="GIB", help=f"Maximum total restored ledger size (default 20; max {MAXIMUM_GIB})")
+
+
+def bundle_paths(root, revision, *, byte_limit=LIMIT):
     if not REVISION.fullmatch(revision):
         raise ValueError("a full rollout revision is required")
     paths = {name: root / f"{name[:-3]}-pre-{revision}.db" for name in LEDGERS}
     paths = {k: v for k, v in paths.items() if v.exists()}
     if not REQUIRED <= paths.keys() or not all(immutable(p) for p in paths.values()):
         raise ValueError("required immutable rollout ledgers are not available")
-    if sum(p.stat().st_size for p in paths.values()) > LIMIT:
+    if sum(p.stat().st_size for p in paths.values()) > byte_limit:
         raise ValueError("bundle exceeds the configured restore size limit")
     return paths
 
 
-def pack(root, revision, stream, *, captured_after=None):
-    paths = bundle_paths(root, revision)
+def pack(root, revision, stream, *, captured_after=None, byte_limit=LIMIT):
+    paths = bundle_paths(root, revision, byte_limit=byte_limit)
     snapshot = captured_after or datetime.fromtimestamp(paths["bot.db"].stat().st_mtime, timezone.utc)
     if snapshot.utcoffset() is None:
         raise ValueError("backup capture timestamp must have a timezone")
     manifest = {"version": 1, "revision": revision, "sealed_at": datetime.now(timezone.utc).isoformat(),
                 "snapshot_at": snapshot.isoformat(), "files": {}}
+    packed_bytes = 0
     with gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=1, mtime=0) as zipped:
         with tarfile.open(fileobj=zipped, mode="w|") as bundle:
             for name, path in sorted(paths.items()):
                 before = signature(path)
                 info = tarfile.TarInfo(name)
                 info.size = before[1]
+                packed_bytes += info.size
+                if info.size <= 0 or packed_bytes > byte_limit:
+                    raise ValueError("bundle exceeds the configured restore size limit")
                 with path.open("rb") as raw:
                     reader = HashReader(raw)
                     bundle.addfile(info, reader)
@@ -90,7 +111,7 @@ def pack(root, revision, stream, *, captured_after=None):
             bundle.addfile(info, BytesIO(encoded))
 
 
-def restore(stream, scratch, revision):
+def restore(stream, scratch, revision, *, byte_limit=LIMIT):
     started = monotonic()
     observed, expected, used = {}, None, 0
     with tarfile.open(fileobj=stream, mode="r|gz") as bundle:
@@ -102,7 +123,7 @@ def restore(stream, scratch, revision):
                     expected = json.load(source)
                     continue
                 used += member.size
-                if member.name not in LEDGERS or member.name in observed or member.size <= 0 or used > LIMIT:
+                if member.name not in LEDGERS or member.name in observed or member.size <= 0 or used > byte_limit:
                     raise ValueError("invalid or oversized ledger member")
                 reader = HashReader(source)
                 with (scratch/member.name).open("xb") as target:

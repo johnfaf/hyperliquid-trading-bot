@@ -1,7 +1,10 @@
+from argparse import ArgumentParser
 from contextlib import closing
 from datetime import UTC, datetime
 from io import BytesIO
+import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -70,21 +73,57 @@ def test_capture_does_not_overwrite_existing_replica(tmp_path):
     original = tmp_path / "stock.db"
     original.write_bytes(b"do not overwrite")
     with pytest.raises(FileExistsError):
-        capture_offhost_paper.copy_one([], tmp_path / "not-a-command", "stock.db", original)
+        capture_offhost_paper.copy_one(
+            [], tmp_path / "not-a-command", "stock.db", original
+        )
     assert original.read_bytes() == b"do not overwrite"
 
 
 def test_capture_stops_below_the_live_disk_floor(monkeypatch):
     monkeypatch.setattr(
-        capture_offhost_paper.subprocess, "check_output", lambda *_a, **_k: b"[3000000000, []]"
+        capture_offhost_paper.subprocess,
+        "check_output",
+        lambda *_a, **_k: b"[3000000000, []]",
     )
     with pytest.raises(ValueError, match="stopped to protect trading writes"):
         capture_offhost_paper.remote_state([])
 
 
+def test_larger_capture_requires_an_explicit_limit_and_still_checks_local_space(
+    monkeypatch, tmp_path
+):
+    gib = recovery_bundle.GIB
+    source = capture_offhost_paper.ORIGINS["bot.db"]
+    response = json.dumps([6 * gib, {source: 22 * gib}]).encode()
+    monkeypatch.setattr(
+        capture_offhost_paper.subprocess, "check_output", lambda *_a, **_k: response
+    )
+    parser = ArgumentParser()
+    recovery_bundle.add_ledger_limit(parser)
+    with pytest.raises(ValueError, match="source ledgers plus WAL"):
+        capture_offhost_paper.remote_state(
+            [], byte_limit=parser.parse_args([]).byte_limit
+        )
+    larger = parser.parse_args(["--max-ledger-gib", "24"]).byte_limit
+    assert capture_offhost_paper.remote_state([], byte_limit=larger) == {
+        "bot.db": 22 * gib
+    }
+    assert capture_offhost_paper.transfer_budget(22 * gib) > 15 * 60
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--max-ledger-gib", "65"])
+    monkeypatch.setattr(
+        capture_offhost_paper.shutil, "disk_usage", lambda _: SimpleNamespace(free=gib)
+    )
+    with pytest.raises(ValueError, match="2.00 GiB"):
+        capture_offhost_paper.require_local_space(tmp_path, 2 * gib, "transfer reserve")
+
+
 def test_native_age_identity_accepts_standard_keyfile_comments():
     sample = b"AGE-SECRET-KEY-1" + b"X" * 58
-    assert native_age_identity(b"# created by age-keygen\r\n" + sample + b"\r\n") == sample + b"\n"
+    assert (
+        native_age_identity(b"# created by age-keygen\r\n" + sample + b"\r\n")
+        == sample + b"\n"
+    )
     with pytest.raises(ValueError, match="one native"):
         native_age_identity(sample + b"\n" + sample)
 
@@ -99,10 +138,23 @@ def test_explicit_capture_timestamp_survives_verified_restore(tmp_path):
         ):
             for name in recovery_bundle.LEDGERS[label]:
                 db.execute(f"CREATE TABLE {name}(id)")
+    raw_size = sum(path.stat().st_size for path in tmp_path.glob("*.db"))
+    with pytest.raises(ValueError, match="configured restore size limit"):
+        recovery_bundle.pack(tmp_path, rev, BytesIO(), byte_limit=raw_size - 1)
     archive = BytesIO()
-    recovery_bundle.pack(tmp_path, rev, archive, captured_after=stamp)
+    recovery_bundle.pack(
+        tmp_path, rev, archive, captured_after=stamp, byte_limit=raw_size
+    )
+    undersized = tmp_path / "undersized"
+    undersized.mkdir()
+    with pytest.raises(ValueError, match="oversized ledger"):
+        recovery_bundle.restore(
+            BytesIO(archive.getvalue()), undersized, rev, byte_limit=raw_size - 1
+        )
     archive.seek(0)
     assert (
-        recovery_bundle.restore(archive, tmp_path, rev)["snapshot_at"]
+        recovery_bundle.restore(archive, tmp_path, rev, byte_limit=raw_size)[
+            "snapshot_at"
+        ]
         == stamp.isoformat()
     )

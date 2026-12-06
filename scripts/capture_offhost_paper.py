@@ -19,16 +19,19 @@ from time import monotonic, sleep
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.recovery_bundle import (
+    GIB,
     LEDGERS,
     LIMIT,
     REQUIRED,
     REVISION,
+    add_ledger_limit,
     bundle_paths,
     pack,
 )
 
-GIB = 1024**3
 MIN_SERVER_FREE = 4 * GIB
+MIN_LOCAL_FREE = 2 * GIB
+ARCHIVE_OVERHEAD = 64 * 1024**2
 ORIGIN_TOOL = "/opt/hyperliquid-recovery/sqlite-3.54.1/sqlite3_rsync"
 PAPER_DIR = "/srv/hyperliquid-bot/paper"
 ORIGINS = {
@@ -66,13 +69,20 @@ def ssh_args(host, key):
     ]
 
 
-def remote_state(ssh):
+def remote_state(ssh, *, byte_limit=LIMIT):
     # stat() is cheap even while a large snapshot is transferring.
-    probe = (
-        "from pathlib import Path; from shutil import disk_usage; import json,sys;"
-        "print(json.dumps([disk_usage(sys.argv[1]).free,"
-        "[x for x in sys.argv[2:] if Path(x).is_file()]]))"
-    )
+    probe = """from pathlib import Path
+from shutil import disk_usage
+import json,sys
+def bytes_on_disk(path):
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+present = {x: bytes_on_disk(Path(x)) + bytes_on_disk(Path(x+'-wal'))
+           for x in sys.argv[2:] if Path(x).is_file()}
+print(json.dumps([disk_usage(sys.argv[1]).free,present]))
+"""
     remote = shlex.join(
         ["sudo", "-n", "python3", "-I", "-B", "-c", probe, PAPER_DIR, *ORIGINS.values()]
     )
@@ -83,13 +93,32 @@ def remote_state(ssh):
         raise ValueError(
             "VPS free space is below the capture floor; stopped to protect trading writes"
         )
-    return {name for name, source in ORIGINS.items() if source in present}
+    ledgers = {
+        name: present[source] for name, source in ORIGINS.items() if source in present
+    }
+    total = sum(ledgers.values())
+    if total > byte_limit:
+        raise ValueError(
+            f"source ledgers plus WAL need {total / GIB:.2f} GiB; "
+            f"--max-ledger-gib currently allows {byte_limit / GIB:g}"
+        )
+    return ledgers
 
 
-def copy_one(ssh, executable, name, destination):
+def require_local_space(directory, size, stage):
+    if shutil.disk_usage(directory).free < size:
+        raise ValueError(f"off-host drive needs {size / GIB:.2f} GiB free for {stage}")
+
+
+def transfer_budget(size):
+    return max(900, min(3600, ((size + GIB - 1) // GIB) * 60))
+
+
+def copy_one(ssh, executable, name, destination, *, byte_limit=LIMIT, expected_bytes=0):
     if destination.exists():
         raise FileExistsError(destination)
     path = ORIGINS[name]
+    timeout = transfer_budget(expected_bytes)
     # Pin both ends to the same SQLite tool version. Crossed pipes are binary on Windows.
     # The database inode is mounted read-only while SQLite can maintain WAL/SHM sidecars.
     command = shlex.join(
@@ -112,7 +141,7 @@ def copy_one(ssh, executable, name, destination):
             "-p",
             "PrivateTmp=yes",
             "-p",
-            "RuntimeMaxSec=15min",
+            f"RuntimeMaxSec={timeout}s",
             "-p",
             f"ReadWritePaths={Path(path).as_posix().rsplit('/', 1)[0]}",
             "-p",
@@ -140,16 +169,24 @@ def copy_one(ssh, executable, name, destination):
                     stdout=replica_out,
                 )
             )
-        deadline = monotonic() + 900
-        check = monotonic() + 25
+        start = monotonic()
+        deadline = start + timeout
+        check = start + 25
+        local_check = start
         while any(job.poll() is None for job in jobs):
             if any(job.poll() not in (None, 0) for job in jobs):
                 raise RuntimeError(f"snapshot transfer failed for {name}")
-            if monotonic() >= deadline:
+            now = monotonic()
+            if now >= deadline:
                 raise TimeoutError(f"snapshot transfer timed out for {name}")
-            if monotonic() >= check:
-                remote_state(ssh)
-                check = monotonic() + 25
+            if now >= local_check:
+                require_local_space(
+                    destination.parent, MIN_LOCAL_FREE, "snapshot transfer reserve"
+                )
+                local_check = now + 5
+            if now >= check:
+                remote_state(ssh, byte_limit=byte_limit)
+                check = now + 25
             sleep(0.3)
         if any(job.returncode for job in jobs):
             raise RuntimeError(f"snapshot transfer failed for {name}")
@@ -178,7 +215,7 @@ def copy_one(ssh, executable, name, destination):
     )
 
 
-def seal(root, revision, target, age, recipient, captured):
+def seal(root, revision, target, age, recipient, captured, *, byte_limit=LIMIT):
     if not re.fullmatch(r"age1[0-9a-z]{58}", recipient):
         raise ValueError("invalid age recipient in the existing recovery keyring")
     temporary = None
@@ -192,7 +229,13 @@ def seal(root, revision, target, age, recipient, captured):
             ) as cipher:
                 try:
                     with cipher.stdin as plaintext:
-                        pack(root, revision, plaintext, captured_after=captured)
+                        pack(
+                            root,
+                            revision,
+                            plaintext,
+                            captured_after=captured,
+                            byte_limit=byte_limit,
+                        )
                     if cipher.wait(timeout=60) != 0:
                         raise RuntimeError("age did not seal the backup")
                 finally:
@@ -201,7 +244,7 @@ def seal(root, revision, target, age, recipient, captured):
                         cipher.wait(timeout=10)
             out.flush()
             os.fsync(out.fileno())
-        if not 128 < temporary.stat().st_size <= LIMIT:
+        if not 128 < temporary.stat().st_size <= byte_limit + ARCHIVE_OVERHEAD:
             raise ValueError("unexpected encrypted archive size")
         os.link(temporary, target)
         with target.open("rb") as stream:
@@ -221,19 +264,22 @@ def main():
     parser.add_argument(
         "--revision", required=True, help="Exact revision running the VPS paper worker"
     )
+    add_ledger_limit(parser)
     args = parser.parse_args()
     if not REVISION.fullmatch(args.revision):
         parser.error("expected a full deployment SHA")
     directory = args.directory.resolve(strict=True)
     executable, age = args.rsync.resolve(strict=True), args.age.resolve(strict=True)
     ssh = ssh_args(args.host, args.key)
-    if shutil.disk_usage(directory).free < 2 * LIMIT + 6 * GIB:
-        raise ValueError(
-            "off-host drive needs 46 GiB free for capture, encryption and the test restore"
-        )
-    present = remote_state(ssh)
-    if not REQUIRED <= present:
+    present = remote_state(ssh, byte_limit=args.byte_limit)
+    if not REQUIRED <= present.keys():
         raise ValueError("required paper or stock ledgers are missing")
+    # The receiving SQLite tool may hold a full temporary copy while writing its replica.
+    require_local_space(
+        directory,
+        2 * sum(present.values()) + MIN_LOCAL_FREE + ARCHIVE_OVERHEAD,
+        "capture and encryption",
+    )
     recipient = (directory / "recipient.txt").read_text(encoding="ascii").strip()
     captured = datetime.now(UTC)
     stamp = captured.strftime("%Y%m%dT%H%M%SZ")
@@ -243,12 +289,33 @@ def main():
         # Copy the small volatile journals first and the primary ledger last.
         for name in sorted(present, key=lambda name: (name == "bot.db", name)):
             copy_one(
-                ssh, executable, name, root / f"{name[:-3]}-pre-{args.revision}.db"
+                ssh,
+                executable,
+                name,
+                root / f"{name[:-3]}-pre-{args.revision}.db",
+                byte_limit=args.byte_limit,
+                expected_bytes=present[name],
             )
         raw_bytes = sum(
-            path.stat().st_size for path in bundle_paths(root, args.revision).values()
+            path.stat().st_size
+            for path in bundle_paths(
+                root, args.revision, byte_limit=args.byte_limit
+            ).values()
         )
-        sha = seal(root, args.revision, archive, age, recipient, captured)
+        require_local_space(
+            directory,
+            raw_bytes + MIN_LOCAL_FREE + ARCHIVE_OVERHEAD,
+            "backup encryption",
+        )
+        sha = seal(
+            root,
+            args.revision,
+            archive,
+            age,
+            recipient,
+            captured,
+            byte_limit=args.byte_limit,
+        )
     print(
         json.dumps(
             {
@@ -256,6 +323,7 @@ def main():
                 "revision": args.revision,
                 "capture_started_utc": captured.isoformat(),
                 "raw_bytes": raw_bytes,
+                "ledger_limit_bytes": args.byte_limit,
                 "archive_bytes": archive.stat().st_size,
                 "sha256": sha,
                 "restore_verified": False,
