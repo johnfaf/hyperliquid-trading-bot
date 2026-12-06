@@ -1,5 +1,6 @@
 import contextlib
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 from src.data import database as db
 from src.learning.dataset_builder import DecisionDatasetBuilder, DatasetBuildResult, LearningExample
@@ -8,6 +9,10 @@ from src.learning.promotion import ManualPromotionController
 from src.learning.replay_backtester import DecisionReplayBacktester, ReplayBacktestResult, ReplayPolicy
 from src.learning.schema import ensure_sqlite_schema
 from src.learning.shadow_evaluator import ShadowPolicyEvaluator
+
+
+def _replay_clock(index, *, seconds=0):
+    return (datetime(2026, 4, 21, tzinfo=timezone.utc) + timedelta(minutes=index, seconds=seconds)).isoformat()
 
 
 @contextlib.contextmanager
@@ -83,10 +88,10 @@ def test_phase6_dataset_builder_labels_and_persists(monkeypatch):
 def test_phase7_replay_backtester_records_policy_result(monkeypatch):
     conn = _memory_db(monkeypatch)
     examples = [
-        LearningExample("d1", "BTC", "long", "strategy", "t1", {}, 0.70, True, 1, 10.0, 1),
-        LearningExample("d2", "BTC", "long", "strategy", "t2", {}, 0.55, True, 0, -4.0, 2),
-        LearningExample("d3", "BTC", "long", "strategy", "t3", {}, 0.75, True, 1, 8.0, 3),
-        LearningExample("d4", "BTC", "long", "strategy", "t4", {}, 0.50, True, 0, -2.0, 4),
+        LearningExample("d1", "BTC", "long", "strategy", "2026-04-21T10:01:00+00:00", {}, 0.70, True, 1, 10.0, 1, label_available_at="2026-04-21T10:01:01+00:00"),
+        LearningExample("d2", "BTC", "long", "strategy", "2026-04-21T10:02:00+00:00", {}, 0.55, True, 0, -4.0, 2, label_available_at="2026-04-21T10:02:01+00:00"),
+        LearningExample("d3", "BTC", "long", "strategy", "2026-04-21T10:03:00+00:00", {}, 0.75, True, 1, 8.0, 3, label_available_at="2026-04-21T10:03:01+00:00"),
+        LearningExample("d4", "BTC", "long", "strategy", "2026-04-21T10:04:00+00:00", {}, 0.50, True, 0, -2.0, 4, label_available_at="2026-04-21T10:04:01+00:00"),
     ]
     dataset = DatasetBuildResult("ds1", examples, [], {"rows": 4})
 
@@ -108,10 +113,10 @@ def test_phase7_replay_backtester_records_policy_result(monkeypatch):
 def test_phase7_replay_backtester_rejects_in_sample_only_edge(monkeypatch):
     _memory_db(monkeypatch)
     examples = [
-        LearningExample("d1", "BTC", "long", "strategy", "t1", {}, 0.80, True, 1, 10.0, 1),
-        LearningExample("d2", "BTC", "long", "strategy", "t2", {}, 0.75, True, 1, 5.0, 2),
-        LearningExample("d3", "BTC", "long", "strategy", "t3", {}, 0.85, True, 0, -6.0, 3),
-        LearningExample("d4", "BTC", "long", "strategy", "t4", {}, 0.90, True, 0, -4.0, 4),
+        LearningExample("d1", "BTC", "long", "strategy", "2026-04-21T10:01:00+00:00", {}, 0.80, True, 1, 10.0, 1, label_available_at="2026-04-21T10:01:01+00:00"),
+        LearningExample("d2", "BTC", "long", "strategy", "2026-04-21T10:02:00+00:00", {}, 0.75, True, 1, 5.0, 2, label_available_at="2026-04-21T10:02:01+00:00"),
+        LearningExample("d3", "BTC", "long", "strategy", "2026-04-21T10:03:00+00:00", {}, 0.85, True, 0, -6.0, 3, label_available_at="2026-04-21T10:03:01+00:00"),
+        LearningExample("d4", "BTC", "long", "strategy", "2026-04-21T10:04:00+00:00", {}, 0.90, True, 0, -4.0, 4, label_available_at="2026-04-21T10:04:01+00:00"),
     ]
     dataset = DatasetBuildResult("ds_oos_reject", examples, [], {"rows": 4})
 
@@ -185,7 +190,7 @@ def test_phase9_improvement_runner_records_offline_search(monkeypatch):
         confidence = 0.85 if winner else 0.55
         pnl = 2.0 if winner else -3.0
         examples.append(
-            LearningExample(f"d{idx}", "BTC", "long", "strategy", f"t{idx}", {}, confidence, True, 1 if pnl > 0 else 0, pnl, idx)
+            LearningExample(f"d{idx}", "BTC", "long", "strategy", _replay_clock(idx), {}, confidence, True, 1 if pnl > 0 else 0, pnl, idx, label_available_at=_replay_clock(idx, seconds=1))
         )
     dataset = DatasetBuildResult("ds_search", examples, [], {"rows": len(examples)})
 

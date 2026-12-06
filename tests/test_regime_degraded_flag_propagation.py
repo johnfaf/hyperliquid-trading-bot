@@ -143,7 +143,7 @@ def test_hedger_skips_when_forecaster_degraded(caplog):
         "degraded": True,
         "missing_features": ["funding_rate"],
     }
-    hedger = MagicMock()
+    hedger = MagicMock(dry_run=True)
     hedger.check_and_hedge = MagicMock()
     container = MagicMock(
         cross_venue_hedger=hedger,
@@ -173,7 +173,7 @@ def test_hedger_runs_normally_when_not_degraded():
         "confidence": 0.85,
         "degraded": False,
     }
-    hedger = MagicMock()
+    hedger = MagicMock(dry_run=True)
     hedger.check_and_hedge.return_value = {
         "action": "hedged",
         "hedges_placed": 2,
@@ -211,7 +211,7 @@ def test_hedger_skip_specifically_protects_crash_hedges_from_being_closed():
         "degraded": True,
         "missing_features": ["funding_rate", "volatility_5m", "basis_spread"],
     }
-    hedger = MagicMock()
+    hedger = MagicMock(dry_run=True)
     # Sanity: if the hedger DID run with this prediction, it would close hedges.
     hedger.check_and_hedge = MagicMock()
     container = MagicMock(
@@ -234,7 +234,7 @@ def test_hedger_handles_missing_degraded_field_gracefully():
         "confidence": 0.30,
         # No 'degraded' key at all.  Should be treated as not-degraded.
     }
-    hedger = MagicMock()
+    hedger = MagicMock(dry_run=True)
     hedger.check_and_hedge.return_value = {
         "action": "idle",
         "hedges_placed": 0,

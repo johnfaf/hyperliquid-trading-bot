@@ -166,7 +166,7 @@ def test_private_trade_page_renders_daily_notices(tmp_path, monkeypatch):
                       "observed_at": datetime.now(timezone.utc).isoformat()})
     invalidate(("trade-review",))
     try:
-        client = TestClient(create_app())
+        client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
         assert client.get("/trades", follow_redirects=False).status_code == 303
         assert client.post("/api/auth/login", data={"token": "copy-fixture"}, follow_redirects=False).status_code == 303
         page = client.get("/trades")

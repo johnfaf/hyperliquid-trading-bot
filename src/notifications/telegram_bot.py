@@ -101,14 +101,14 @@ def _send_message(text: str, parse_mode: str = "HTML", disable_preview: bool = T
                     "disable_web_page_preview": disable_preview,
                 },
                 timeout=10,
+                allow_redirects=False,
             )
             if resp.status_code == 200:
                 _failure_streak = 0
                 _report_health(success=True)
                 return True
 
-            body_preview = (resp.text or "")[:120]
-            last_error = f"http_{resp.status_code}:{body_preview}"
+            last_error = f"http_{resp.status_code}"
             transient = resp.status_code == 429 or resp.status_code >= 500
             if transient and attempt < _MAX_SEND_RETRIES:
                 wait = _RETRY_BASE_DELAY_S * (2 ** (attempt - 1))
@@ -125,7 +125,7 @@ def _send_message(text: str, parse_mode: str = "HTML", disable_preview: bool = T
             logger.warning("Telegram send failed: %s", last_error)
             break
         except Exception as e:
-            last_error = str(e)
+            last_error = type(e).__name__
             if attempt < _MAX_SEND_RETRIES:
                 wait = _RETRY_BASE_DELAY_S * (2 ** (attempt - 1))
                 logger.warning(
@@ -133,11 +133,11 @@ def _send_message(text: str, parse_mode: str = "HTML", disable_preview: bool = T
                     attempt,
                     _MAX_SEND_RETRIES,
                     wait,
-                    e,
+                    last_error,
                 )
                 time.sleep(wait)
                 continue
-            logger.warning("Telegram send error: %s", e)
+            logger.warning("Telegram send error: %s", last_error)
 
     # Cap streak and record timestamp for time-based decay
     now = time.time()

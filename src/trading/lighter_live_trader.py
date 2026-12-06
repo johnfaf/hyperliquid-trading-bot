@@ -107,7 +107,7 @@ class LighterLiveTrader:
         self.base_url = (base_url or config.LIGHTER_BASE_URL).rstrip("/")
         self.account_index = int(account_index if account_index is not None else config.LIGHTER_ACCOUNT_INDEX)
         self.api_key_index = int(api_key_index if api_key_index is not None else config.LIGHTER_API_KEY_INDEX)
-        self.private_key = private_key if private_key is not None else config.LIGHTER_PRIVATE_KEY
+        self.private_key = "" if self.dry_run else (private_key if private_key is not None else config.LIGHTER_PRIVATE_KEY)
         self.l1_address = l1_address if l1_address is not None else config.LIGHTER_L1_ADDRESS
         self.min_order_usd = float(getattr(config, "LIGHTER_MIN_ORDER_USD", 1.0))
         self.max_order_usd = float(max_order_usd if max_order_usd is not None else config.LIGHTER_MAX_ORDER_USD)
@@ -512,6 +512,8 @@ class LighterLiveTrader:
         return self.place_market_order(coin, side, abs(float(pos.get("size", 0) or 0)), reduce_only=True)
 
     def cancel_all_orders(self, coin: Optional[str] = None) -> int:
+        if not self.dry_run:
+            raise RuntimeError("Lighter venue cancellation is not implemented")
         target = str(coin or "").upper()
         before = len(self._tracked_orders)
         if target:

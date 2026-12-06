@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate signed live evidence packs for T+30/T+60/T+90 style reviews."""
+"""Legacy script name: generate unsigned, simulated paper-trading evidence."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.analysis.investor_evidence import (  # noqa: E402
-    build_live_evidence_pack,
+    build_paper_evidence_pack,
     parse_window,
     utc_now_slug,
     write_json,
@@ -27,7 +27,7 @@ def _sqlite_conn(path: str) -> sqlite3.Connection:
 
 
 def _default_out_dir() -> Path:
-    return Path("reports") / "evidence" / f"live_pack_{utc_now_slug()}"
+    return Path("reports") / "evidence" / f"paper_pack_{utc_now_slug()}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,19 +48,19 @@ def main(argv: list[str] | None = None) -> int:
         db_cm = db.get_connection(for_read=True)
 
     with db_cm as conn:
-        pack = build_live_evidence_pack(
+        pack = build_paper_evidence_pack(
             conn,
             args.out_dir,
             window_days=parse_window(args.window),
             starting_capital=args.capital,
             num_trials=args.num_trials,
         )
-    write_json(args.json_out or Path(args.out_dir) / "live_evidence_pack.json", pack)
+    write_json(args.json_out or Path(args.out_dir) / "paper_evidence_pack.json", pack)
     print(json.dumps({
         "report_path": pack.get("report_path"),
-        "signature_path": pack.get("signature_path"),
+        "checksum_path": pack["checksum_path"],
         "source_sha256": pack.get("source_sha256"),
-        "signed": pack.get("signature", {}).get("signed"),
+        "evidence_class": pack["evidence_class"],
     }, indent=2))
     return 0
 

@@ -323,10 +323,8 @@ def get_live_trader(container):
     """Return the attached live trader, if any."""
     venue = os.environ.get("LIVE_EXECUTION_VENUE", "hyperliquid").strip().lower()
     if venue == "lighter":
-        lighter = getattr(container, "lighter_live_trader", None)
-        if lighter is not None:
-            return lighter
-    return getattr(container, "live_trader", None)
+        return getattr(container, "lighter_live_trader", None)
+    return getattr(container, "live_trader", None) if venue == "hyperliquid" else None
 
 
 def is_live_trading_requested(container) -> bool:

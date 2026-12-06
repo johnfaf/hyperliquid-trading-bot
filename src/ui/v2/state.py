@@ -37,6 +37,7 @@ class V2Components:
     options_scanner: Any = None
     copy_trader: Any = None
     live_trader: Any = None
+    cross_venue_hedger: Any = None
     health_registry: Any = None
     extras: dict = field(default_factory=dict)
 

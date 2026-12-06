@@ -1,10 +1,11 @@
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from scripts.investor_report import generate_investor_report
 from src.analysis.investor_evidence import (
     build_baselines,
-    build_live_evidence_pack,
+    build_paper_evidence_pack,
     build_walk_forward_report,
     render_baseline_markdown,
     snapshot_dataset,
@@ -129,26 +130,24 @@ def test_baseline_report_contains_required_benchmarks():
     assert "Baseline Benchmark Report" in render_baseline_markdown(report)
 
 
-def test_snapshot_walkforward_and_live_pack_write_artifacts(tmp_path, monkeypatch):
+def test_snapshot_walkforward_and_paper_pack_write_artifacts(tmp_path, monkeypatch):
     conn = _conn()
 
-    # Hermetic: this test asserts the UNSIGNED evidence path, so it must
-    # guarantee no agent signing key is reachable -- independent of the
-    # ambient shell env or any earlier test that leaked
-    # HL_AGENT_PRIVATE_KEY into os.environ.  (build_live_evidence_pack
-    # signs the pack whenever that key resolves; CI runs without it but
-    # a developer machine / Railway shell may have it set.)
-    monkeypatch.delenv("HL_AGENT_PRIVATE_KEY", raising=False)
+    monkeypatch.setenv("HL_AGENT_PRIVATE_KEY", "synthetic-test-value")
 
     manifest = snapshot_dataset(conn, tmp_path / "dataset", window_days=30)
     walk = build_walk_forward_report(conn, window_days=30, starting_capital=10_000)
-    pack = build_live_evidence_pack(conn, tmp_path / "live", window_days=30)
+    pack = build_paper_evidence_pack(conn, tmp_path / "paper", window_days=30)
 
     assert manifest["row_counts"]["paper_trades"] == 5
     assert manifest["dataset_sha256"]
     assert walk["row_counts"] == {"train": 3, "validation": 1, "test": 1}
     assert pack["source_sha256"]
-    assert pack["signature"]["signed"] is False
+    assert pack["evidence_class"] == "paper_simulated"
+    assert pack["live_approved"] is False
+    assert "signature" not in pack
+    assert pack["checksum_path"].endswith(".checksums.json")
+    assert "Paper Trading Evidence Pack" in Path(pack["report_path"]).read_text(encoding="utf-8")
 
 
 def test_generate_investor_report_with_sqlite_path(tmp_path):

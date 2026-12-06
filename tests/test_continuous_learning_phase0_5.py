@@ -181,6 +181,11 @@ def test_decision_journal_records_updates_and_links_paper_trade(monkeypatch):
         metadata={"stage": "firewall"},
     )
     assert decision_journal.link_paper_trade(decision_id, 123, metadata={"opened": True})
+    assert decision_journal.record_decision_snapshot(
+        signal, raw_signal={"raw_confidence": 0.99, "features": {"return_3": 0.9}},
+        final_status="candidate",
+    ) == decision_id
+    decision_journal.update_calibrated_confidence(decision_id, 0.99)
 
     row = conn.execute(
         "SELECT * FROM decision_snapshots WHERE decision_id = ?",
@@ -188,6 +193,8 @@ def test_decision_journal_records_updates_and_links_paper_trade(monkeypatch):
     ).fetchone()
     assert row["final_status"] == "paper_opened"
     assert row["paper_trade_id"] == 123
+    assert row["calibrated_confidence"] == 0.64
+    assert '"return_3":0.01' in row["features"]
     assert row["proposed_size_usd"] == 200.0
     # 2.5:1 R:R default (May 2026 audit halved from 5:1): TP normalised
     # to stop * ratio = 0.05 * 2.5 = 0.125, not the explicit 0.25.

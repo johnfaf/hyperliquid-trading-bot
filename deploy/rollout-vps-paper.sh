@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
-# Run on the VPS as the deployment user, from an unpacked Git archive.
+# Run as the deployment user from a verified, root-owned release tree.
 set -Eeuo pipefail
 
 rev=${1:?usage: rollout-vps-paper.sh FULL_GIT_SHA [--prepare-crypto|--crypto-only]}
 [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
-mode=${2:-full}
-if (( $# > 2 )) || [[ "$mode" != full && "$mode" != --prepare-crypto && "$mode" != --crypto-only ]]; then
+mode=${2:---prepare-crypto}
+if (( $# > 2 )) || [[ "$mode" != --prepare-crypto && "$mode" != --crypto-only ]]; then
     printf '%s\n' "usage: rollout-vps-paper.sh FULL_GIT_SHA [--prepare-crypto|--crypto-only]" >&2
     exit 2
 fi
 exec 9>"$HOME/.hyperliquid-paper-rollout.lock"
 flock -n 9
-release=$(cd -- "$(dirname -- "$0")/.." && pwd)
-previous=/home/ubuntu/hyperliquid-vps-paper
-env_file=/etc/hyperliquid-bot/paper/compose.env
+release=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+[[ "$release" == "/opt/hyperliquid-releases/$rev" ]]
+untrusted=$(sudo -n find "$release" -xdev \( ! -user root -o -perm /022 -o -type l \) -print -quit)
+[[ -z "$untrusted" ]]
+previous=/etc/hyperliquid-bot/paper
+env_file="$previous/compose.env"
+for path in "$previous" "$env_file" "$previous/compose.vps.yaml" "$previous/compose.vps.postgres.yaml"; do
+    [[ -e "$path" && ! -L "$path" ]]
+    untrusted=$(sudo -n find "$path" -maxdepth 0 \( ! -user root -o -perm /022 \) -print)
+    [[ -z "$untrusted" ]]
+done
 paper_data=/srv/hyperliquid-bot/paper
 tag="hyperliquid-bot:paper-$rev"
 runtime="hyperliquid-bot:vps"
@@ -22,14 +30,13 @@ base_compose=(sudo -n docker compose --project-directory "$previous" --env-file 
 compose=("${base_compose[@]}" -f "$release/deploy/dashboard/hyperliquid-dashboard.compose.yml")
 
 verify_paper() {
-    if ! sudo -n docker exec -i "${2:-hyperliquid-bot}" python - "$mode" <<'PY'
+    if ! sudo -n docker exec -i "${2:-hyperliquid-bot}" python - <<'PY'
 import os
-import sys
 import config
 if (os.getenv("BOT_RUN_MODE") != "paper" or config.LIVE_TRADING_ENABLED
         or config.LIGHTER_LIVE_TRADING_ENABLED or bool(os.getenv("HL_AGENT_PRIVATE_KEY"))):
     raise SystemExit("paper-only configuration or signer absence not confirmed")
-if sys.argv[1] != "full" and (config.DB_BACKEND not in {"sqlite", "dualwrite"} or config.DB_PATH != "/data/bot.db"):
+if config.DB_BACKEND not in {"sqlite", "dualwrite"} or config.DB_PATH != "/data/bot.db":
     raise SystemExit("SQLite is not confirmed as the authoritative paper ledger")
 PY
     then
@@ -73,11 +80,7 @@ if sudo -n test -e "$stock_env"; then
 fi
 
 rollback_dir=/srv/hyperliquid-bot/rollbacks
-if [[ "$mode" == full ]]; then
-    sudo -n install -d -m 0700 "$rollback_dir"
-else
-    sudo -n findmnt -rn --mountpoint "$rollback_dir" >/dev/null
-fi
+sudo -n findmnt -rn --mountpoint "$rollback_dir" >/dev/null
 check_storage() {
     sudo -n python3 -I -B "$release/scripts/paper_storage_capacity.py" --paper-db "$paper_data/bot.db" \
         --stock-db /var/lib/hyperliquid-stock-paper/orders.sqlite3 --rollbacks "$rollback_dir" --require-rollout-space
@@ -85,10 +88,6 @@ check_storage() {
 check_storage
 
 if [[ "$mode" != --crypto-only ]]; then
-    # These files are local infrastructure and notification settings, not part of the stock rollout.
-    install -m 0644 "$previous/.dockerignore" "$release/.dockerignore"
-    install -D -m 0644 "$previous/deploy/vps/launch.py" "$release/deploy/vps/launch.py"
-    install -m 0644 "$previous/src/notifications/telegram_bot.py" "$release/src/notifications/telegram_bot.py"
     sudo -n docker build --build-arg RUN_AS_USER=bot --build-arg "BOT_BUILD_REVISION=$rev" \
         --label "org.opencontainers.image.revision=$rev" -t "$tag" "$release"
     sudo -n docker run --rm --network=none --entrypoint python "$tag" -B -c \
@@ -175,7 +174,9 @@ ready=false
 deadline=$((SECONDS + 180))
 while (( SECONDS < deadline )); do
     if [[ $(sudo -n docker inspect --format '{{.State.Health.Status}}' hyperliquid-bot) == healthy ]]; then
-        if verify_paper && curl -s --max-time 4 -D - -o /dev/null http://127.0.0.1:8080/decision-coverage |
+        if verify_paper && curl -fsS --max-time 4 http://127.0.0.1:8080/api/health |
+            python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["version"]["commit"] != sys.argv[1])' "$rev" &&
+            curl -s --max-time 4 -D - -o /dev/null http://127.0.0.1:8080/decision-coverage |
             grep -qi '^location: /login'; then
             ready=true
             break
@@ -187,141 +188,4 @@ if [[ "$ready" != true ]]; then
     rollback
     exit 1
 fi
-if [[ "$mode" == --crypto-only ]]; then
-    printf '%s\n' "Verified crypto paper release $rev; stock and research services were not changed"
-    exit 0
-fi
-
-# Install independent funding capture and a credential-free forward book.
-shadow=/opt/hyperliquid-forward-shadow
-for file in scripts/run_forward_shadow.py scripts/fetch_hyperliquid_replay_market.py src/backtest/candle_exit_replay.py; do
-    sudo -n install -D -m 0644 "$release/$file" "$shadow/$rev/$file"
-done
-if ! sudo -n test -e "$shadow/current"; then
-    sudo -n ln -s "$shadow/$rev" "$shadow/current"
-fi
-for unit in hyperliquid-paper-funding.service hyperliquid-paper-funding.timer \
-    hyperliquid-forward-shadow.service hyperliquid-forward-shadow.timer; do
-    sudo -n install -m 0644 "$release/deploy/research/$unit" "/etc/systemd/system/$unit"
-done
-sudo -n systemctl daemon-reload
-sudo -n systemctl start hyperliquid-paper-funding.service hyperliquid-forward-shadow.service
-sudo -n systemctl enable --now hyperliquid-paper-funding.timer hyperliquid-forward-shadow.timer
-
-# Update the reporters, leaving the frozen pilot, collector and backup jobs running.
-if sudo -n test -f /var/lib/hyperliquid-absorption/data/flow.sqlite3; then
-    reporter=/opt/hyperliquid-absorption-report
-    for file in scripts/score_hyperliquid_absorption.py src/backtest/absorption_study.py \
-        src/backtest/candle_entry_replay.py src/backtest/candle_exit_replay.py src/signals/flow_absorption.py; do
-        sudo -n install -D -m 0644 "$release/$file" "$reporter/$rev/$file"
-    done
-    sudo -n ln -sfn "$reporter/$rev" "$reporter/current"
-    sudo -n install -m 0644 "$release/deploy/absorption/hyperliquid-absorption-report.service" /etc/systemd/system/
-    sudo -n systemctl daemon-reload
-    sudo -n systemctl start hyperliquid-absorption-report.service
-fi
-study=/srv/hyperliquid-audit-pilot
-sudo -n install -m 0644 "$release/scripts/daily_paper_report.py" "$study/tools/daily_paper_report.py"
-for script in paper_exit_experiment paper_exit_scorecard; do
-    sudo -n install -m 0644 "$release/scripts/$script.py" "$study/exit-study/scorecard/scripts/$script.py"
-done
-sudo -n systemctl start hyperliquid-paper-pilot-report.service hyperliquid-exit-scorecard.service
-
-# Separate immutable release and ledger. No broker credentials are provisioned here.
-stock=/opt/hyperliquid-stock-paper
-sudo -n install -d -m 0700 /etc/hyperliquid-stock-paper
-sudo -n install -d -m 0755 "$stock/$rev"
-for file in scripts/run_stock_paper.py scripts/isolated_stock_drill.py scripts/stock_pilot_report.py scripts/check_stock_paper_readonly.py src/trading/alpaca_paper.py \
-    src/trading/order_journal.py src/trading/equity_risk.py src/trading/stock_evidence.py src/trading/stock_signals.py \
-    src/trading/stock_orb.py src/trading/stock_intraday_pilot.py \
-    src/core/clock_provider.py src/backtest/replay/clock.py; do
-    sudo -n install -D -m 0644 "$release/$file" "$stock/$rev/$file"
-done
-sudo -n ln -sfn "$stock/$rev" "$stock/current"
-for unit in hyperliquid-stock-paper.service hyperliquid-stock-paper.timer hyperliquid-stock-paper-drill@.service \
-    hyperliquid-stock-paper-report.service hyperliquid-stock-paper-report.timer \
-    hyperliquid-stock-reconciliation.service hyperliquid-stock-reconciliation.timer; do
-    sudo -n install -m 0644 "$release/deploy/stock-paper/$unit" "/etc/systemd/system/$unit"
-done
-sudo -n systemctl daemon-reload
-sudo -n systemctl enable --now hyperliquid-stock-paper.timer
-sudo -n systemctl start hyperliquid-stock-paper.service
-sudo -n install -d -m 0700 /etc/hyperliquid-stock-drill
-sudo -n python3 - <<'PY'
-from contextlib import closing
-from hashlib import sha256
-from pathlib import Path
-import os, sqlite3
-from tempfile import NamedTemporaryFile
-
-source = Path("/var/lib/hyperliquid-stock-paper/orders.sqlite3")
-target = Path("/etc/hyperliquid-stock-drill/excluded.env")
-try:
-    with closing(sqlite3.connect(source.as_uri()+"?mode=ro", uri=True, timeout=2)) as db:
-        scopes = db.execute("SELECT DISTINCT account FROM stock_cycles WHERE account LIKE 'alpaca-paper:%'").fetchall()
-except (OSError,sqlite3.Error):
-    scopes = []
-encoded = sorted({sha256(row[0].split(":",1)[1].encode()).hexdigest() for row in scopes})
-with NamedTemporaryFile(dir=target.parent, mode="w", encoding="ascii", delete=False) as stream:
-    stream.write('DRILL_EXCLUDED_ACCOUNTS_SHA256="' + " ".join(encoded) + '"\n')
-    temporary = Path(stream.name)
-try:
-    os.chmod(temporary,0o600)
-    temporary.replace(target)
-finally:
-    temporary.unlink(missing_ok=True)
-print(f"Isolated paper drill excludes {len(encoded)} existing stock account scopes")
-PY
-sudo -n systemctl enable --now hyperliquid-stock-reconciliation.timer
-sudo -n systemctl start hyperliquid-stock-reconciliation.service
-sudo -n systemctl enable --now hyperliquid-stock-paper-report.timer
-sudo -n systemctl start hyperliquid-stock-paper-report.service
-
-# A deploy never changes the evaluator of an already registered forward study.
-stock_forward=/opt/hyperliquid-stock-forward
-if ! sudo -n test -L "$stock_forward/current"; then
-    for file in scripts/run_stock_forward_shadow.py src/backtest/stock_shadow.py src/trading/stock_signals.py; do
-        sudo -n install -D -m 0644 "$release/$file" "$stock_forward/$rev/$file"
-    done
-    sudo -n ln -s "$stock_forward/$rev" "$stock_forward/current"
-fi
-for unit in hyperliquid-stock-forward.service hyperliquid-stock-forward.timer; do
-    sudo -n install -m 0644 "$release/deploy/research/$unit" "/etc/systemd/system/$unit"
-done
-sudo -n systemctl daemon-reload
-sudo -n systemctl start hyperliquid-stock-forward.service
-sudo -n systemctl enable --now hyperliquid-stock-forward.timer
-
-copy_forward=/opt/hyperliquid-copy-forward
-if ! sudo -n test -L "$copy_forward/current"; then
-    for file in scripts/run_copy_forward.py src/backtest/copy_forward.py; do
-        sudo -n install -D -m 0644 "$release/$file" "$copy_forward/$rev/$file"
-    done
-    sudo -n ln -s "$copy_forward/$rev" "$copy_forward/current"
-fi
-for unit in hyperliquid-copy-forward.service hyperliquid-copy-forward.timer; do
-    sudo -n install -m 0644 "$release/deploy/research/$unit" "/etc/systemd/system/$unit"
-done
-sudo -n systemctl daemon-reload
-sudo -n systemctl start hyperliquid-copy-forward.service
-sudo -n systemctl enable --now hyperliquid-copy-forward.timer
-
-sudo -n install -D -m 0644 "$release/scripts/publish_dashboard_status.py" /opt/hyperliquid-dashboard/publish_dashboard_status.py
-sudo -n install -D -m 0644 "$release/scripts/recovery_bundle.py" /opt/hyperliquid-recovery/recovery_bundle.py
-sudo -n install -D -m 0644 "$release/scripts/stock_forward_evidence.py" /opt/hyperliquid-dashboard/scripts/stock_forward_evidence.py
-sudo -n install -D -m 0644 "$release/scripts/paper_storage_capacity.py" /opt/hyperliquid-dashboard/scripts/paper_storage_capacity.py
-sudo -n install -D -m 0644 "$release/scripts/stock_forward_evidence.py" /opt/hyperliquid-recovery/stock_forward_evidence.py
-for file in src/trading/alpaca_paper.py src/trading/order_journal.py src/trading/stock_evidence.py \
-    src/core/clock_provider.py src/backtest/replay/clock.py src/trading/trade_decision_memory.py src/trading/equity_risk.py \
-    src/trading/copy_shadow_report.py src/trading/paper_reporting.py src/trading/paper_funding.py \
-    src/trading/paper_funding_health.py src/data/decision_coverage.py src/learning/investment_scorecard.py \
-    src/learning/copy_toggle_replay.py; do
-    sudo -n install -D -m 0644 "$release/$file" "/opt/hyperliquid-dashboard/$file"
-done
-for unit in hyperliquid-dashboard-status.service hyperliquid-dashboard-status.timer; do
-    sudo -n install -m 0644 "$release/deploy/dashboard/$unit" "/etc/systemd/system/$unit"
-done
-sudo -n systemctl daemon-reload
-sudo -n systemctl enable --now hyperliquid-dashboard-status.timer
-sudo -n systemctl start hyperliquid-dashboard-status.service
-printf '%s\n' "Verified VPS paper release $rev"
+printf '%s\n' "Verified crypto paper release $rev; stock and research services were not changed"

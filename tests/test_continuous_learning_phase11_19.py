@@ -48,6 +48,7 @@ def _dataset(dataset_id="ds_phase_11_19", n=60, shift=0.0):
                 side="long",
                 source="strategy",
                 created_at=f"2026-04-21T10:{idx % 60:02d}:00+00:00",
+                label_available_at=f"2026-04-21T10:{idx % 60:02d}:01+00:00",
                 features={
                     "momentum": (1.0 if winner else -1.0) + shift,
                     "spread_bps": 2.0 + shift,

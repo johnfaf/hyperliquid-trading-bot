@@ -1,37 +1,28 @@
-"""Cookie-based auth for the v2 dashboard.
-
-Reuses the existing ``DASHBOARD_AUTH_TOKEN`` env contract so the v2
-app drops in alongside v1 without operators re-issuing tokens.
-
-We sign session cookies with HMAC-SHA256 over the token + an issued-at
-timestamp so a leaked cookie expires with the configured TTL even if
-the server's token doesn't rotate. Constant-time comparison prevents
-timing oracles.
-"""
+"""Revocable operator sessions for the v2 dashboard."""
 from __future__ import annotations
 
 import hashlib
 import hmac
-import logging
+import ipaddress
 import os
+import secrets
+import threading
 import time
+from collections import OrderedDict, deque
 from typing import Any, Optional
 
 from fastapi import Request, Response
 from starlette.responses import RedirectResponse
 
-logger = logging.getLogger(__name__)
-
 COOKIE_NAME = "dashboard_v2_auth"
 DEFAULT_TTL_S = 86400
+_LOCK = threading.Lock()
+_SESSIONS: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
+_LOGIN_ATTEMPTS: deque[tuple[float, str]] = deque()
 
 
 def _server_token() -> str:
     return os.environ.get("DASHBOARD_AUTH_TOKEN", "").strip()
-
-
-def _token_required() -> bool:
-    return os.environ.get("DASHBOARD_V2_PRIMARY", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _session_ttl_s() -> int:
@@ -42,15 +33,36 @@ def _session_ttl_s() -> int:
     return max(300, min(raw, 30 * 86400))
 
 
-def _public_read_enabled() -> bool:
-    val = os.environ.get("DASHBOARD_PUBLIC_READ", "").strip().lower()
-    return val in ("1", "true", "yes", "on")
+def login_rate_allowed(peer: str) -> bool:
+    now = time.monotonic()
+    with _LOCK:
+        while _LOGIN_ATTEMPTS and _LOGIN_ATTEMPTS[0][0] <= now - 60:
+            _LOGIN_ATTEMPTS.popleft()
+        if len(_LOGIN_ATTEMPTS) >= 120 or sum(host == peer for _, host in _LOGIN_ATTEMPTS) >= 12:
+            return False
+        _LOGIN_ATTEMPTS.append((now, peer))
+        return True
 
 
-def _sign(payload: str, token: str) -> str:
-    return hmac.new(
-        token.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+def origin_allowed(connection: Any) -> bool:
+    scheme = {"ws": "http", "wss": "https"}.get(connection.url.scheme, connection.url.scheme)
+    override = os.environ.get("DASHBOARD_TRUSTED_ORIGIN", "").strip()
+    expected = (override if scheme == "https" and override
+                else f"{scheme}://{connection.url.netloc}")
+    return connection.headers.get("origin") == expected
+
+
+def transport_allowed(connection: Any) -> bool:
+    if connection.url.scheme in {"https", "wss"}:
+        return True
+    if not connection.client or connection.url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        return False
+    try:
+        peer = ipaddress.ip_address(connection.client.host)
+    except ValueError:
+        return False
+    extra = {value.strip() for value in os.environ.get("DASHBOARD_TUNNEL_TRUSTED_PEERS", "").split(",")}
+    return peer.is_loopback or (peer.is_private and str(peer) in extra)
 
 
 def issue_cookie(response: Response, *, secure: bool = True) -> None:
@@ -58,10 +70,14 @@ def issue_cookie(response: Response, *, secure: bool = True) -> None:
     if not token:
         return
     ttl = _session_ttl_s()
-    issued_at = int(time.time())
-    payload = f"{issued_at}:{ttl}"
-    signature = _sign(payload, token)
-    cookie_value = f"{payload}:{signature}"
+    cookie_value = secrets.token_urlsafe(32)
+    now = time.monotonic()
+    with _LOCK:
+        for key in [key for key, (expires, _) in _SESSIONS.items() if expires <= now]:
+            del _SESSIONS[key]
+        if len(_SESSIONS) >= 256:
+            _SESSIONS.popitem(last=False)
+        _SESSIONS[cookie_value] = (now + ttl, hashlib.sha256(token.encode()).digest())
     response.set_cookie(
         COOKIE_NAME,
         cookie_value,
@@ -72,54 +88,35 @@ def issue_cookie(response: Response, *, secure: bool = True) -> None:
     )
 
 
-def clear_cookie(response: Response) -> None:
+def revoke_session(request: Request) -> None:
+    with _LOCK:
+        _SESSIONS.pop(request.cookies.get(COOKIE_NAME, ""), None)
+
+
+def clear_cookie(response: Response, request: Request) -> None:
+    revoke_session(request)
     response.delete_cookie(COOKIE_NAME)
 
 
-def verify_cookie(request: Request) -> bool:
+def verify_cookie(request: Any) -> bool:
     token = _server_token()
-    if not token:
-        return not _token_required()
-    raw = request.cookies.get(COOKIE_NAME)
-    if not raw:
+    raw = request.cookies.get(COOKIE_NAME, "")
+    if not token or len(raw) != 43 or not transport_allowed(request):
         return False
-    try:
-        issued_at_str, ttl_str, signature = raw.rsplit(":", 2)
-    except ValueError:
-        return False
-    payload = f"{issued_at_str}:{ttl_str}"
-    expected = _sign(payload, token)
-    if not hmac.compare_digest(signature, expected):
-        return False
-    try:
-        issued_at = int(issued_at_str)
-        ttl = int(ttl_str)
-    except ValueError:
-        return False
-    if time.time() > issued_at + ttl:
-        return False
-    return True
+    with _LOCK:
+        session = _SESSIONS.get(raw)
+    return bool(session and session[0] > time.monotonic()
+                and hmac.compare_digest(session[1], hashlib.sha256(token.encode()).digest()))
 
 
 def read_access_allowed(request: Any) -> bool:
-    """Return whether a read-only dashboard channel may be opened.
-
-    HTTP GET routes use :func:`require_auth`, which intentionally allows
-    reads when ``DASHBOARD_PUBLIC_READ=true``. WebSockets are read-only in
-    v2 as well, so they must follow the same policy; otherwise the page can
-    render while the live event stream silently closes with 4401.
-    """
-    if _public_read_enabled():
-        return True
     return verify_cookie(request)
 
 
 def login_with_token(submitted_token: str) -> bool:
     """Constant-time compare submitted token against the server token."""
     expected = _server_token()
-    if not expected:
-        return not _token_required()
-    return hmac.compare_digest(submitted_token, expected)
+    return bool(expected and hmac.compare_digest(submitted_token.encode(), expected.encode()))
 
 
 def require_auth(request: Request) -> Optional[RedirectResponse]:
@@ -129,8 +126,6 @@ def require_auth(request: Request) -> Optional[RedirectResponse]:
     short-circuit. Routes that need authed-only behaviour should call
     this and return its result if non-None.
     """
-    if _public_read_enabled() and request.method == "GET":
-        return None
     if verify_cookie(request):
         return None
     return RedirectResponse(url="/login", status_code=303)

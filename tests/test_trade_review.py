@@ -166,7 +166,7 @@ def test_review_requires_sign_in_and_exposes_trade_details(ledger, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", str(path))
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-review-token")
     monkeypatch.setenv("DASHBOARD_PUBLIC_READ", "true")
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
     assert client.get("/trades", follow_redirects=False).status_code == 303
     assert client.get("/trades/1", follow_redirects=False).status_code == 303
     client.post("/api/auth/login", data={"token": "test-review-token"})

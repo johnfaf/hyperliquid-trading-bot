@@ -76,7 +76,14 @@ def reconcile(broker, journal):
     known = {x["venue_id"]: x for x in orders}
     if len(known) != len(orders):
         return {}, "unmanaged_open_order"
-    fills = broker.fills()
+    checkpoint = journal.newest_fill_timestamp()
+    if checkpoint:
+        last_fill = timestamp(checkpoint)
+        if last_fill.tzinfo is None or last_fill > datetime.now(UTC) + timedelta(seconds=30):
+            return {}, "invalid_fill_checkpoint"
+        fills = broker.fills(after=last_fill - timedelta(days=2))
+    else:
+        fills = broker.fills()
     for fill in fills:
         order = known.get(fill.order_id)
         if not order or (fill.symbol, fill.side) != (order["intent"]["symbol"], order["intent"]["side"]):

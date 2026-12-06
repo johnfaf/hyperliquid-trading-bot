@@ -1,27 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-6">
-  <div class="bg-slate-900 border border-slate-800 rounded p-4">
-    <h2 class="text-sm font-semibold text-slate-300">Run a backtest</h2>
-    <p class="mt-1 text-xs text-slate-500">
-      Triggers a golden-wallet scan followed by backtests over the discovered
-      strategies. One job at a time; v1 and v2 share the lock.
-    </p>
-    <form id="run-form"
-          hx-post="/api/backtest/run"
-          hx-trigger="submit"
-          hx-swap="none"
-          class="mt-3 flex gap-2 items-end">
-      <div class="flex-1">
-        <label class="block text-[10px] uppercase text-slate-500">max wallets</label>
-        <input name="max_wallets" type="number" value="30" min="1" max="200"
-               class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs" />
-      </div>
-      <button class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold py-1.5 px-3 rounded">Start</button>
-    </form>
-    <div id="run-result" class="mt-2 text-xs"></div>
-  </div>
-
   <div class="bg-slate-900 border border-slate-800 rounded p-4 md:col-span-2"
        hx-get="/api/backtest/status"
        hx-trigger="load, every 5s"
@@ -32,54 +11,6 @@
 </section>
 
 <section class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-6">
-  <div class="bg-slate-900 border border-slate-800 rounded p-4">
-    <h2 class="text-sm font-semibold text-slate-300">Run replay validation</h2>
-    <p class="mt-1 text-xs text-slate-500">
-      Replays the densest production audit window and diffs live decisions
-      against replay decisions. Use this to decide whether replay research is
-      trustworthy before tuning strategy parameters.
-    </p>
-    <form id="replay-run-form"
-          hx-post="/api/replay/run"
-          hx-trigger="submit"
-          hx-swap="none"
-          class="mt-3 grid grid-cols-2 gap-2 items-end">
-      <div class="col-span-2">
-        <label class="block text-[10px] uppercase text-slate-500">coins</label>
-        <input name="coins" type="text" value="BTC,ETH,SOL,HYPE,XRP,DOGE,BNB,ADA,AVAX,LINK"
-               class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono" />
-      </div>
-      <div>
-        <label class="block text-[10px] uppercase text-slate-500">window days</label>
-        <input name="window_days" type="number" value="3" min="1" max="30"
-               class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs" />
-      </div>
-      <div>
-        <label class="block text-[10px] uppercase text-slate-500">step</label>
-        <select name="step" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs">
-          <option value="1h" selected>1h</option>
-          <option value="30m">30m</option>
-          <option value="15m">15m</option>
-          <option value="5m">5m</option>
-        </select>
-      </div>
-      <div>
-        <label class="block text-[10px] uppercase text-slate-500">live match</label>
-        <input name="min_live_match_rate" type="number" value="0.70" min="0" max="1" step="0.05"
-               class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs" />
-      </div>
-      <div>
-        <label class="block text-[10px] uppercase text-slate-500">replay match</label>
-        <input name="min_replay_match_rate" type="number" value="0.70" min="0" max="1" step="0.05"
-               class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs" />
-      </div>
-      <button class="col-span-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold py-1.5 px-3 rounded">
-        Start Replay Validation
-      </button>
-    </form>
-    <div id="replay-run-result" class="mt-2 text-xs"></div>
-  </div>
-
   <div class="bg-slate-900 border border-slate-800 rounded p-4 md:col-span-2"
        hx-get="/api/replay/status"
        hx-trigger="load, every 5s"
@@ -290,41 +221,6 @@
       return;
     }
 
-    if (path === '/api/replay/run') {
-      const resultEl = document.getElementById('replay-run-result');
-      if (!resultEl) return;
-      let body;
-      try { body = JSON.parse(ev.detail.xhr.responseText); } catch { body = {}; }
-      const xhr = ev.detail.xhr;
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resultEl.className = 'mt-2 text-xs text-emerald-300';
-        resultEl.textContent = `Replay validation started (${body.params?.window_days || 3}d window). Status will poll every 5s.`;
-      } else if (xhr.status === 409) {
-        resultEl.className = 'mt-2 text-xs text-amber-300';
-        resultEl.textContent = 'Another replay validation is already running.';
-      } else {
-        resultEl.className = 'mt-2 text-xs text-rose-300';
-        resultEl.textContent = body.error || body.message || 'Failed to start replay validation.';
-      }
-    }
-
-    if (path === '/api/backtest/run') {
-      const resultEl = document.getElementById('run-result');
-      if (!resultEl) return;
-      let body;
-      try { body = JSON.parse(ev.detail.xhr.responseText); } catch { body = {}; }
-      const xhr = ev.detail.xhr;
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resultEl.className = 'mt-2 text-xs text-emerald-300';
-        resultEl.textContent = `Started (requested=${body.requested_max_wallets || '?'}, max_wallets=${body.max_wallets || '?'}). Status will poll every 5s.`;
-      } else if (xhr.status === 409) {
-        resultEl.className = 'mt-2 text-xs text-amber-300';
-        resultEl.textContent = 'Another backtest is already running.';
-      } else {
-        resultEl.className = 'mt-2 text-xs text-rose-300';
-        resultEl.textContent = body.error || body.message || 'Failed to start.';
-      }
-    }
   });
 </script>
 {% endblock %}

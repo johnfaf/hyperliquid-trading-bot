@@ -34,12 +34,12 @@ def app(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def client(app):
-    return TestClient(app)
+def client(app, operator_session):
+    return operator_session(TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"}))
 
 
-def test_health_open_without_auth(client):
-    r = client.get("/api/health")
+def test_health_open_without_auth(app):
+    r = TestClient(app).get("/api/health")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
 
@@ -63,7 +63,7 @@ def test_decision_coverage_private_even_when_overview_is_public(monkeypatch, cli
         invalidate("decision-coverage")
 
 
-def test_index_serves_dashboard_when_no_token_configured(client):
+def test_index_serves_dashboard_with_operator_session(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "Paper performance" in r.text
@@ -223,8 +223,8 @@ def test_microstructure_endpoint_fail_soft_on_missing_db(client, tmp_path, monke
     assert r.json().get("available") is False
 
 
-def test_dashboard_websocket_connects_without_auth_token(client):
-    with client.websocket_connect("/ws") as ws:
+def test_dashboard_websocket_connects_with_operator_session(client):
+    with client.websocket_connect("wss://testserver/ws") as ws:
         hello = ws.receive_json()
         assert hello["kind"] == "hello"
         assert hello["ok"] is True
@@ -239,16 +239,16 @@ def test_dashboard_websocket_heartbeat_interval_is_below_common_proxy_idle(monke
     assert stream._heartbeat_seconds() == 15.0
 
 
-def test_dashboard_websocket_honors_public_read(monkeypatch):
+def test_dashboard_websocket_does_not_allow_public_read(monkeypatch):
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "secret123")
     monkeypatch.setenv("DASHBOARD_PUBLIC_READ", "true")
     v2_state.reset_components()
     app = create_app()
-    with TestClient(app) as authed_read_client:
-        with authed_read_client.websocket_connect("/ws") as ws:
-            hello = ws.receive_json()
-            assert hello["kind"] == "hello"
-            assert hello["ok"] is True
+    with TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"}) as authed_read_client:
+        with pytest.raises(WebSocketDisconnect) as disconnected:
+            with authed_read_client.websocket_connect("wss://testserver/ws"):
+                pass
+        assert disconnected.value.code == 4401
 
 
 def test_dashboard_websocket_rejects_when_private_and_no_cookie(monkeypatch):
@@ -256,9 +256,9 @@ def test_dashboard_websocket_rejects_when_private_and_no_cookie(monkeypatch):
     monkeypatch.delenv("DASHBOARD_PUBLIC_READ", raising=False)
     v2_state.reset_components()
     app = create_app()
-    with TestClient(app) as private_client:
+    with TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"}) as private_client:
         try:
-            with private_client.websocket_connect("/ws") as ws:
+            with private_client.websocket_connect("wss://testserver/ws") as ws:
                 ws.receive_json()
         except WebSocketDisconnect as exc:
             assert exc.code == 4401
@@ -268,7 +268,7 @@ def test_dashboard_websocket_rejects_when_private_and_no_cookie(monkeypatch):
 
 def test_login_redirect_when_token_required_and_no_cookie(monkeypatch, app):
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "secret123")
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
     r = client.get("/", follow_redirects=False)
     assert r.status_code == 303
     assert r.headers["location"] == "/login"
@@ -276,7 +276,7 @@ def test_login_redirect_when_token_required_and_no_cookie(monkeypatch, app):
 
 def test_login_round_trip_sets_session_cookie(monkeypatch, app):
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "secret123")
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
     bad = client.post("/api/auth/login", data={"token": "wrong"}, follow_redirects=False)
     assert bad.status_code == 401
 
@@ -289,12 +289,34 @@ def test_login_round_trip_sets_session_cookie(monkeypatch, app):
     follow = client.get("/", follow_redirects=False)
     assert follow.status_code == 200
 
+    raw_cookie = client.cookies.get("dashboard_v2_auth")
+    assert client.post("/api/auth/logout", follow_redirects=False).status_code == 303
+    client.cookies.set("dashboard_v2_auth", raw_cookie)
+    assert client.get("/api/health/strip").status_code == 401
 
-def test_calibration_unavailable_when_component_not_set(monkeypatch, tmp_path):
+
+def test_authenticated_requests_require_matching_origin(client):
+    assert client.post("/api/auth/logout", headers={"Origin": "https://other.test"}).status_code == 403
+    assert client.get("/api/health/strip").status_code == 200
+
+
+def test_login_over_private_tunnel_with_https_proxy_also_configured(app, monkeypatch, operator_session):
+    monkeypatch.setenv("DASHBOARD_TRUSTED_ORIGIN", "https://operator.test")
+    with TestClient(app, base_url="http://127.0.0.1:18080", client=("127.0.0.1", 50321),
+                    headers={"Origin": "http://127.0.0.1:18080"}) as tunnel:
+        operator_session(tunnel)
+        assert tunnel.get("/api/health/strip").status_code == 200
+        with tunnel.websocket_connect("ws://127.0.0.1:18080/ws") as stream:
+            assert stream.receive_json()["kind"] == "hello"
+        assert tunnel.post("/api/auth/logout", follow_redirects=False).status_code == 303
+
+
+def test_calibration_unavailable_when_component_not_set(monkeypatch, tmp_path, operator_session):
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
     v2_state.reset_components()
     app = create_app()
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
+    operator_session(client)
     r = client.get("/api/calibration")
     assert r.status_code == 503
     assert r.json()["error"] == "calibration_unavailable"
@@ -433,7 +455,7 @@ def test_sources_endpoint_no_agent_scorer(client):
     assert "strategies" in payload
 
 
-def test_sources_endpoint_aggregates_calibration(monkeypatch, tmp_path):
+def test_sources_endpoint_aggregates_calibration(monkeypatch, tmp_path, operator_session):
     """The scoreboard rolls per-(source|side|regime) calibration into a
     single source row. Verify the rollup matches the underlying
     calibrator state.
@@ -459,7 +481,8 @@ def test_sources_endpoint_aggregates_calibration(monkeypatch, tmp_path):
 
     v2_state.set_components(agent_scorer=_Scorer(), calibration=cal)
     app = create_app()
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
+    operator_session(client)
     r = client.get("/api/sources")
     assert r.status_code == 200
     payload = r.json()
@@ -549,37 +572,23 @@ def test_auto_backtest_status_endpoint(client):
     assert payload["safety"] == "offline_only_no_live_config_mutation"
 
 
-def test_replay_run_starts_dashboard_job(client, monkeypatch):
-    from src.ui.v2.routers import backtest as backtest_router
-
-    calls = []
-
-    def _fake_start(params):
-        calls.append(params)
-        return {"status": "started", "started_at": 123.0, "params": params.__dict__}
-
-    monkeypatch.setattr(backtest_router, "start_replay_validation", _fake_start)
-    r = client.post(
-        "/api/replay/run",
-        data={"coins": "BTC,ETH", "window_days": 3, "step": "1h"},
-    )
-
-    assert r.status_code == 200
-    payload = r.json()
-    assert payload["status"] == "started"
-    assert calls and calls[0].coins == "BTC,ETH"
+def test_dashboard_runs_research_only_in_an_isolated_worker(client):
+    for path in ("/api/replay/run", "/api/backtest/run"):
+        response = client.post(path)
+        assert response.status_code == 409
+        assert response.json()["error"] == "isolated_research_worker_required"
 
 
 def test_replay_run_requires_auth_when_token_set(monkeypatch, app):
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "secret")
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
     r = client.post("/api/replay/run", data={"coins": "BTC"})
     assert r.status_code == 401
 
 
 def test_backtest_run_requires_auth_when_token_set(monkeypatch, app):
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "secret")
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
     r = client.post("/api/backtest/run", data={"max_wallets": 5})
     assert r.status_code == 401
 
@@ -587,7 +596,8 @@ def test_backtest_run_requires_auth_when_token_set(monkeypatch, app):
 def test_backtest_page_renders(client):
     r = client.get("/backtest")
     assert r.status_code == 200
-    assert "Run a backtest" in r.text
+    assert "Replay validation status" in r.text
+    assert 'hx-post="/api/backtest/run"' not in r.text
 
 
 def test_health_strip_returns_a_tone(client):
@@ -598,25 +608,20 @@ def test_health_strip_returns_a_tone(client):
     assert "label" in payload
 
 
-def test_health_strip_uses_lightweight_readiness_by_default(monkeypatch, client):
-    from src.ui.v2 import cache as v2_cache
-    from src.ui.v2.routers import health as health_router
+def test_http_readiness_uses_snapshot_only(monkeypatch, client):
+    from src.core import readiness
+    import time
 
-    calls = []
+    def unexpected_probe(**kwargs):
+        pytest.fail("HTTP must not probe the runtime database")
 
-    def fake_readiness(*, include_db_audit=True):
-        calls.append(include_db_audit)
-        return {"ready": True, "live_ready": False, "reasons": []}
-
-    v2_cache.invalidate("dashboard_health_strip")
-    monkeypatch.delenv("DASHBOARD_V2_HEALTH_STRIP_INCLUDE_DB_AUDIT", raising=False)
-    monkeypatch.setenv("DASHBOARD_V2_HEALTH_STRIP_CACHE_SECONDS", "0")
-    monkeypatch.setattr(health_router, "_evaluate_readiness", fake_readiness)
-
-    r = client.get("/api/health/strip")
-
-    assert r.status_code == 200
-    assert calls == [False]
+    monkeypatch.setattr(readiness, "evaluate_readiness", unexpected_probe)
+    monkeypatch.setattr(readiness, "_LATEST_SNAPSHOT", (time.monotonic(), {
+        "ready": True, "live_ready": False, "reasons": ["private detail"],
+    }))
+    assert client.get("/api/ready").json() == {"ready": True, "live_ready": False, "status": "ready"}
+    assert client.get("/api/live_ready").status_code == 503
+    assert client.get("/api/health/strip").json()["label"] == "paper only"
 
 
 def test_why_not_trading_endpoint(monkeypatch, client):
@@ -653,49 +658,14 @@ def test_why_not_trading_endpoint_degrades(monkeypatch, client):
     assert "error" in r.json()
 
 
-def test_evaluate_readiness_passes_live_container(monkeypatch):
-    """Regression: the v2 readiness path must hand evaluate_readiness the
-    live component container.  Before this fix it called
-    evaluate_readiness() with no container, so ``container.live_trader``
-    was always None and /api/live_ready reported live_requested=false even
-    while the bot ran in LIVE mode."""
-    from types import SimpleNamespace
+def test_runtime_readiness_expires(monkeypatch, app):
+    import time
+    from src.core import readiness
 
-    import src.core.readiness as readiness_mod
-    from src.ui.v2.routers import health as health_router
-
-    captured = {}
-
-    def fake_eval(*, container=None, health_registry=None, include_db_audit=True):
-        captured["container"] = container
-        captured["health_registry"] = health_registry
-        captured["include_db_audit"] = include_db_audit
-        lt = getattr(container, "live_trader", None)
-        live = bool(lt.get_stats().get("live_enabled")) if lt is not None else False
-        return {
-            "ready": True,
-            "live_ready": live,
-            "live_requested": live,
-            "reasons": [],
-        }
-
-    monkeypatch.setattr(readiness_mod, "evaluate_readiness", fake_eval)
-
-    live_trader = SimpleNamespace(get_stats=lambda: {"live_enabled": True})
-    v2_state.reset_components()
-    v2_state.set_components(live_trader=live_trader, health_registry="HR")
-    try:
-        out = health_router._evaluate_readiness(include_db_audit=False)
-    finally:
-        v2_state.reset_components()
-
-    # The exact wiring that was missing: container is the live registry and
-    # carries the live trader through to readiness.
-    assert captured["container"].live_trader is live_trader
-    assert captured["health_registry"] == "HR"
-    assert captured["include_db_audit"] is False
-    assert out["live_requested"] is True
-    assert out["live_ready"] is True
+    monkeypatch.setattr(readiness, "_LATEST_SNAPSHOT", (time.monotonic() - 999999, {
+        "ready": True, "live_ready": True,
+    }))
+    assert TestClient(app).get("/api/ready").status_code == 503
 
 
 def test_clear_quarantine_requires_audit_reason(client):
@@ -717,7 +687,7 @@ def test_clear_quarantine_requires_calibration(client):
     assert r.json()["error"] == "calibration_unavailable"
 
 
-def test_clear_quarantine_drops_records(monkeypatch, tmp_path):
+def test_clear_quarantine_drops_records(monkeypatch, tmp_path, operator_session):
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
     v2_state.reset_components()
     cal = CalibrationTracker(
@@ -729,7 +699,8 @@ def test_clear_quarantine_drops_records(monkeypatch, tmp_path):
         cal.record("strategy:m", 0.9, False, side="long", regime="trend")
     v2_state.set_components(calibration=cal)
     app = create_app()
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
+    operator_session(client)
     r = client.post(
         "/api/sources/clear_quarantine",
         data={"key": "strategy:m|long|trend", "audit_reason": "data quality fix"},

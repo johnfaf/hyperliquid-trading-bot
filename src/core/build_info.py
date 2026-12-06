@@ -13,6 +13,7 @@ Everything here is best-effort and dependency-free — it must never raise.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -33,7 +34,7 @@ def _local_git_short() -> str:
     no-op there (returns ``unknown``); Railway env vars are authoritative."""
     try:
         out = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git", "rev-parse", "HEAD"],
             capture_output=True, text=True, timeout=2,
         )
         if out.returncode == 0:
@@ -54,8 +55,13 @@ def get_build_info(refresh: bool = False) -> Dict[str, Any]:
     if _cached is not None and not refresh:
         return dict(_cached)
 
-    commit = _env("RAILWAY_GIT_COMMIT_SHA")
-    source = "railway" if commit else _UNKNOWN
+    commit = _env("BOT_BUILD_REVISION")
+    if re.fullmatch(r"[0-9a-fA-F]{40}", commit):
+        commit = commit.lower()
+        source = "image"
+    else:
+        commit = _env("RAILWAY_GIT_COMMIT_SHA")
+        source = "railway" if commit else _UNKNOWN
     if not commit:
         local = _local_git_short()
         if local != _UNKNOWN:

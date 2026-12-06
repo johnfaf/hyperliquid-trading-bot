@@ -160,6 +160,10 @@ class OrderJournal:
                     added += 1
         return added
 
+    def newest_fill_timestamp(self) -> str | None:
+        with self._connection() as db:
+            return db.execute("SELECT MAX(occurred_at) FROM fills WHERE account=?", (self.account,)).fetchone()[0]
+
     def inventory(self) -> dict[str, Decimal]:
         result: dict[str, Decimal] = {}
         with self._connection() as db:

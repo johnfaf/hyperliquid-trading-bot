@@ -4,6 +4,45 @@ from src.data import feature_store
 from src.ui import backtest_dashboard, report_exporter, stress_dashboard
 
 
+def test_reports_work_offline_and_preserve_text(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    db = report_exporter.db
+    monkeypatch.setattr(db, "get_paper_account", lambda: {})
+    monkeypatch.setattr(db, "get_active_strategies", lambda: [{"name": "A & B <test>"}])
+    monkeypatch.setattr(db, "get_active_traders", lambda: [])
+    monkeypatch.setattr(db, "get_paper_trade_history", lambda **_: [])
+    html = Path(report_exporter.export_html_report(str(tmp_path))).read_text(encoding="utf-8")
+    assert "Paper Performance Report" in html
+    assert "A &amp; B &lt;test&gt;" in html
+    assert "<script" not in html
+    assert "Content-Security-Policy" in html
+
+
+def test_vault_credentials_require_https_and_do_not_follow_redirects(monkeypatch):
+    from types import SimpleNamespace
+    from src.core import secret_manager
+
+    monkeypatch.setenv("VAULT_ADDR", "http://vault.test")
+    monkeypatch.setenv("VAULT_TOKEN", "synthetic-vault-token")
+    monkeypatch.setenv("VAULT_SECRET_PATH", "kv/data/trader")
+    calls = []
+
+    def response(*args, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(status_code=302)
+
+    monkeypatch.setattr(secret_manager.requests, "get", response)
+    with pytest.raises(secret_manager.SecretManagerError, match="HTTPS origin"):
+        secret_manager.load_agent_private_key("vault")
+    assert calls == []
+
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    with pytest.raises(secret_manager.SecretManagerError, match="HTTP 302"):
+        secret_manager.load_agent_private_key("vault")
+    assert len(calls) == 1 and calls[0]["allow_redirects"] is False
+
+
 class _FakeCursor:
     def __init__(self):
         self.executed_rows = []

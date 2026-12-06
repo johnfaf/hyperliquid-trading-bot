@@ -11,6 +11,7 @@ Provides a single source of truth for:
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 import threading
 import time
 from datetime import datetime, timezone
@@ -26,6 +27,25 @@ _DB_AUDIT_CACHE: Dict[str, Any] = {"ts": 0.0, "ok": True, "report": {}, "blocker
 _DB_WRITE_PROBE_CACHE_LOCK = threading.Lock()
 _DB_AUDIT_CACHE_LOCK = threading.Lock()
 _DB_AUDIT_BUILD_LOCK = threading.Lock()
+_SNAPSHOT_LOCK = threading.Lock()
+_LATEST_SNAPSHOT: tuple[float, dict] | None = None
+
+
+def latest_readiness() -> dict:
+    """Return the runtime monitor's last observation without probing storage."""
+    with _SNAPSHOT_LOCK:
+        snapshot = _LATEST_SNAPSHOT
+    if snapshot and time.monotonic() - snapshot[0] < config.READINESS_STALE_SECONDS:
+        return deepcopy(snapshot[1])
+    return {"ready": False, "live_ready": False, "status": "not_ready",
+            "reasons": ["runtime_readiness_unavailable"]}
+
+
+def public_readiness(*, live: bool = False) -> tuple[dict, int]:
+    snapshot = latest_readiness()
+    ready = bool(snapshot["live_ready"] if live else snapshot["ready"])
+    return {"ready": ready, "live_ready": bool(snapshot["live_ready"]),
+            "status": "ready" if ready else "not_ready"}, 200 if ready else 503
 _DB_AUDIT_SAFE_REPAIR_CHECKS = {
     "paper_account_singleton",
     "paper_account_trade_count",
@@ -277,7 +297,8 @@ def evaluate_readiness(
         reasons.append("stale_trading_heartbeats")
 
     # Live-trader checks
-    live_trader = getattr(container, "live_trader", None) if container is not None else None
+    from src.core.live_execution import get_live_trader
+    live_trader = get_live_trader(container)
     live_requested = False
     live_stats: Dict[str, Any] = {}
     if live_trader is not None:
@@ -366,7 +387,10 @@ class RuntimeIncidentMonitor:
         container: Optional[Any] = None,
         health_registry: Optional[Any] = None,
     ) -> Dict[str, Any]:
+        global _LATEST_SNAPSHOT
         snapshot = evaluate_readiness(container=container, health_registry=health_registry)
+        with _SNAPSHOT_LOCK:
+            _LATEST_SNAPSHOT = (time.monotonic(), deepcopy(snapshot))
         state = (bool(snapshot.get("ready")), bool(snapshot.get("live_ready")))
         signature = "|".join(snapshot.get("reasons", []))
         now = time.time()

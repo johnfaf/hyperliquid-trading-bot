@@ -81,7 +81,12 @@ jobs:
           git --no-pager diff requirements.lock | head -200 || true
 
       - name: Commit & push regenerated lockfile
+        if: github.ref_type == 'branch' && github.ref_name != 'main'
+        env:
+          TARGET_REF: ${{ github.ref }}
         run: |
+          [[ "$TARGET_REF" == refs/heads/* ]]
+          git check-ref-format "$TARGET_REF"
           if git diff --quiet requirements.lock; then
             echo "requirements.lock is unchanged — nothing to commit."
             exit 0
@@ -90,4 +95,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add requirements.lock
           git commit -m "ci: regenerate requirements.lock on Linux (auto)"
-          git push origin HEAD:${{ github.ref_name }}
+          git push origin "HEAD:$TARGET_REF"

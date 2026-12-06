@@ -2,9 +2,6 @@ services:
   bot:
     environment:
       DASHBOARD_V2_PRIMARY: "true"
-      DASHBOARD_LEGACY_PORT: "8082"
       DECISION_COVERAGE_ENABLED: "true"
       PAPER_PORTFOLIO_GUARD_ENABLED: "true"
       PAPER_FUNDING_LEDGER_ENABLED: "true"
-    ports:
-      - "127.0.0.1:8082:8082"

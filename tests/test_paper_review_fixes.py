@@ -213,7 +213,7 @@ def test_research_page_is_authenticated_and_renders_empty_evidence(tmp_path, mon
         "observed_at": datetime.now(timezone.utc).isoformat(), "last_frame": "none", "horizons": [],
     }}
     path.with_name("dashboard_ops.json").write_text(json.dumps(host))
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
     assert client.get("/research", follow_redirects=False).status_code == 303
     client.post("/api/auth/login", data={"token": "test-research-token"})
     response = client.get("/research")

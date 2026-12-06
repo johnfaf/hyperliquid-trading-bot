@@ -55,14 +55,19 @@ class AlpacaPaper:
     def submit(self, intent):
         return self.request("/v2/orders", payload=intent)
 
-    def fills(self) -> list[Fill]:
+    def fills(self, *, after: datetime | None = None) -> list[Fill]:
         token = None
         fills = []
-        for _ in range(20):
+        seen = set()
+        for _ in range(200 if after is None else 20):
             query = {"page_size": 100, "direction": "asc"}
+            if after is not None:
+                query["after"] = after.astimezone(timezone.utc).isoformat()
             if token:
                 query["page_token"] = token
             rows = self.request("/v2/account/activities/FILL", query=query)
+            if not isinstance(rows, list) or len(rows) > 100:
+                raise RuntimeError("broker fill page malformed")
             fills.extend(Fill(
                 row["id"], row["order_id"], row["symbol"], row["side"],
                 Decimal(row["qty"]), Decimal(row["price"]),
@@ -70,7 +75,8 @@ class AlpacaPaper:
             ) for row in rows)
             if len(rows) < 100:
                 return fills
-            if rows[-1]["id"] == token:
-                break
             token = rows[-1]["id"]
+            if token in seen:
+                break
+            seen.add(token)
         raise RuntimeError("broker fill history not fully available")
