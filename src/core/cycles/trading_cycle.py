@@ -595,6 +595,9 @@ def _run_hedger(container, regime_data):
             )
             return
 
+        if not getattr(hedger, "dry_run", False):
+            logger.error("Signed runtime hedging blocked: venue inventory is not certified")
+            return
         open_trades = get_execution_open_positions(container)
         hedge_result = hedger.check_and_hedge(pred_regime, open_trades)
         if hedge_result.get("action") != "idle":

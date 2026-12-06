@@ -18,7 +18,7 @@ from http.cookies import SimpleCookie
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from datetime import datetime, timezone
 from typing import Dict
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import logging
 
@@ -30,7 +30,7 @@ except ImportError:
     pass
 import config
 from src.analysis.trade_analytics import compute_live_paper_drift, compute_trade_analytics
-from src.core.readiness import evaluate_readiness
+from src.core.readiness import latest_readiness, public_readiness
 from src.data import database as db
 
 logger = logging.getLogger(__name__)
@@ -69,10 +69,6 @@ def _dashboard_session_ttl_s() -> int:
         return max(300, min(int(os.environ.get("DASHBOARD_SESSION_TTL_S", "86400")), 30 * 86400))
     except (TypeError, ValueError):
         return 86400
-
-
-def _dashboard_public_read_enabled() -> bool:
-    return _truthy_env("DASHBOARD_PUBLIC_READ")
 
 
 def _dashboard_rate_limit_capacity() -> float:
@@ -210,14 +206,8 @@ def _is_hosted_dashboard_environment() -> bool:
 
 
 def _resolve_dashboard_host() -> str:
-    """Resolve dashboard bind host with secure localhost default."""
-    explicit = os.environ.get("DASHBOARD_HOST", "").strip()
-    if explicit:
-        return explicit
-    public = _truthy_env("DASHBOARD_BIND_PUBLIC")
-    if not public and _is_hosted_dashboard_environment():
-        public = True
-    return "0.0.0.0" if public else "127.0.0.1"
+    """The legacy HTTP listener is available only as a local read-only tool."""
+    return "127.0.0.1"
 
 
 def _resolve_dashboard_base_url(host: str, port: int) -> str:
@@ -249,30 +239,8 @@ def _resolve_dashboard_base_url(host: str, port: int) -> str:
 
 
 def _validate_dashboard_auth_configuration(host: str) -> None:
-    """Require auth when the dashboard is publicly exposed from a hosted runtime."""
-    if host != "0.0.0.0":
-        return
-    if _dashboard_auth_token():
-        return
-    public_read = _dashboard_public_read_enabled()
-    if _is_hosted_dashboard_environment() and not public_read:
-        raise RuntimeError(
-            "DASHBOARD_AUTH_TOKEN is required for hosted public dashboard access. "
-            "Set it in Railway Variables, bind DASHBOARD_HOST=127.0.0.1, or "
-            "explicitly set DASHBOARD_PUBLIC_READ=true for read-only public exposure."
-        )
-    if public_read:
-        logger.warning(
-            "Dashboard is binding publicly with DASHBOARD_PUBLIC_READ=true and "
-            "DASHBOARD_AUTH_TOKEN unset. Read-only data is public; all POST routes "
-            "remain blocked until auth is configured."
-        )
-    else:
-        logger.warning(
-            "Dashboard is binding publicly without DASHBOARD_AUTH_TOKEN. "
-            "Non-health routes will fail closed until DASHBOARD_AUTH_TOKEN is set "
-            "or DASHBOARD_PUBLIC_READ=true is explicitly configured."
-        )
+    if host != "127.0.0.1":
+        raise RuntimeError("The legacy dashboard requires a loopback listener; use v2 for remote access.")
 
 
 def _get_db():
@@ -288,7 +256,7 @@ def _safe_json(obj):
     return str(obj)
 
 
-def _login_html(error_message: str = "", next_path: str = "/") -> str:
+def _login_html(error_message: str = "") -> str:
     """Render a small token login page that establishes the dashboard cookie."""
     error_block = (
         f'<p style="margin:0 0 16px;color:#b42318;background:#fef3f2;'
@@ -399,7 +367,6 @@ def _login_html(error_message: str = "", next_path: str = "/") -> str:
     <p>Enter the dashboard auth token once. We will set a secure cookie for this browser and send you back to the dashboard.</p>
     {error_block}
     <form method="post" action="/api/auth/login">
-      <input type="hidden" name="next" value="{next_path}">
       <label for="token">Auth Token</label>
       <input id="token" name="token" type="password" autocomplete="current-password" required>
       <button type="submit">Open Dashboard</button>
@@ -655,172 +622,6 @@ def set_live_trader(trader):
     _live_trader = trader
 
 
-def _close_paper_trade_at_market(trade_id: int, *, close_live: bool = True) -> dict:
-    """
-    Close a single paper trade at the current market price.
-    If live trading is active, also closes the position on exchange.
-
-    Returns dict with status and details.
-    """
-    from src.data.hyperliquid_client import get_all_mids
-
-    # Fetch the trade
-    with _get_db() as conn:
-        row = conn.execute(
-            "SELECT * FROM paper_trades WHERE id = ? AND status = 'open'", (trade_id,)
-        ).fetchone()
-
-    if not row:
-        return {"error": f"Trade {trade_id} not found or already closed", "status": "error"}
-
-    trade = dict(row)
-    coin = trade.get("coin", "")
-    side = trade.get("side", "")
-    entry_price = float(trade.get("entry_price", 0) or 0)
-    size = float(trade.get("size", 0) or 0)
-    leverage = float(trade.get("leverage", 1) or 1)
-
-    # Get current market price
-    mids = get_all_mids() or {}
-    current_price = float(mids.get(coin, 0) or 0)
-    if current_price <= 0:
-        return {"error": f"Cannot get market price for {coin}", "status": "error"}
-
-    # Calculate PnL
-    if side == "long":
-        pnl = (current_price - entry_price) * size * leverage
-    else:
-        pnl = (entry_price - current_price) * size * leverage
-    pnl = round(pnl, 2)
-
-    # Update metadata
-    try:
-        existing_meta = trade.get("metadata", {})
-        if isinstance(existing_meta, str):
-            existing_meta = json.loads(existing_meta or "{}")
-        existing_meta = dict(existing_meta or {})
-    except Exception:
-        existing_meta = {}
-    existing_meta["manual_close"] = True
-    existing_meta["close_source"] = "dashboard"
-    db.update_paper_trade_metadata(trade_id, existing_meta)
-
-    # Ensure paper_account singleton exists before the atomic close+credit,
-    # otherwise the combined function will roll back (account row required).
-    if not db.get_paper_account():
-        db.init_paper_account(config.PAPER_TRADING_INITIAL_BALANCE)
-
-    # CRIT-FIX C2: atomic close + account credit in one transaction.
-    if not db.close_paper_trade_and_credit_account(trade_id, current_price, pnl):
-        return {"error": f"Failed to close trade {trade_id} in DB", "status": "error"}
-
-    # If live trading is active, also close the position on exchange
-    live_close_result = None
-    if close_live and _live_trader:
-        try:
-            if hasattr(_live_trader, 'is_live_enabled') and _live_trader.is_live_enabled():
-                if hasattr(_live_trader, 'is_deployable') and _live_trader.is_deployable():
-                    live_close_result = _live_trader.close_position(coin)
-                    logger.info("Live position closed for %s: %s", coin, live_close_result)
-        except Exception as e:
-            logger.error("Failed to close live position for %s: %s", coin, e)
-            live_close_result = {"status": "error", "message": str(e)}
-
-    logger.info(
-        "Manually closed trade #%d: %s %s @ $%.2f -> $%.2f, PnL: $%.2f",
-        trade_id, side.upper(), coin, entry_price, current_price, pnl,
-    )
-    return {
-        "status": "ok",
-        "trade_id": trade_id,
-        "coin": coin,
-        "side": side,
-        "entry_price": entry_price,
-        "exit_price": current_price,
-        "pnl": pnl,
-        "live_close": live_close_result,
-    }
-
-
-def _is_live_order_success(result: dict) -> bool:
-    if _live_trader and hasattr(_live_trader, "_is_order_result_success"):
-        try:
-            return bool(_live_trader._is_order_result_success(result))
-        except Exception:
-            pass
-    status = str((result or {}).get("status", "")).lower()
-    return status in {"ok", "success", "filled", "accepted"}
-
-
-def _live_trader_can_flatten() -> tuple[bool, str]:
-    if not _live_trader:
-        return False, "live_trader_not_attached"
-    try:
-        if hasattr(_live_trader, "is_live_enabled") and not _live_trader.is_live_enabled():
-            return False, "live_trading_disabled"
-        if hasattr(_live_trader, "is_deployable") and not _live_trader.is_deployable():
-            return False, "live_trader_not_deployable"
-    except Exception as exc:
-        return False, f"live_status_error:{type(exc).__name__}"
-    return True, "ok"
-
-
-def _close_all_live_positions() -> dict:
-    """Cancel live orders and flatten every exchange position visible now."""
-    can_flatten, reason = _live_trader_can_flatten()
-    if not can_flatten:
-        return {"status": "skipped", "reason": reason, "closed": 0, "errors": []}
-
-    errors: list[str] = []
-    cancelled = None
-    try:
-        if hasattr(_live_trader, "cancel_all_orders"):
-            cancelled = _live_trader.cancel_all_orders()
-    except Exception as exc:
-        errors.append(f"cancel_all_orders:{type(exc).__name__}:{exc}")
-
-    try:
-        positions = _live_trader.get_positions(force_fresh=True)
-    except Exception as exc:
-        return {
-            "status": "error",
-            "reason": f"positions_unavailable:{type(exc).__name__}",
-            "closed": 0,
-            "cancelled_orders": cancelled,
-            "errors": errors + [str(exc)],
-        }
-    if positions is None:
-        return {
-            "status": "error",
-            "reason": "positions_unavailable",
-            "closed": 0,
-            "cancelled_orders": cancelled,
-            "errors": errors,
-        }
-
-    closed = 0
-    attempted = 0
-    for pos in positions:
-        coin = str(pos.get("coin") or "").strip().upper()
-        size = abs(float(pos.get("size", pos.get("szi", 0)) or 0))
-        if not coin or size <= 0:
-            continue
-        attempted += 1
-        result = _live_trader.close_position(coin)
-        if _is_live_order_success(result):
-            closed += 1
-        else:
-            errors.append(f"{coin}:{(result or {}).get('message') or (result or {}).get('error') or result}")
-
-    return {
-        "status": "ok" if not errors else "partial",
-        "attempted": attempted,
-        "closed": closed,
-        "cancelled_orders": cancelled,
-        "errors": errors,
-    }
-
-
 def _live_chart_payload(coin: str = "BTC", interval: str = "1m", hours: int = 12) -> dict:
     """Build candlestick + marker payload for the operator chart."""
     from src.data.hyperliquid_client import get_candles
@@ -1007,17 +808,7 @@ def _build_runtime_health_snapshot() -> Dict:
     except Exception as exc:
         snapshot["error"] = f"health_registry_unavailable: {exc}"
 
-    try:
-        class _Container:
-            live_trader = _live_trader
-
-        snapshot["readiness"] = evaluate_readiness(
-            container=_Container(),
-            health_registry=_health_registry,
-            stale_seconds=stale_timeout_s,
-        )
-    except Exception as exc:
-        snapshot["readiness"] = {"ready": False, "live_ready": False, "error": str(exc)}
+    snapshot["readiness"] = latest_readiness()
 
     try:
         if _firewall:
@@ -1264,14 +1055,10 @@ details[open] summary::after{content:'-'}
           <p class="section-tag">Execution</p>
           <h2 class="section-title">Open Positions</h2>
         </div>
-        <div class="section-actions">
-          <button class="btn btn-close-all" onclick="closeAllTrades()" id="btn-close-all" title="Close all open positions at market price">Close all</button>
-          <button class="btn btn-reset" onclick="resetPaperTrading()" id="btn-reset" title="Reset paper trading history (keeps discovered traders and strategies)">Reset history</button>
-        </div>
       </div>
       <div class="table-shell">
         <table>
-          <thead><tr><th>Coin</th><th>Side</th><th>Entry</th><th>Current</th><th>Size</th><th>Lev</th><th>Unrealized</th><th>SL</th><th>TP</th><th>Strategy</th><th>Action</th></tr></thead>
+          <thead><tr><th>Coin</th><th>Side</th><th>Entry</th><th>Current</th><th>Size</th><th>Lev</th><th>Unrealized</th><th>SL</th><th>TP</th><th>Strategy</th></tr></thead>
           <tbody id="open-trades"></tbody>
         </table>
       </div>
@@ -1774,11 +1561,8 @@ function renderOpenTrades(trades){
     <td>${fmt(t.size,4)}</td><td>${t.leverage}x</td>
     <td class="${pnlCls}">${unrealPnL !== 'n/a' ? fmtUsd(unrealPnL) : 'n/a'}</td>
     <td>${fmtUsd(t.stop_loss)}</td><td>${fmtUsd(t.take_profit)}</td>
-    <td>${t.strategy_id||'n/a'}</td>
-    <td><button class="btn btn-close" onclick="closeTrade(${t.id},'${t.coin}')" id="close-btn-${t.id}" title="Close this position at market price">Close</button></td></tr>`;
-  }).join('') : '<tr><td colspan="11" class="empty-row">No open positions</td></tr>';
-  const closeAllBtn = document.getElementById('btn-close-all');
-  if(closeAllBtn) closeAllBtn.style.display = trades.length ? '' : 'none';
+    <td>${t.strategy_id||'n/a'}</td></tr>`;
+  }).join('') : '<tr><td colspan="10" class="empty-row">No open positions</td></tr>';
 }
 
 function renderStrategies(strats){
@@ -1969,6 +1753,12 @@ function renderLogs(logs){
     <td>${l.summary}</td><td>${l.traders_analyzed||0}</td><td>${l.strategies_found||0}</td></tr>`).join('');
 }
 
+function escapeEventText(value) {
+  const node = document.createElement('span');
+  node.textContent = String(value ?? '');
+  return node.innerHTML;
+}
+
 function renderEvents(events){
   if(!events){
     document.getElementById('events-summary').textContent = 'Event scanner not initialized.';
@@ -1986,33 +1776,33 @@ function renderEvents(events){
     `<div>Sources healthy: <strong>${summary.sources_ok || 0}/${summary.sources_total || 0}</strong></div>` +
     `<div>High impact next 24h: <strong>${summary.high_impact_next_24h || 0}</strong></div>` +
     `<div>Active incidents: <strong>${summary.incident_count || 0}</strong></div>` +
-    `<div>Next event: <strong>${nextLabel}</strong></div>`;
+    `<div>Next event: <strong>${escapeEventText(nextLabel)}</strong></div>`;
 
   const upcoming = events.upcoming || [];
   document.getElementById('events-upcoming').innerHTML = upcoming.length ? upcoming.map(event=>`
     <tr>
-      <td>${event.event_time ? event.event_time.slice(5,16).replace('T',' ') : 'n/a'}</td>
-      <td>${event.source}</td>
-      <td><span class="badge badge-type">${event.severity}</span></td>
-      <td>${event.title}</td>
+      <td>${escapeEventText(event.event_time ? event.event_time.slice(5,16).replace('T',' ') : 'n/a')}</td>
+      <td>${escapeEventText(event.source)}</td>
+      <td><span class="badge badge-type">${escapeEventText(event.severity)}</span></td>
+      <td>${escapeEventText(event.title)}</td>
     </tr>`).join('') : '<tr><td colspan="4" class="empty-row">No upcoming core events</td></tr>';
 
   const recent = events.recent || [];
   document.getElementById('events-recent').innerHTML = recent.length ? recent.map(event=>`
     <tr>
-      <td>${(event.published_time || event.event_time || '').slice(5,16).replace('T',' ') || 'n/a'}</td>
-      <td>${event.source}</td>
-      <td><span class="badge badge-type">${event.category}</span></td>
-      <td>${event.title}</td>
+      <td>${escapeEventText((event.published_time || event.event_time || '').slice(5,16).replace('T',' ') || 'n/a')}</td>
+      <td>${escapeEventText(event.source)}</td>
+      <td><span class="badge badge-type">${escapeEventText(event.category)}</span></td>
+      <td>${escapeEventText(event.title)}</td>
     </tr>`).join('') : '<tr><td colspan="4" class="empty-row">No recent official releases</td></tr>';
 
   const incidents = events.incidents || [];
   document.getElementById('events-incidents').innerHTML = incidents.length ? incidents.map(event=>`
     <tr>
-      <td>${event.source}</td>
-      <td><span class="badge badge-type">${event.severity}</span></td>
-      <td>${(event.assets || []).join(', ') || 'ALL'}</td>
-      <td>${event.title}</td>
+      <td>${escapeEventText(event.source)}</td>
+      <td><span class="badge badge-type">${escapeEventText(event.severity)}</span></td>
+      <td>${escapeEventText((event.assets || []).join(', ') || 'ALL')}</td>
+      <td>${escapeEventText(event.title)}</td>
     </tr>`).join('') : '<tr><td colspan="4" class="empty-row">No active crypto incidents</td></tr>';
 }
 
@@ -2063,79 +1853,6 @@ function renderEquityChart(closed){
       },
       plugins:{legend:{display:false}}}
   });
-}
-
-async function closeTrade(tradeId, coin){
-  if(!confirm(`Close ${coin} position at market price?`)) return;
-  const btn = document.getElementById('close-btn-'+tradeId);
-  if(btn){btn.disabled=true;btn.textContent='Closing...';}
-  try {
-    const resp = await fetch('/api/trade/close', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({trade_id: tradeId})
-    });
-    const d = await resp.json();
-    if(d.status === 'ok'){
-      if(btn){btn.textContent='Closed';btn.classList.remove('btn-close');btn.classList.add('btn-success');}
-      setTimeout(refresh, 500);
-    } else {
-      alert('Close failed: '+(d.error||d.message||'Unknown error'));
-      if(btn){btn.disabled=false;btn.textContent='Close';}
-    }
-  } catch(e){
-    alert('Close error: '+e.message);
-    if(btn){btn.disabled=false;btn.textContent='Close';}
-  }
-}
-
-async function closeAllTrades(){
-  const count = (window.currentOpenTrades||[]).length;
-  if(!count) return alert('No open positions to close.');
-  if(!confirm(`Close ALL ${count} open position(s) at market price?`)) return;
-  const flattenLive = confirm('If live trading is attached, this will also cancel live orders and flatten ALL live Hyperliquid positions. Continue?');
-  if(!flattenLive) return;
-  const btn = document.getElementById('btn-close-all');
-  if(btn){btn.disabled=true;btn.textContent='Closing all...';}
-  try {
-    const resp = await fetch('/api/trade/close-all', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({include_live:true, confirm_live_close_all:'FLATTEN_LIVE'})
-    });
-    const d = await resp.json();
-    if(d.status === 'ok'){
-      if(btn){btn.textContent=`Closed ${d.closed||0} positions`;btn.classList.remove('btn-close-all');btn.classList.add('btn-success');}
-      setTimeout(()=>{refresh();if(btn){btn.textContent='Close All';btn.classList.add('btn-close-all');btn.classList.remove('btn-success');btn.disabled=false;}}, 1500);
-    } else {
-      alert('Close all failed: '+(d.error||'Unknown error'));
-      if(btn){btn.disabled=false;btn.textContent='Close All';}
-    }
-  } catch(e){
-    alert('Close all error: '+e.message);
-    if(btn){btn.disabled=false;btn.textContent='Close All';}
-  }
-}
-
-async function resetPaperTrading(){
-  if(!confirm('Reset paper trading history?\\n\\nThis will:\\n- Close & delete all paper trades\\n- Reset balance to initial ($10,000)\\n- Reset PnL, win rate, and trade count\\n\\nDiscovered traders, strategies, and research data will be KEPT.')) return;
-  const btn = document.getElementById('btn-reset');
-  if(btn){btn.disabled=true;btn.textContent='Resetting...';}
-  try {
-    const resp = await fetch('/api/paper/reset', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({})
-    });
-    const d = await resp.json();
-    if(d.status === 'ok'){
-      if(btn){btn.textContent=`Reset done (${d.open_deleted||0}+${d.closed_deleted||0} trades cleared)`;btn.classList.remove('btn-reset');btn.classList.add('btn-success');}
-      setTimeout(()=>{refresh();if(btn){btn.textContent='Reset History';btn.classList.add('btn-reset');btn.classList.remove('btn-success');btn.disabled=false;}}, 2000);
-    } else {
-      alert('Reset failed: '+(d.error||'Unknown error'));
-      if(btn){btn.disabled=false;btn.textContent='Reset History';}
-    }
-  } catch(e){
-    alert('Reset error: '+e.message);
-    if(btn){btn.disabled=false;btn.textContent='Reset History';}
-  }
 }
 
 async function refresh(){
@@ -2366,6 +2083,7 @@ setInterval(refresh, 30000);
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
+    timeout = 5
     """HTTP handler for the unified dashboard (main + options flow)."""
 
     def log_message(self, format, *args):
@@ -2417,8 +2135,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """Return True if request is authenticated or auth is not required."""
         auth_token = _dashboard_auth_token()
         parsed = urlparse(self.path)
-        if parsed.path in _AUTH_EXEMPT_PATHS:
-            return True  # Health probe - always open
+        if self.command == "GET" and parsed.path in _AUTH_EXEMPT_PATHS:
+            return True
         client_host = "local"
         try:
             client_host = str((getattr(self, "client_address", None) or ["local"])[0])
@@ -2432,6 +2150,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"error": "dashboard_rate_limited"}')
             return False
+        if self.command == "POST" and parsed.path == "/api/auth/login":
+            return True  # Login is anonymous but shares the bounded rate limiter.
         if not auth_token:
             if self.command == "POST":
                 self.send_response(403)
@@ -2443,15 +2163,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     b'"hint": "Set DASHBOARD_AUTH_TOKEN before enabling dashboard POST actions"}'
                 )
                 return False
-            if _dashboard_public_read_enabled() and self.command == "GET":
-                return True
             self.send_response(403)
             self.send_header("Content-Type", "application/json")
             self._send_no_cache_headers()
             self.end_headers()
             self.wfile.write(
                 b'{"error": "dashboard_auth_not_configured", '
-                b'"hint": "Set DASHBOARD_AUTH_TOKEN, or set DASHBOARD_PUBLIC_READ=true for read-only access"}'
+                b'"hint": "Set DASHBOARD_AUTH_TOKEN"}'
             )
             return False
         # Check Authorization header: "Bearer <token>"
@@ -2466,10 +2184,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if _verify_auth_session_cookie(self._cookie_auth_token(), auth_token):
             return True
         if self.command == "GET" and not parsed.path.startswith("/api/"):
-            next_path = parsed.path or "/"
-            if parsed.query:
-                next_path = f"{next_path}?{parsed.query}"
-            self._redirect(f"/login?next={quote(next_path, safe='/?=&')}")
+            self._redirect("/login")
             return False
         self.send_response(401)
         self.send_header("Content-Type", "application/json")
@@ -2482,15 +2197,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _serve_login(self):
         parsed = urlparse(self.path)
         params = parse_qs(parsed.query)
-        next_path = params.get("next", ["/"])[0] or "/"
         error_message = ""
         if params.get("error", [""])[0] == "invalid":
-            error_message = "Token was not accepted. Double-check the Railway variable and try again."
+            error_message = "Token was not accepted."
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self._send_no_cache_headers()
         self.end_headers()
-        self.wfile.write(_login_html(error_message=error_message, next_path=next_path).encode())
+        self.wfile.write(_login_html(error_message=error_message).encode())
 
     def _handle_login(self):
         auth_token = _dashboard_auth_token()
@@ -2499,17 +2213,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         form = parse_qs(raw_body.decode("utf-8", errors="ignore"))
         token = (form.get("token", [""])[0] or "").strip()
-        next_path = (form.get("next", ["/"])[0] or "/").strip()
-        if not next_path.startswith("/"):
-            next_path = "/"
         if not auth_token:
             self._json_response({"error": "dashboard_auth_not_configured"}, code=503)
             return
         if not _secure_token_eq(token, auth_token):
-            self._redirect(f"/login?error=invalid&next={quote(next_path, safe='/?=&')}")
+            self._redirect("/login?error=invalid")
             return
         self._pending_auth_cookie = _make_auth_session_cookie(auth_token)
-        self._redirect(next_path)
+        self._redirect("/")
 
     def _read_request_body(self, max_bytes: int | None = None) -> bytes | None:
         """Read a bounded request body, sending an error response on rejection."""
@@ -2696,28 +2407,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json_response({"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()})
 
         elif parsed.path in {"/api/ready", "/api/live_ready"}:
-            class _Container:
-                live_trader = _live_trader
-
-            readiness = evaluate_readiness(
-                container=_Container(),
-                health_registry=_health_registry,
-            )
-            if parsed.path == "/api/live_ready":
-                live_ready = bool(readiness.get("live_ready", False))
-                payload = {
-                    **readiness,
-                    "ready": live_ready,
-                    "status": "ready" if live_ready else "not_ready",
-                }
-                if not readiness.get("checks", {}).get("live_requested", False):
-                    payload["reasons"] = list(payload.get("reasons", [])) + ["live_trading_disabled"]
-                self._json_response(payload, code=200 if live_ready else 503)
-            else:
-                self._json_response(
-                    readiness,
-                    code=200 if bool(readiness.get("ready", False)) else 503,
-                )
+            payload, status = public_readiness(live=parsed.path == "/api/live_ready")
+            self._json_response(payload, code=status)
 
         elif parsed.path == "/api/health_report":
             # Full structured health report for Claude monitoring
@@ -2769,118 +2460,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/api/auth/login":
             self._handle_login()
-        elif parsed.path == "/api/order":
-            self._handle_order()
-        elif parsed.path == "/api/backtest/run":
-            self._handle_backtest_run()
-        elif parsed.path == "/api/replay/run":
-            self._handle_replay_run()
-        elif parsed.path == "/api/paper/reset":
-            self._handle_paper_reset()
-        elif parsed.path == "/api/trade/close":
-            self._handle_close_trade()
-        elif parsed.path == "/api/trade/close-all":
-            self._handle_close_all_trades()
-        elif parsed.path == "/api/candle-backtest/run":
-            self._handle_candle_backtest()
-        elif parsed.path == "/api/candle-backtest/fetch":
-            self._handle_candle_fetch()
-        elif parsed.path == "/api/candle-backtest/cache/clear":
-            self._handle_cache_clear()
-        elif parsed.path == "/api/stress/run":
-            self._handle_stress_run()
         else:
-            self.send_response(404)
-            self.end_headers()
-
-    def _handle_paper_reset(self):
-        """Reset all paper trades and balance."""
-        try:
-            from src.data.database import reset_paper_trades
-            import config as _cfg
-            # Read optional balance from request body
-            balance = _cfg.PAPER_TRADING_INITIAL_BALANCE
-            body = self._read_json_body()
-            if body is None:
-                return
-            if body:
-                balance = float(body.get("balance", balance))
-            result = reset_paper_trades(balance)
-            self._json_response({"status": "ok", **result})
-        except Exception as e:
-            self._json_response({"error": str(e)}, code=500)
-
-    def _handle_close_trade(self):
-        """Close a single paper trade at current market price."""
-        try:
-            body = self._read_json_body()
-            if body is None:
-                return
-            trade_id = body.get("trade_id")
-            if not trade_id:
-                self._json_response({"error": "trade_id required"}, code=400)
-                return
-
-            result = _close_paper_trade_at_market(trade_id)
-            self._json_response(result, code=200 if result.get("status") == "ok" else 400)
-        except Exception as e:
-            logger.error("Close trade error: %s", e)
-            self._json_response({"error": str(e)}, code=500)
-
-    def _handle_close_all_trades(self):
-        """Close all open paper trades, and optionally flatten live exposure."""
-        try:
-            from src.data import database as db
-            body = self._read_json_body()
-            if body is None:
-                return
-            include_live = bool(body.get("include_live", True))
-            live_result = {"status": "skipped", "reason": "not_requested", "closed": 0, "errors": []}
-            can_flatten, live_reason = _live_trader_can_flatten()
-            if include_live and can_flatten:
-                if str(body.get("confirm_live_close_all") or "") != "FLATTEN_LIVE":
-                    self._json_response(
-                        {
-                            "status": "error",
-                            "error": "live_close_all_confirmation_required",
-                            "hint": "Send confirm_live_close_all='FLATTEN_LIVE' to flatten live Hyperliquid positions.",
-                        },
-                        code=409,
-                    )
-                    return
-                live_result = _close_all_live_positions()
-            elif include_live:
-                live_result = {"status": "skipped", "reason": live_reason, "closed": 0, "errors": []}
-
-            open_trades = db.get_open_paper_trades()
-            if not open_trades:
-                self._json_response({
-                    "status": "ok",
-                    "closed": 0,
-                    "message": "No open paper trades",
-                    "live_close": live_result,
-                })
-                return
-
-            closed = 0
-            errors = []
-            for trade in open_trades:
-                result = _close_paper_trade_at_market(trade["id"], close_live=False)
-                if result.get("status") == "ok":
-                    closed += 1
-                else:
-                    errors.append(f"{trade.get('coin','?')}: {result.get('error','unknown')}")
-
-            self._json_response({
-                "status": "ok",
-                "closed": closed,
-                "total": len(open_trades),
-                "errors": errors if errors else None,
-                "live_close": live_result,
-            })
-        except Exception as e:
-            logger.error("Close all trades error: %s", e)
-            self._json_response({"error": str(e)}, code=500)
+            self._json_response({"error": "legacy_dashboard_read_only"}, code=403)
 
     def _serve_stress_html(self):
         """Serve the stress test dashboard HTML."""
@@ -2904,21 +2485,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._json_response(data)
         except Exception as e:
             self._json_response({"error": str(e), "has_data": False})
-
-    def _handle_stress_run(self):
-        """Run a stress test on demand."""
-        try:
-            body = self._read_json_body()
-            if body is None:
-                return
-            scenarios = body.get("scenarios", None)
-            use_seed = body.get("use_seed", False)
-
-            from src.ui.stress_dashboard import run_stress_test
-            result = run_stress_test(scenarios=scenarios, use_seed=use_seed)
-            self._json_response(result)
-        except Exception as e:
-            self._json_response({"error": str(e), "has_data": False}, code=500)
 
     def _serve_cache_list(self):
         """Return cached candle data summary."""
@@ -3154,38 +2720,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             from src.learning.auto_backtest_loop import get_auto_backtest_status
             self._json_response(get_auto_backtest_status())
-        except Exception as e:
-            self._json_response({"error": str(e)}, code=500)
-
-    def _handle_replay_run(self):
-        """Trigger production-audit replay validation in the background."""
-        try:
-            from src.ui.replay_dashboard import params_from_mapping, start_replay_validation
-
-            values: dict = {}
-            raw_body = self._read_request_body()
-            if raw_body is None:
-                return
-            if raw_body:
-                content_type = (self.headers.get("Content-Type") or "").lower()
-                if "application/json" in content_type:
-                    try:
-                        body = json.loads(raw_body.decode("utf-8", errors="ignore") or "{}")
-                        if isinstance(body, dict):
-                            values.update(body)
-                    except json.JSONDecodeError as exc:
-                        self._json_response({"error": f"invalid_json: {exc.msg}"}, code=400)
-                        return
-                else:
-                    form = parse_qs(raw_body.decode("utf-8", errors="ignore"))
-                    values.update({key: vals[-1] for key, vals in form.items() if vals})
-            query_params = parse_qs(urlparse(self.path).query)
-            values.update({key: vals[-1] for key, vals in query_params.items() if vals})
-            result = start_replay_validation(params_from_mapping(values))
-            self._json_response(
-                result,
-                code=409 if result.get("error") == "replay_job_already_running" else 200,
-            )
         except Exception as e:
             self._json_response({"error": str(e)}, code=500)
 

@@ -20,6 +20,7 @@ def _example(
         side="long",
         source="strategy",
         created_at=f"2026-04-21T10:{idx % 60:02d}:00+00:00",
+        label_available_at=f"2026-04-21T10:{idx % 60:02d}:01+00:00",
         features=features if features is not None else {"momentum": 1.0, "spread_bps": 2.0},
         confidence=confidence,
         executed=executed,
@@ -34,6 +35,16 @@ def _example(
         regime={"overall_regime": "trending_up"},
         outcome_return_pct=pnl / 100.0,
     )
+
+
+def test_training_purges_late_and_unclocked_labels():
+    examples = [_example(i) for i in range(1, 11)]
+    examples[2].label_available_at = examples[6].created_at
+    examples[3].label_available_at = None
+    backtester = DecisionReplayBacktester(train_fraction=0.6)
+    train, test = backtester._split_examples(examples)
+    assert {ex.decision_id for ex in train} == {"d1", "d2", "d5", "d6"}
+    assert [ex.decision_id for ex in test] == ["d7", "d8", "d9", "d10"]
 
 
 def test_decision_replay_report_keeps_why_costs_drift_and_counterfactuals():

@@ -22,6 +22,7 @@ class _CacheEntry:
 
 _LOCK = threading.RLock()
 _CACHE: dict[Hashable, _CacheEntry] = {}
+_MAX_ENTRIES = 128
 
 
 def get_ttl(key: Hashable, ttl_s: float, builder: Callable[[], Any]) -> Any:
@@ -41,7 +42,12 @@ def get_ttl(key: Hashable, ttl_s: float, builder: Callable[[], Any]) -> Any:
     value = builder()
     if ttl > 0:
         with _LOCK:
-            _CACHE[key] = _CacheEntry(time.monotonic() + ttl, deepcopy(value))
+            now = time.monotonic()
+            for expired in [k for k, item in _CACHE.items() if item.expires_at <= now]:
+                del _CACHE[expired]
+            if key not in _CACHE and len(_CACHE) >= _MAX_ENTRIES:
+                del _CACHE[next(iter(_CACHE))]
+            _CACHE[key] = _CacheEntry(now + ttl, deepcopy(value))
     return deepcopy(value)
 
 

@@ -23,6 +23,7 @@ SECURITY NOTES:
 
 import logging
 import os
+import re
 import time
 import json
 import copy
@@ -102,7 +103,7 @@ import config
 from src.analysis.trade_analytics import evaluate_side_source_policy, normalise_hyperliquid_fill_history
 from src.data import database as db
 from src.core.api_manager import Priority, get_manager
-from src.core.secret_manager import SecretManagerError, load_agent_private_key
+from src.core.secret_manager import load_agent_private_key
 from src.signals.decision_firewall import DecisionFirewall
 from src.signals.risk_policy import RiskPolicyEngine
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal, signal_from_execution_dict
@@ -149,7 +150,7 @@ class LiveTrader:
         """
         self.firewall = firewall
         self.live_requested = not dry_run
-        self.dry_run = dry_run
+        self.dry_run = dry_run or os.getenv("BOT_RUN_MODE", "").strip().lower() == "paper"
         # H3 (audit): refuse to bring up a live trader when DB_BACKEND was
         # requested as postgres/dualwrite but silently downgraded to sqlite
         # (missing POSTGRES_DSN).  An operator scaling capital believing
@@ -379,7 +380,8 @@ class LiveTrader:
         self.signer = None
         self.agent_wallet_address = None
         self.public_address = None
-        self._load_credentials()
+        if not self.dry_run:
+            self._load_credentials()
 
         # Asset index + szDecimals mapping (BTC=0/szDecimals=5, ETH=1/4, etc.)
         # szDecimals drives price rounding: perps allow max
@@ -651,6 +653,11 @@ class LiveTrader:
         # the same position and can stack duplicate protective orders.
         self._load_persisted_protective_attempt_history()
 
+        if not self.signer:
+            self.dry_run = True
+            if self.status_reason == "initializing":
+                self.status_reason = "missing_agent_wallet_signer"
+
         logger.info(
             f"LiveTrader initialized: dry_run={self.dry_run}, "
             f"max_daily_loss=${self.max_daily_loss:.2f}, "
@@ -668,7 +675,7 @@ class LiveTrader:
         dual_control_flag = bool(getattr(config, "LIVE_TRADING_DUAL_CONTROL_CONFIRM", False))
         if not self.dry_run:
             logger.info("=" * 60)
-            logger.info("LIVE TRADING MODE ACTIVE — real orders will be sent to Hyperliquid")
+            logger.info("Hyperliquid signer bound; funded entries remain subject to the live-entry hold")
             logger.info("=" * 60)
         elif live_requested_flag and not dual_control_flag:
             logger.warning(
@@ -678,7 +685,7 @@ class LiveTrader:
         elif live_requested_flag and dual_control_flag:
             logger.warning(
                 "LIVE_TRADING_ENABLED=true and LIVE_TRADING_DUAL_CONTROL_CONFIRM=true "
-                "but trader still in DRY RUN — check signer/public-address setup"
+                "but trader is in DRY RUN (%s)", self.status_reason
             )
         else:
             logger.warning(
@@ -692,9 +699,7 @@ class LiveTrader:
             # Preserve persisted/manual kill-switch status across startup checks.
             self.status_reason = self.status_reason or "kill_switch_active"
         elif not self.signer:
-            logger.warning("No agent wallet signer configured - forcing dry_run mode")
-            self.dry_run = True
-            self.status_reason = "missing_agent_wallet_signer"
+            logger.debug("No Hyperliquid signer; remaining in dry run (%s)", self.status_reason)
         elif self.live_requested and self.dry_run:
             if self.status_reason != "live_drawdown_cap_required":
                 self.status_reason = "dry_run_forced"
@@ -727,9 +732,11 @@ class LiveTrader:
         configured_agent_address = os.environ.get("HL_AGENT_WALLET_ADDRESS", "").strip()
         secret_provider = str(getattr(config, "SECRET_MANAGER_PROVIDER", "none")).lower().strip()
 
-        if not trading_address:
-            logger.warning("HL_PUBLIC_ADDRESS not set; live execution remains disabled")
-            self.status_reason = "missing_trading_address"
+        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", trading_address):
+            self.status_reason = "invalid_trading_address"
+            return
+        if os.environ.get("HL_VAULT_ADDRESS", "").strip():
+            self.status_reason = "vault_execution_not_supported"
             return
         if os.environ.get("HL_PRIVATE_KEY"):
             logger.error("HL_PRIVATE_KEY is disallowed in agent-wallet-only mode")
@@ -800,12 +807,12 @@ class LiveTrader:
             # Catches the "User or API Wallet 0x... does not exist" case at
             # startup instead of at first order placement.
             self._verify_agent_wallet_registered()
-        except (SecretManagerError, Exception) as e:
-            logger.error(f"Failed to load agent-wallet credentials: {e}")
+        except Exception as e:
+            logger.error("Failed to load agent-wallet credentials (%s)", type(e).__name__)
             self.signer = None
             self.agent_wallet_address = None
             self.public_address = None
-            self.status_reason = f"credential_error:{e}"
+            self.status_reason = "credential_error"
 
     def _verify_agent_wallet_registered(self) -> None:
         """
@@ -816,9 +823,7 @@ class LiveTrader:
         each registered API wallet appears there by address.  If the signer
         address is not in that list, log a prominent warning telling the
         operator to approve the wallet in the Hyperliquid UI before trading.
-        This is best-effort: on network errors or unexpected payloads we log
-        a debug message and continue (the order path will still surface the
-        "User or API Wallet does not exist" error if the check is wrong).
+        Missing or unavailable registration is not proof of authority.
         """
         if not self.signer or not self.public_address:
             return
@@ -829,10 +834,7 @@ class LiveTrader:
                 timeout=10,
             )
             if data is None:
-                logger.debug(
-                    "extraAgents check returned None -- skipping validation",
-                )
-                return
+                raise RuntimeError("agent registration unavailable")
             agents = data if isinstance(data, list) else data.get("agents", []) if isinstance(data, dict) else []
             signer_addr = self.signer.address.lower()
             approved = [
@@ -856,6 +858,8 @@ class LiveTrader:
                     self.signer.address,
                     self.public_address,
                 )
+                self.signer = None
+                self.status_reason = "agent_wallet_registration_unverified"
                 return
             logger.error(
                 "AGENT WALLET NOT APPROVED: signer %s is NOT in the approved API "
@@ -869,7 +873,9 @@ class LiveTrader:
             self.signer = None
             self.status_reason = "agent_wallet_not_approved_on_exchange"
         except Exception as exc:
-            logger.debug("extraAgents check failed: %s -- skipping validation", exc)
+            logger.warning("Agent wallet registration unavailable (%s)", type(exc).__name__)
+            self.signer = None
+            self.status_reason = "agent_wallet_registration_unverified"
 
     def _load_asset_index_map(self):
         """Load asset index and szDecimals mapping from Hyperliquid meta endpoint.
@@ -4614,48 +4620,9 @@ class LiveTrader:
                 self._persist_order_dedup_cache()
                 return {"status": "error", "message": "No signer available"}
 
-            # Vault vs agent-wallet master-account semantics:
-            # -------------------------------------------------
-            # Hyperliquid has TWO distinct "trade on behalf of" modes:
-            #
-            # 1. Agent wallet → master account (the common case, and our case):
-            #    HL_PUBLIC_ADDRESS is a regular user account.  The signer is
-            #    an approved API wallet for that account.  Orders must NOT
-            #    include ``vaultAddress`` in the request payload, and the
-            #    signed hash must NOT include a vault byte.  Hyperliquid
-            #    looks up the agent→master mapping from its approved-agents
-            #    registry and routes the order to the master automatically.
-            #
-            # 2. Trading on behalf of an actual Vault (or sub-account):
-            #    HL_VAULT_ADDRESS is set and refers to a real Hyperliquid
-            #    Vault.  The signer is authorized to trade that vault.
-            #    ``vaultAddress`` is sent in the payload AND baked into the
-            #    signed hash.
-            #
-            # The previous implementation treated case 1 as case 2 and sent
-            # HL_PUBLIC_ADDRESS as ``vaultAddress``, producing the error
-            # "Vault not registered: 0x…" (because a regular user account
-            # is not a vault).  We now only send vaultAddress when an
-            # explicit HL_VAULT_ADDRESS env var is set.
-            vault_address: Optional[str] = (
-                os.environ.get("HL_VAULT_ADDRESS", "").strip() or None
-            )
-
-            # Sign the action.  vault_address MUST be included in the hash
-            # iff we are going to echo it in the request body — and MUST
-            # NOT be included otherwise.
-            signature = self.signer.sign_action(
-                action, nonce, vault_address=vault_address,
-            )
-
-            # Prepare request
-            payload = {
-                "action": action,
-                "nonce": nonce,
-                "signature": signature,
-            }
-            if vault_address:
-                payload["vaultAddress"] = vault_address
+            # Credentials were verified for this master account at boot.
+            signature = self.signer.sign_action(action, nonce, vault_address=None)
+            payload = {"action": action, "nonce": nonce, "signature": signature}
 
             if action.get("type") == "order" and getattr(self, "public_address", None):
                 orders = action.get("orders") or []

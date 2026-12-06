@@ -1029,8 +1029,8 @@ def main():
             "out": result["out"],
             "dataset_sha256": result["dataset_sha256"],
             "trade_csv": result["trade_csv"],
-            "signature_path": result["signature_path"],
-            "signed": result["signed"],
+            "checksum_path": result["checksum_path"],
+            "evidence_class": result["evidence_class"],
         }, indent=2))
         return
 

@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
 from src.analysis.investor_evidence import (  # noqa: E402
     build_baselines,
     build_investor_report,
-    build_live_evidence_pack,
+    build_paper_evidence_pack,
     build_walk_forward_report,
     parse_window,
     snapshot_dataset,
@@ -48,7 +48,7 @@ def generate_investor_report(
     out_path = Path(out or _default_out())
     run_dir = out_path.parent / f"{out_path.stem}_artifacts"
     dataset_path = Path(dataset_dir or run_dir / "dataset")
-    evidence_dir = run_dir / "live_evidence"
+    evidence_dir = run_dir / "paper_evidence"
     json_out = out_path.with_suffix(".json")
 
     if db_path:
@@ -84,7 +84,7 @@ def generate_investor_report(
                 starting_capital=capital,
                 num_trials=num_trials,
             )
-            evidence = build_live_evidence_pack(
+            evidence = build_paper_evidence_pack(
                 conn,
                 evidence_dir,
                 window_days=days,
@@ -111,8 +111,9 @@ def generate_investor_report(
         "dataset_sha256": manifest.get("dataset_sha256"),
         "evidence_report": evidence.get("report_path"),
         "trade_csv": evidence.get("trade_csv_path"),
-        "signature_path": evidence.get("signature_path"),
-        "signed": evidence.get("signature", {}).get("signed"),
+        "checksum_path": evidence["checksum_path"],
+        "evidence_class": evidence["evidence_class"],
+        "live_approved": False,
         "baseline": baseline,
         "walk_forward": walk_forward,
         "dataset": manifest,
@@ -147,8 +148,8 @@ def main(argv: list[str] | None = None) -> int:
         "out": result["out"],
         "dataset_sha256": result["dataset_sha256"],
         "trade_csv": result["trade_csv"],
-        "signature_path": result["signature_path"],
-        "signed": result["signed"],
+        "checksum_path": result["checksum_path"],
+        "evidence_class": result["evidence_class"],
     }, indent=2))
     return 0
 

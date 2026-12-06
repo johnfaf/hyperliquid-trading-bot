@@ -118,13 +118,9 @@ def run_stress_test(scenarios=None, use_seed=False) -> dict:
         return {"error": str(exc), "has_data": False}
 
     # Load fills
-    fills_raw = []
     if use_seed:
-        from scripts.seed_and_replay import seed_database
-        seed_database()
-        fills_raw = _load_fills_from_db()
-    else:
-        fills_raw = _load_fills_from_db()
+        return {"error": "Sample data must be loaded in an isolated research database.", "has_data": False}
+    fills_raw = _load_fills_from_db()
 
     if not fills_raw:
         return {"error": "No fills found. Seed the database first.", "has_data": False}

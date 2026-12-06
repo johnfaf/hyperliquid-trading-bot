@@ -157,27 +157,38 @@ class DecisionReplayBacktester:
         return sharpe_per_trade(pnls)
 
     @staticmethod
-    def _sort_key(example: LearningExample) -> Tuple[int, Any]:
-        value = example.created_at
-        if isinstance(value, (int, float)):
-            return (0, float(value))
+    def _timestamp(value: Any) -> Optional[float]:
         try:
             parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-            return (1, parsed.timestamp())
-        except Exception:
-            return (2, str(value))
+            if parsed.tzinfo is None:
+                return None
+            return parsed.timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    def _dated_examples(self, examples: List[LearningExample]) -> list[tuple[float, float, LearningExample]]:
+        dated = []
+        for example in examples:
+            opened = self._timestamp(example.created_at)
+            labelled = self._timestamp(example.label_available_at)
+            if opened is not None and labelled is not None and labelled >= opened:
+                dated.append((opened, labelled, example))
+        return sorted(dated, key=lambda row: (row[0], row[2].decision_id))
 
     def _split_examples(self, examples: List[LearningExample]) -> Tuple[List[LearningExample], List[LearningExample]]:
-        ordered = sorted(examples, key=self._sort_key)
+        ordered = self._dated_examples(examples)
         if len(ordered) < 2:
-            self._last_purged_examples = 0
-            return ordered, []
+            self._last_purged_examples = len(examples)
+            return [], []
         split_idx = int(math.floor(len(ordered) * self.train_fraction))
         split_idx = min(max(split_idx, 1), len(ordered) - 1)
         purge = int(math.floor(len(ordered) * self.purge_fraction)) if len(ordered) >= 50 else 0
         test_start = min(split_idx + purge, len(ordered) - 1)
-        self._last_purged_examples = max(0, test_start - split_idx)
-        return ordered[:split_idx], ordered[test_start:]
+        test_first = ordered[test_start][0]
+        train = [example for _, labelled, example in ordered[:split_idx] if labelled < test_first]
+        test = [example for _, _, example in ordered[test_start:]]
+        self._last_purged_examples = len(examples) - len(train) - len(test)
+        return train, test
 
     def _evaluate_policy(
         self,
@@ -215,7 +226,7 @@ class DecisionReplayBacktester:
         *,
         windows: int = 4,
     ) -> List[Dict[str, Any]]:
-        ordered = sorted(examples, key=self._sort_key)
+        ordered = [example for _, _, example in self._dated_examples(examples)]
         if len(ordered) < max(20, windows * 4):
             return []
         out: List[Dict[str, Any]] = []
@@ -291,7 +302,7 @@ class DecisionReplayBacktester:
         Each window trains only the confidence threshold on past decisions, then
         evaluates the selected threshold on the next future slice.
         """
-        ordered = sorted(examples, key=self._sort_key)
+        ordered = self._dated_examples(examples)
         if len(ordered) < max(20, self.min_trades + self.min_test_trades + 2):
             return []
         window_count = min(max(int(windows), 1), 8)
@@ -304,8 +315,9 @@ class DecisionReplayBacktester:
             test_end = min(len(ordered), train_end + test_size)
             if train_end >= len(ordered) or test_end <= train_end:
                 break
-            train = ordered[:train_end]
-            test = ordered[train_end:test_end]
+            test_first = ordered[train_end][0]
+            train = [example for _, labelled, example in ordered[:train_end] if labelled < test_first]
+            test = [example for _, _, example in ordered[train_end:test_end]]
             if len(test) < 1:
                 continue
             selected_policy, train_metrics = self._select_policy_on_train(train, policy)
@@ -319,7 +331,8 @@ class DecisionReplayBacktester:
                     "selected_min_confidence": selected_policy.min_confidence,
                     "train": train_metrics,
                     "test": {k: v for k, v in test_metrics.items() if k != "pnls"},
-                    "passed": self._slice_passed(test_metrics, min_trades=max(1, self.min_test_trades)),
+                    "passed": (self._slice_passed(train_metrics, min_trades=self.min_trades)
+                               and self._slice_passed(test_metrics, min_trades=self.min_test_trades)),
                 }
             )
         return out

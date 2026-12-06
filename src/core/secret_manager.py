@@ -13,6 +13,7 @@ import json
 import logging
 import os
 from typing import Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -53,15 +54,6 @@ def _normalize_private_key(raw: str) -> str:
     except ValueError as exc:
         raise SecretManagerError("Private key contains non-hex characters") from exc
     return "0x" + value
-
-
-def _sanitize_error_message(message: object) -> str:
-    text = str(message or "")
-    for env_name in ("VAULT_TOKEN", "HL_AGENT_PRIVATE_KEY", "AWS_KMS_CIPHERTEXT_B64"):
-        secret = os.environ.get(env_name, "").strip()
-        if secret:
-            text = text.replace(secret, "<redacted>")
-    return text[:500]
 
 
 def _load_from_env() -> Optional[str]:
@@ -112,16 +104,19 @@ def _load_from_hashicorp_vault() -> str:
             "VAULT_ADDR, VAULT_TOKEN, and VAULT_SECRET_PATH are required for hashicorp provider"
         )
 
+    origin = urlsplit(addr)
+    if (origin.scheme != "https" or not origin.hostname or origin.username is not None
+            or origin.path or origin.query or origin.fragment or "\\" in addr
+            or any(ord(ch) <= 32 for ch in addr)):
+        raise SecretManagerError("VAULT_ADDR must be an HTTPS origin")
     url = f"{addr}/v1/{path}"
     headers = {"X-Vault-Token": token}
     try:
-        response = requests.get(url, headers=headers, timeout=10)
-        response.raise_for_status()
+        response = requests.get(url, headers=headers, timeout=10, allow_redirects=False)
+        if not 200 <= response.status_code < 300:
+            raise SecretManagerError(f"Vault request returned HTTP {response.status_code}")
     except requests.RequestException as exc:
-        raise SecretManagerError(
-            f"Vault request failed for path '{path}': "
-            f"{exc.__class__.__name__}: {_sanitize_error_message(exc)}"
-        ) from exc
+        raise SecretManagerError(f"Vault request failed: {type(exc).__name__}") from None
     payload = response.json()
 
     data = payload.get("data", {})

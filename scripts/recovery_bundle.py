@@ -32,6 +32,8 @@ LIMIT = 20 * GIB
 MAXIMUM_GIB = 64
 MANIFEST = "manifest.json"
 REVISION = re.compile("[a-f0-9]{40}")
+CRYPTO_CAPTURE = re.compile(r"crypto-pre-([a-f0-9]{40})\.[A-Za-z0-9]{8}")
+FLAT_CAPTURE = re.compile(r"flat-[0-9]+")
 
 
 class HashReader:
@@ -82,13 +84,32 @@ def bundle_paths(root, revision, *, byte_limit=LIMIT):
     return paths
 
 
-def pack(root, revision, stream, *, captured_after=None, byte_limit=LIMIT):
+def _select_capture(root, revision, capture_id):
+    if not REVISION.fullmatch(revision):
+        raise ValueError("invalid capture revision")
+    nested = CRYPTO_CAPTURE.fullmatch(capture_id)
+    if nested and nested.group(1) == revision:
+        directory = root / capture_id
+        if directory.is_dir() and not directory.is_symlink():
+            return directory
+    elif FLAT_CAPTURE.fullmatch(capture_id):
+        primary = root / f"bot-pre-{revision}.db"
+        if primary.is_file() and capture_id == f"flat-{primary.stat().st_mtime_ns}":
+            return root
+    raise ValueError("rollout capture no longer available")
+
+
+def pack(root, revision, stream, *, captured_after=None, byte_limit=LIMIT, capture_id=None):
+    if capture_id is not None:
+        root = _select_capture(root, revision, capture_id)
     paths = bundle_paths(root, revision, byte_limit=byte_limit)
     snapshot = captured_after or datetime.fromtimestamp(paths["bot.db"].stat().st_mtime, timezone.utc)
     if snapshot.utcoffset() is None:
         raise ValueError("backup capture timestamp must have a timezone")
     manifest = {"version": 1, "revision": revision, "sealed_at": datetime.now(timezone.utc).isoformat(),
                 "snapshot_at": snapshot.isoformat(), "files": {}}
+    if capture_id is not None:
+        manifest["capture_id"] = capture_id
     packed_bytes = 0
     with gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=1, mtime=0) as zipped:
         with tarfile.open(fileobj=zipped, mode="w|") as bundle:
@@ -111,7 +132,7 @@ def pack(root, revision, stream, *, captured_after=None, byte_limit=LIMIT):
             bundle.addfile(info, BytesIO(encoded))
 
 
-def restore(stream, scratch, revision, *, byte_limit=LIMIT):
+def restore(stream, scratch, revision, *, byte_limit=LIMIT, capture_id=None):
     started = monotonic()
     observed, expected, used = {}, None, 0
     with tarfile.open(fileobj=stream, mode="r|gz") as bundle:
@@ -131,6 +152,7 @@ def restore(stream, scratch, revision, *, byte_limit=LIMIT):
                 observed[member.name] = {"bytes": member.size, "sha256": reader.hash.hexdigest()}
     if (not isinstance(expected, dict) or expected.get("version") != 1
             or not REVISION.fullmatch(expected.get("revision") or "") or expected["revision"] != revision
+            or (capture_id is not None and expected.get("capture_id") != capture_id)
             or not REQUIRED <= observed.keys() or expected.get("files") != observed):
         raise ValueError("recovery manifest or hash mismatch")
     for name in observed:
@@ -139,18 +161,29 @@ def restore(stream, scratch, revision, *, byte_limit=LIMIT):
             if not LEDGERS[name] <= tables or conn.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 raise ValueError(f"restored {name} failed its SQLite checks")
     return {"verified": True, "revision": revision, "files": sorted(observed), "bytes_restored": used,
-            "duration_seconds": round(monotonic()-started, 1), "snapshot_at": expected.get("snapshot_at")}
+            "duration_seconds": round(monotonic()-started, 1), "snapshot_at": expected.get("snapshot_at"),
+            "capture_id": expected.get("capture_id")}
 
 
 def latest(root):
-    raw = sorted(root.glob("bot-pre-*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for path in raw:
-        revision = path.stem.removeprefix("bot-pre-")
+    candidates = [(p, p.stem.removeprefix("bot-pre-"), None) for p in root.glob("bot-pre-*.db")]
+    for directory in root.glob("crypto-pre-*"):
+        match = CRYPTO_CAPTURE.fullmatch(directory.name)
+        if match and directory.is_dir() and not directory.is_symlink():
+            revision = match.group(1)
+            candidates.append((directory / f"bot-pre-{revision}.db", revision, directory.name))
+    available = []
+    for path, revision, capture in candidates:
         try:
-            bundle_paths(root, revision)
-        except ValueError:
+            bundle_paths(path.parent, revision)
+            stamp = path.stat()
+        except (OSError, ValueError):
             continue
-        return {"revision": revision, "snapshot_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()}
+        available.append((stamp.st_mtime_ns, revision, capture or f"flat-{stamp.st_mtime_ns}",
+                          datetime.fromtimestamp(stamp.st_mtime, timezone.utc).isoformat()))
+    if available:
+        _, revision, capture_id, snapshot_at = max(available)
+        return {"revision": revision, "capture_id": capture_id, "snapshot_at": snapshot_at}
     raise ValueError("no complete rollout bundle found")
 
 
@@ -167,15 +200,20 @@ def pull(root, host, key):
     sources = "--rollbacks /srv/hyperliquid-bot/rollbacks"
     state = json.loads(subprocess.check_output(ssh+[f"{remote} latest {sources}"], timeout=25))
     revision = state["revision"]
-    if not REVISION.fullmatch(revision):
+    capture_id = state["capture_id"]
+    nested = CRYPTO_CAPTURE.fullmatch(capture_id)
+    if not REVISION.fullmatch(revision) or not (
+        FLAT_CAPTURE.fullmatch(capture_id) or (nested and nested.group(1) == revision)
+    ):
         raise ValueError("invalid remote revision")
-    target = root/f"paper-recovery-{revision}.tar.gz.age"
+    target = root/f"paper-recovery-{revision}-{capture_id}.tar.gz.age"
     if target.exists():
         return {**state, "downloaded": False}
     if shutil.disk_usage(root).free < 12 * 1024**3:
         raise ValueError("insufficient local free space for backup and restore scratch")
     publisher = "/opt/hyperliquid-recovery/age/age"
-    action = f"bash -c 'set -o pipefail; {remote} pack {sources} --revision {revision} | {publisher} -r {recipient}'"
+    action = (f"bash -c 'set -o pipefail; {remote} pack {sources} --revision {revision} "
+              f"--capture-id {capture_id} | {publisher} -r {recipient}'")
     temporary = None
     try:
         with NamedTemporaryFile(dir=root, prefix="encrypted-", suffix=".partial", delete=False) as output:
@@ -198,6 +236,7 @@ def main():
     exporter = command.add_parser("pack")
     exporter.add_argument("--rollbacks", type=Path, required=True)
     exporter.add_argument("--revision", required=True)
+    exporter.add_argument("--capture-id")
     finder = command.add_parser("latest")
     finder.add_argument("--rollbacks", type=Path, required=True)
     puller = command.add_parser("pull")
@@ -209,9 +248,10 @@ def main():
     verifier.add_argument("--age", type=Path, required=True)
     verifier.add_argument("--scratch", type=Path, required=True)
     verifier.add_argument("--revision", required=True)
+    verifier.add_argument("--capture-id")
     args = parser.parse_args()
     if args.action == "pack":
-        pack(args.rollbacks.resolve(strict=True), args.revision, sys.stdout.buffer)
+        pack(args.rollbacks.resolve(strict=True), args.revision, sys.stdout.buffer, capture_id=args.capture_id)
         return
     if args.action == "latest":
         print(json.dumps(latest(args.rollbacks.resolve(strict=True))))
@@ -222,7 +262,7 @@ def main():
     with TemporaryDirectory(prefix="restore-drill-", dir=args.scratch) as tmp:
         with subprocess.Popen([str(args.age), "-d", "-i", "-", str(args.archive)], stdout=subprocess.PIPE) as age:
             try:
-                result = restore(age.stdout, Path(tmp), args.revision)
+                result = restore(age.stdout, Path(tmp), args.revision, capture_id=args.capture_id)
                 while age.stdout.read(1024*1024):
                     pass  # Finish authentication before accepting the report.
                 if age.wait(timeout=30):

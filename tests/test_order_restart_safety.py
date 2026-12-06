@@ -91,7 +91,8 @@ class TestBroker:
     def request(self, path, **kwargs):
         return {"/v2/positions": self.position, "/v2/orders": self.open_orders}[path]
 
-    def fills(self):
+    def fills(self, *, after=None):
+        self.requested_after = after
         return self.venue_fills
 
 
@@ -131,6 +132,26 @@ def test_entry_pause_and_account_isolation(tmp_path):
     first.set_pause(None)
     assert not first.reserve("entry", {}, entry=True)   # Exit submission remains unresolved.
     assert first.unresolved() == ["exit"]
+
+
+def test_stock_reconcile_resumes_from_persisted_fill_with_overlap(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    path = tmp_path / "stock.sqlite3"
+    broker = TestBroker()
+    scope = "alpaca-paper:checkpoint-test"
+    journal = OrderJournal(path, scope)
+    intent = {"client_order_id": "tracked", "symbol": "SPY", "side": "buy"}
+    assert journal.reserve("tracked", intent, entry=True)
+    journal.observe("tracked", "filled", "broker-order")
+    stamp = datetime.now(timezone.utc) - timedelta(minutes=1)
+    fill = Fill("earlier", "broker-order", "SPY", "buy", Decimal(".1"), Decimal(100), stamp.isoformat())
+    journal.record_fills([fill])
+    broker.venue_fills = [fill]
+    broker.position = [{"symbol": "SPY", "qty": ".1"}]
+    restarted = OrderJournal(path, scope)
+    assert stocks.reconcile(broker, restarted) == ({"SPY": Decimal(".1")}, None)
+    assert broker.requested_after == stamp - timedelta(days=2)
 
 
 def test_paper_adapter_uses_only_paper_host(monkeypatch):

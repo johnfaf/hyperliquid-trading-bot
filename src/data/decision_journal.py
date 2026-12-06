@@ -544,7 +544,10 @@ def record_decision_snapshot(
             "metadata": _json(enriched_metadata),
         }
         placeholders = ", ".join(["?"] * len(columns))
-        update_columns = [c for c in columns if c not in {"decision_id", "created_at"}]
+        # Keep what was observed at the first decision separate from later outcomes.
+        observed = {"decision_id", "created_at", "signal_timestamp", "raw_confidence",
+                    "features", "raw_signal", "source_health", "regime", "entry_price"}
+        update_columns = [c for c in columns if c not in observed]
         update_parts = []
         for column in update_columns:
             if column in {"paper_trade_id", "live_order_id"}:
@@ -560,6 +563,8 @@ def record_decision_snapshot(
                 INSERT INTO decision_snapshots ({", ".join(columns)})
                 VALUES ({placeholders})
                 ON CONFLICT(decision_id) DO UPDATE SET {update_sql}
+                WHERE decision_snapshots.paper_trade_id IS NULL
+                  AND decision_snapshots.live_order_id IS NULL
                 """,
                 tuple(values[c] for c in columns),
             )
@@ -592,6 +597,7 @@ def update_calibrated_confidence(decision_id: str, value: float) -> bool:
                 UPDATE decision_snapshots
                 SET updated_at = ?, calibrated_confidence = ?
                 WHERE decision_id = ?
+                  AND paper_trade_id IS NULL AND live_order_id IS NULL
                 """,
                 (_now(), float(value), decision_id),
             )

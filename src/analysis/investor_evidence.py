@@ -11,13 +11,13 @@ import csv
 import hashlib
 import json
 import math
-import os
 import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
+from src.analysis.spreadsheet import csv_safe_row
 
 UTC = timezone.utc
 MISSING = "unavailable"
@@ -226,7 +226,7 @@ def write_csv(path: str | Path, rows: Sequence[dict[str, Any]]) -> str:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         for row in rows:
-            writer.writerow(row)
+            writer.writerow(csv_safe_row(row))
     return sha256_file(target)
 
 
@@ -941,41 +941,7 @@ def render_walk_forward_markdown(report: dict[str, Any]) -> str:
     ]) + "\n"
 
 
-def sign_hash_with_agent_key(hex_digest: str) -> dict[str, Any]:
-    key = os.environ.get("HL_AGENT_PRIVATE_KEY", "").strip()
-    if not key:
-        try:
-            from src.core.secret_manager import load_agent_private_key
-
-            key = load_agent_private_key("none") or ""
-        except Exception:
-            key = ""
-    if not key:
-        return {"signed": False, "reason": "HL_AGENT_PRIVATE_KEY missing"}
-    if not key.startswith("0x"):
-        key = "0x" + key
-    try:
-        from eth_account import Account
-        from eth_account.messages import encode_defunct
-
-        account = Account.from_key(key)
-        message_text = f"hyperliquid-trading-bot evidence sha256:{hex_digest}"
-        signed = account.sign_message(encode_defunct(text=message_text))
-        signature = signed.signature.hex()
-        if not signature.startswith("0x"):
-            signature = "0x" + signature
-        return {
-            "signed": True,
-            "scheme": "eth_account.personal_sign",
-            "address": account.address,
-            "message": message_text,
-            "signature": signature,
-        }
-    except Exception as exc:
-        return {"signed": False, "reason": f"{type(exc).__name__}: {exc}"}
-
-
-def build_live_evidence_pack(
+def build_paper_evidence_pack(
     conn: Any,
     out_dir: str | Path,
     *,
@@ -998,9 +964,9 @@ def build_live_evidence_pack(
     else:
         audit_rows = []
     source_sha = sha256_json({"paper_trades": trades, "audit_trail": audit_rows})
-    trade_csv = out / f"trades_{window_days}d.csv"
+    trade_csv = out / f"paper_trades_{window_days}d.csv"
     trade_csv_sha = write_csv(trade_csv, trades)
-    markdown = render_live_evidence_markdown(
+    markdown = render_paper_evidence_markdown(
         window_days=window_days,
         metrics=metrics,
         source_sha=source_sha,
@@ -1008,33 +974,33 @@ def build_live_evidence_pack(
         trade_csv_sha=trade_csv_sha,
         rejected_signals=rejected,
     )
-    report_path = out / f"live_evidence_T{window_days}.md"
+    report_path = out / f"paper_evidence_T{window_days}.md"
     report_path.write_text(markdown, encoding="utf-8")
     report_sha = sha256_file(report_path)
-    signature = sign_hash_with_agent_key(sha256_json({"source_sha": source_sha, "report_sha": report_sha}))
-    sig_path = out / f"live_evidence_T{window_days}.sig.json"
-    write_json(sig_path, {
+    checksum_path = out / f"paper_evidence_T{window_days}.checksums.json"
+    write_json(checksum_path, {
         "generated_at": iso_utc(),
+        "evidence_class": "paper_simulated",
         "source_sha256": source_sha,
         "report_sha256": report_sha,
         "trade_csv_sha256": trade_csv_sha,
-        "signature": signature,
     })
     return {
         "generated_at": iso_utc(),
+        "evidence_class": "paper_simulated",
+        "live_approved": False,
         "window_days": window_days,
         "report_path": str(report_path),
         "report_sha256": report_sha,
         "trade_csv_path": str(trade_csv),
         "trade_csv_sha256": trade_csv_sha,
         "source_sha256": source_sha,
-        "signature_path": str(sig_path),
-        "signature": signature,
+        "checksum_path": str(checksum_path),
         "metrics": {k: v for k, v in metrics.items() if k != "equity_curve"},
     }
 
 
-def render_live_evidence_markdown(
+def render_paper_evidence_markdown(
     *,
     window_days: int,
     metrics: dict[str, Any],
@@ -1044,11 +1010,12 @@ def render_live_evidence_markdown(
     rejected_signals: int,
 ) -> str:
     return "\n\n".join([
-        f"# Live Evidence Pack T+{window_days}",
+        f"# Paper Trading Evidence Pack T+{window_days}",
+        "Simulated results only; not exchange-verified fills, signed evidence, or live capital approval.",
         f"Generated: {iso_utc()}",
         f"Source rows SHA256: `{source_sha}`",
         f"Trade CSV: `{trade_csv}` (`{trade_csv_sha}`)",
-        "## Realized Performance",
+        "## Simulated Closed-Trade Performance",
         markdown_table(
             ["Trades", "PnL", "Win Rate", "Max DD", "Turnover/Day", "Fees", "Funding", "Rejected Signals"],
             [[
@@ -1099,7 +1066,6 @@ def build_investor_report(
     wf_test = (walk_forward_report.get("windows") or {}).get("test", {})
     manifest_sha = dataset_manifest.get("manifest_sha256")
     dataset_sha = dataset_manifest.get("dataset_sha256")
-    signature = evidence_pack.get("signature") or {}
     baseline_md = render_baseline_markdown(baseline_report)
     wf_md = render_walk_forward_markdown(walk_forward_report)
     return "\n\n".join([
@@ -1114,7 +1080,7 @@ def build_investor_report(
                 ["Config", f"`{hash_file_if_exists(config_path) or MISSING}`"],
                 ["Evidence report", f"`{evidence_pack.get('report_sha256')}`"],
                 ["Trade CSV", f"`{evidence_pack.get('trade_csv_sha256')}`"],
-                ["Signature", "signed" if signature.get("signed") else signature.get("reason", "unsigned")],
+                ["Evidence class", "Paper simulation; unsigned checksums only; not live approval"],
             ],
         ),
         "## Executive Metrics",

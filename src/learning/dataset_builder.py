@@ -71,6 +71,7 @@ class LearningExample:
     regime: Dict[str, Any] = field(default_factory=dict)
     outcome_return_pct: float = 0.0
     explanation: str = ""
+    label_available_at: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -93,6 +94,7 @@ class LearningExample:
             "regime": self.regime,
             "outcome_return_pct": self.outcome_return_pct,
             "explanation": self.explanation,
+            "label_available_at": self.label_available_at,
         }
 
 
@@ -242,6 +244,7 @@ class DecisionDatasetBuilder:
             final_status=str(row.get("final_status") or ""),
             rejection_reason=str(row.get("rejection_reason") or ""),
             outcome_return_pct=0.0,
+            label_available_at=str(row["paper_closed_at"]) if row.get("paper_closed_at") else None,
             regime=_loads(row.get("regime"), {}) or {},
         )
 
@@ -308,6 +311,7 @@ class DecisionDatasetBuilder:
             regime=_loads(decision_meta.get("regime"), {}) if isinstance(decision_meta.get("regime"), str) else dict(decision_meta.get("regime") or {}),
             outcome_return_pct=outcome_return,
             explanation=str(row.get("explanation") or ""),
+            label_available_at=str(row["updated_at"]) if row.get("updated_at") else None,
         )
 
     @staticmethod
@@ -378,6 +382,7 @@ class DecisionDatasetBuilder:
                 "min_created_at": min_created_at or "",
                 "max_created_at": max_created_at or "",
                 "feature_names": feature_names,
+                "content_digest": hashlib.sha256(_json([item.to_dict() for item in examples]).encode()).hexdigest(),
             },
         )
         result = DatasetBuildResult(dataset_id, examples, feature_names, quality)

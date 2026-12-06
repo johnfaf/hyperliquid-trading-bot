@@ -26,10 +26,12 @@ from pathlib import Path
 from typing import AsyncIterator, Optional
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from src.ui.v2.cache import invalidate as invalidate_dashboard_cache
+from src.ui.v2.auth import login_rate_allowed, origin_allowed, transport_allowed, verify_cookie
 from src.ui.v2.events import get_bus
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,7 @@ _TEMPLATES_DIR = _BASE_DIR / "templates"
 _STATIC_DIR = _BASE_DIR / "static"
 
 _templates: Optional[Jinja2Templates] = None
+_PUBLIC_GET = {"/login", "/api/health", "/api/ready", "/api/live_ready", "/api/execution-mode"}
 
 
 def _configure_stdio_encoding() -> None:
@@ -86,10 +89,27 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def _request_timing_middleware(request, call_next):
+        path, method = request.url.path, request.method
+        public = method in {"GET", "HEAD"} and (path in _PUBLIC_GET or path.startswith("/static/"))
+        login = path == "/api/auth/login" and method == "POST"
+        if method not in {"GET", "HEAD", "OPTIONS"} and not origin_allowed(request):
+            return JSONResponse({"error": "origin_not_allowed"}, status_code=403)
+        if (not public or path == "/login") and not transport_allowed(request):
+            return JSONResponse({"error": "https_required"}, status_code=403)
+        if login:
+            if not login_rate_allowed(request.client.host if request.client else "unknown"):
+                return JSONResponse({"error": "login_rate_limited"}, status_code=429,
+                                    headers={"Retry-After": "60"})
+        elif not public and not verify_cookie(request):
+            if path.startswith("/api/") or path == "/metrics":
+                return JSONResponse({"error": "authentication_required"}, status_code=401)
+            return RedirectResponse(url="/login", status_code=303)
         start = time.perf_counter()
         response = await call_next(request)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.1f}"
+        if not path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
         slow_ms = _slow_request_threshold_ms()
         if elapsed_ms >= slow_ms:
             logger.warning(
@@ -170,7 +190,7 @@ def start_server(
     """
     import uvicorn
 
-    bind_host = host or os.environ.get("DASHBOARD_V2_HOST", "0.0.0.0")
+    bind_host = host or os.environ.get("DASHBOARD_V2_HOST", "127.0.0.1")
     bind_port = int(port or os.environ.get("DASHBOARD_V2_PORT", "8081"))
 
     _configure_stdio_encoding()
@@ -210,6 +230,8 @@ def start_server(
         port=bind_port,
         log_level=log_level,
         access_log=False,
+        proxy_headers=True,
+        forwarded_allow_ips=os.environ.get("DASHBOARD_PROXY_TRUSTED_PEERS", "127.0.0.1,::1"),
         loop="asyncio",
         log_config=log_config,
     )

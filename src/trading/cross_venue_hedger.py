@@ -79,7 +79,7 @@ class CrossVenueHedger:
         """
         cfg = config or {}
 
-        self.dry_run = cfg.get("dry_run", True)
+        self.dry_run = bool(cfg.get("dry_run", True)) or os.getenv("BOT_RUN_MODE", "").strip().lower() == "paper"
         self.hedge_ratio = cfg.get("hedge_ratio", 0.5)
         self.crash_confidence = cfg.get("crash_confidence", 0.5)
         self.kraken_enabled = cfg.get("kraken_enabled", True)
@@ -99,12 +99,12 @@ class CrossVenueHedger:
         self.kraken_request_timeout_s = float(cfg.get("kraken_request_timeout_s", 5.0))
 
         # API credentials (loaded from environment)
-        self.kraken_api_key = os.environ.get("KRAKEN_FUTURES_API_KEY", "")
-        self.kraken_api_secret = os.environ.get("KRAKEN_FUTURES_API_SECRET", "")
-        self.binance_api_key = os.environ.get("BINANCE_API_KEY", "")
-        self.binance_api_secret = os.environ.get("BINANCE_API_SECRET", "")
-        self.bybit_api_key = os.environ.get("BYBIT_API_KEY", "")
-        self.bybit_api_secret = os.environ.get("BYBIT_API_SECRET", "")
+        self.kraken_api_key = "" if self.dry_run else os.environ.get("KRAKEN_FUTURES_API_KEY", "")
+        self.kraken_api_secret = "" if self.dry_run else os.environ.get("KRAKEN_FUTURES_API_SECRET", "")
+        self.binance_api_key = "" if self.dry_run else os.environ.get("BINANCE_API_KEY", "")
+        self.binance_api_secret = "" if self.dry_run else os.environ.get("BINANCE_API_SECRET", "")
+        self.bybit_api_key = "" if self.dry_run else os.environ.get("BYBIT_API_KEY", "")
+        self.bybit_api_secret = "" if self.dry_run else os.environ.get("BYBIT_API_SECRET", "")
 
         # Active hedges tracking: {venue: {coin: {"side": str, "size": float, "ts": float}}}
         self._active_hedges: Dict[str, Dict] = {

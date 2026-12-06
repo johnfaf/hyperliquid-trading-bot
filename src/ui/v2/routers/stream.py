@@ -15,7 +15,7 @@ import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from src.ui.v2.auth import read_access_allowed
+from src.ui.v2.auth import origin_allowed, read_access_allowed
 from src.ui.v2.events import get_bus
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ def _heartbeat_seconds() -> float:
 @router.websocket("/ws")
 async def stream_events(websocket: WebSocket):
     # Reuse the cookie auth so the WS doesn't get used as an auth bypass.
-    if not read_access_allowed(websocket):
+    if not origin_allowed(websocket) or not read_access_allowed(websocket):
         logger.info("dashboard websocket rejected: auth_required")
         await websocket.close(code=4401)
         return
@@ -47,10 +47,10 @@ async def stream_events(websocket: WebSocket):
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=heartbeat_s)
             except asyncio.TimeoutError:
-                # Heartbeat -- prevents intermediate proxies from idling
-                # us out, and lets the client confirm the channel.
-                await websocket.send_json({"kind": "heartbeat", "ts": time.time()})
-                continue
+                event = {"kind": "heartbeat", "ts": time.time()}
+            if not read_access_allowed(websocket):
+                await websocket.close(code=4401)
+                return
             await websocket.send_text(json.dumps(event))
     except WebSocketDisconnect:
         pass

@@ -49,7 +49,7 @@ def test_publisher_collects_job_and_report_status(tmp_path, monkeypatch):
     assert host_status(destination, datetime.now(timezone.utc) + timedelta(minutes=4)) == {}
 
 
-def test_overview_uses_eligible_paper_costs_and_separates_decisions(tmp_path, monkeypatch):
+def test_overview_uses_eligible_paper_costs_and_separates_decisions(tmp_path, monkeypatch, operator_session):
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
     monkeypatch.setattr(config, "LIVE_TRADING_ENABLED", False)
     path = tmp_path / "bot.db"
@@ -71,8 +71,8 @@ def test_overview_uses_eligible_paper_costs_and_separates_decisions(tmp_path, mo
         db.executemany("INSERT INTO decision_snapshots VALUES (?, ?, ?, ?, ?)", [
             ("a", 1, "paper_closed", "approved", now), ("b", None, "copy_entry_rejected", "approved", now),
         ])
-    client = TestClient(create_app())
-    response = client.get("/")
+    client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
+    response = operator_session(client).get("/")
     assert response.status_code == 200
     for value in ("$9,976.21", "-$4.25", "50.0%", "trailing stop", "Linked to a paper trade", "chart-loss"):
         assert value in response.text
@@ -84,8 +84,8 @@ def test_settings_are_private_even_when_overview_is_public(tmp_path, monkeypatch
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-only-desk-token")
     monkeypatch.setenv("DASHBOARD_PUBLIC_READ", "true")
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "unavailable.db"))
-    client = TestClient(create_app())
-    assert client.get("/").status_code == 200
+    client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
+    assert client.get("/", follow_redirects=False).status_code == 303
     assert client.get("/settings", follow_redirects=False).status_code == 303
     assert client.post("/api/auth/login", data={"token": "test-only-desk-token"}, follow_redirects=False).status_code == 303
     page = client.get("/settings")
@@ -99,7 +99,7 @@ def test_primary_dashboard_fails_closed_without_access_token(monkeypatch):
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("DASHBOARD_PUBLIC_READ", raising=False)
     monkeypatch.setenv("DASHBOARD_V2_PRIMARY", "true")
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
     assert client.get("/", follow_redirects=False).status_code == 303
     assert client.get("/settings", follow_redirects=False).status_code == 303
     assert client.post("/api/auth/login", data={"token": "random"}, follow_redirects=False).status_code == 401

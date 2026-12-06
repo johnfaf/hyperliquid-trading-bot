@@ -116,7 +116,7 @@ def test_dashboard_host_defaults_to_localhost_when_not_hosted(monkeypatch):
     assert dashboard._resolve_dashboard_base_url("127.0.0.1", 8080) == "http://127.0.0.1:8080"
 
 
-def test_dashboard_host_auto_binds_publicly_on_railway(monkeypatch):
+def test_legacy_dashboard_stays_on_loopback_on_railway(monkeypatch):
     for name in (
         "DASHBOARD_HOST",
         "DASHBOARD_BIND_PUBLIC",
@@ -130,7 +130,7 @@ def test_dashboard_host_auto_binds_publicly_on_railway(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("RAILWAY_PUBLIC_DOMAIN", "bot.up.railway.app")
 
-    assert dashboard._resolve_dashboard_host() == "0.0.0.0"
+    assert dashboard._resolve_dashboard_host() == "127.0.0.1"
     assert dashboard._resolve_dashboard_base_url("0.0.0.0", 8080) == "https://bot.up.railway.app"
 
 
@@ -146,16 +146,16 @@ def test_hosted_public_dashboard_requires_auth_token(monkeypatch):
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("DASHBOARD_PUBLIC_READ", raising=False)
 
-    with pytest.raises(RuntimeError, match="DASHBOARD_AUTH_TOKEN"):
+    with pytest.raises(RuntimeError, match="loopback"):
         dashboard._validate_dashboard_auth_configuration("0.0.0.0")
 
 
-def test_local_public_dashboard_can_warn_without_auth_token(monkeypatch):
+def test_local_legacy_dashboard_can_start_without_auth_token(monkeypatch):
     for name in ("RAILWAY_PUBLIC_DOMAIN", "RAILWAY_STATIC_URL", "RENDER_EXTERNAL_URL", "FLY_APP_NAME", "K_SERVICE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
 
-    dashboard._validate_dashboard_auth_configuration("0.0.0.0")
+    dashboard._validate_dashboard_auth_configuration("127.0.0.1")
 
 
 def test_dashboard_write_endpoints_require_configured_auth_token(monkeypatch):
@@ -182,14 +182,14 @@ def test_dashboard_read_endpoints_fail_closed_without_auth_or_public_read(monkey
     assert b"dashboard_auth_not_configured" in handler.wfile.getvalue()
 
 
-def test_dashboard_public_read_opt_in_allows_get_but_not_post(monkeypatch):
+def test_dashboard_does_not_allow_public_read(monkeypatch):
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
     monkeypatch.setenv("DASHBOARD_PUBLIC_READ", "true")
 
     read_handler = _make_dashboard_handler(path="/api/runtime-health", command="GET")
     write_handler = _make_dashboard_handler(path="/api/backtest/run", command="POST")
 
-    assert read_handler._check_auth() is True
+    assert read_handler._check_auth() is False
     assert write_handler._check_auth() is False
     assert ("status", 403) in write_handler._responses
     assert b"dashboard_write_auth_not_configured" in write_handler.wfile.getvalue()
@@ -276,7 +276,7 @@ def test_dashboard_rejects_query_param_token(monkeypatch):
 
     assert allowed is False
     assert ("status", 303) in handler._responses
-    assert ("header", "Location", "/login?next=/?token=secret-token") in handler._responses
+    assert ("header", "Location", "/login") in handler._responses
 
 
 def test_dashboard_bearer_auth_sets_cookie(monkeypatch):
@@ -300,7 +300,7 @@ def test_dashboard_redirects_page_requests_to_login(monkeypatch):
 
     assert allowed is False
     assert ("status", 303) in handler._responses
-    assert ("header", "Location", "/login?next=/options") in handler._responses
+    assert ("header", "Location", "/login") in handler._responses
 
 
 def test_dashboard_login_post_sets_cookie_and_redirects(monkeypatch):
@@ -330,7 +330,7 @@ def test_dashboard_login_post_rejects_invalid_token(monkeypatch):
     handler._handle_login()
 
     assert ("status", 303) in handler._responses
-    assert ("header", "Location", "/login?error=invalid&next=/") in handler._responses
+    assert ("header", "Location", "/login?error=invalid") in handler._responses
 
 
 def test_dashboard_json_response_swallows_client_disconnect_on_body_write():

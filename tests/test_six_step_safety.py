@@ -275,7 +275,7 @@ def test_execution_mode_probe_is_fast_and_reports_actual_binding(monkeypatch):
     monkeypatch.setattr("src.core.readiness.evaluate_readiness", lambda **k: pytest.fail("must not run heavy readiness"))
     try:
         set_components(live_trader=SimpleNamespace(live_requested=False, signer=None))
-        client = TestClient(create_app())
+        client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
         assert client.get("/api/execution-mode").json()["paper_only"] is True
         set_components(live_trader=SimpleNamespace(live_requested=True, signer=object()))
         assert client.get("/api/execution-mode").json()["paper_only"] is False

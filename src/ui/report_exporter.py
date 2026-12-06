@@ -2,19 +2,21 @@
 Report Exporter (V6)
 =====================
 Generates exportable performance reports in HTML and CSV formats.
-- HTML: visual dashboard with charts (using inline Chart.js)
+- HTML: standalone, static tables for paper trading
 - CSV: raw data export for spreadsheet analysis
 """
 import os
 import csv
 import logging
 from datetime import datetime, timezone
+from html import escape
 from typing import Dict, List, Optional
-import json
 
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
+from src.analysis.spreadsheet import csv_safe_cell as _csv_safe_cell  # noqa: F401
+from src.analysis.spreadsheet import csv_safe_row as _csv_safe_row
 from src.data import database as db
 
 logger = logging.getLogger(__name__)
@@ -26,19 +28,6 @@ def _ensure_reports_dir(output_dir: Optional[str] = None) -> str:
         output_dir = config.REPORTS_DIR
     os.makedirs(output_dir, exist_ok=True)
     return output_dir
-
-
-def _csv_safe_cell(value):
-    """Prevent spreadsheet formula execution when CSVs are opened in Excel/Sheets."""
-    if not isinstance(value, str):
-        return value
-    if value and (value[0] in {"=", "+", "-", "@", "\t", "\r", "\n"} or value[0].isspace()):
-        return "'" + value
-    return value
-
-
-def _csv_safe_row(row: Dict) -> Dict:
-    return {key: _csv_safe_cell(value) for key, value in row.items()}
 
 
 def _parse_iso_datetime(raw) -> Optional[datetime]:
@@ -100,7 +89,7 @@ def _calculate_equity_curve(closed_trades: List[Dict]) -> List[Dict]:
 
 def export_html_report(output_dir: str = None) -> str:
     """
-    Generates a self-contained HTML file with inline CSS and Chart.js CDN.
+    Generates a standalone HTML report without scripts or external resources.
 
     Sections:
     - Portfolio Overview: balance, total PnL, ROI, win rate, Sharpe
@@ -151,8 +140,8 @@ def export_html_report(output_dir: str = None) -> str:
     html.append("<head>")
     html.append("  <meta charset='UTF-8'>")
     html.append("  <meta name='viewport' content='width=device-width, initial-scale=1.0'>")
-    html.append("  <title>Hyperliquid Trading Bot - Performance Report</title>")
-    html.append("  <script src='https://cdn.jsdelivr.net/npm/chart.js'></script>")
+    html.append("  <title>Hyperliquid Trading Bot - Paper Performance Report</title>")
+    html.append("  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">")
     html.append("  <style>")
     html.append("""
     * {
@@ -385,9 +374,10 @@ def export_html_report(output_dir: str = None) -> str:
     if equity_curve:
         html.append("    <div class='section'>")
         html.append("      <h2>Equity Curve</h2>")
-        html.append("      <div class='chart-container'>")
-        html.append("        <canvas id='equityChart'></canvas>")
-        html.append("      </div>")
+        html.append("      <table><thead><tr><th>Date</th><th>Paper equity</th></tr></thead><tbody>")
+        for point in equity_curve:
+            html.append(f"<tr><td>{escape(point['date'])}</td><td>${point['balance']:,.2f}</td></tr>")
+        html.append("</tbody></table>")
         html.append("    </div>")
 
     # 3. Strategy Performance Table
@@ -410,12 +400,12 @@ def export_html_report(output_dir: str = None) -> str:
         for s in strategies[:20]:
             pnl_class = "text-positive" if s.get("total_pnl", 0) >= 0 else "text-negative"
             html.append("          <tr>")
-            html.append(f"            <td>{s.get('name', 'N/A')[:40]}</td>")
-            html.append(f"            <td>{s.get('strategy_type', 'unknown')}</td>")
+            html.append(f"            <td>{escape(str(s.get('name') or 'N/A')[:40])}</td>")
+            html.append(f"            <td>{escape(str(s.get('strategy_type') or 'unknown'))}</td>")
             html.append(f"            <td>{s.get('current_score', 0):.4f}</td>")
             html.append(f"            <td class='{pnl_class}'>${s.get('total_pnl', 0):+,.2f}</td>")
             html.append(f"            <td>{s.get('win_rate', 0)*100:.1f}%</td>")
-            html.append(f"            <td>{s.get('trade_count', 0)}</td>")
+            html.append(f"            <td>{escape(str(s.get('trade_count', 0)))}</td>")
             html.append(f"            <td>{s.get('sharpe_ratio', 0):.3f}</td>")
             html.append("          </tr>")
         html.append("        </tbody>")
@@ -445,8 +435,8 @@ def export_html_report(output_dir: str = None) -> str:
             closed = datetime.fromisoformat(t.get("closed_at", ""))
             duration = (closed - opened).total_seconds() / 3600
             html.append("          <tr>")
-            html.append(f"            <td>{t.get('coin', 'N/A')}</td>")
-            html.append(f"            <td>{t.get('side', 'N/A').upper()}</td>")
+            html.append(f"            <td>{escape(str(t.get('coin') or 'N/A'))}</td>")
+            html.append(f"            <td>{escape(str(t.get('side') or 'N/A').upper())}</td>")
             html.append(f"            <td>${t.get('entry_price', 0):,.2f}</td>")
             html.append(f"            <td>${t.get('exit_price', 0):,.2f}</td>")
             html.append(f"            <td class='{pnl_class}'>${t.get('pnl', 0):+,.2f}</td>")
@@ -461,9 +451,10 @@ def export_html_report(output_dir: str = None) -> str:
     if type_counts:
         html.append("    <div class='section'>")
         html.append("      <h2>Strategy Type Distribution</h2>")
-        html.append("      <div class='chart-container'>")
-        html.append("        <canvas id='typeChart'></canvas>")
-        html.append("      </div>")
+        html.append("      <table><thead><tr><th>Type</th><th>Strategies</th></tr></thead><tbody>")
+        for name, count in type_counts.items():
+            html.append(f"<tr><td>{escape(str(name))}</td><td>{count}</td></tr>")
+        html.append("</tbody></table>")
         html.append("    </div>")
 
     # 6. Top Traders
@@ -487,11 +478,11 @@ def export_html_report(output_dir: str = None) -> str:
             pnl_class = "text-positive" if t.get("total_pnl", 0) >= 0 else "text-negative"
             html.append("          <tr>")
             html.append(f"            <td>{i}</td>")
-            html.append(f"            <td><code>{addr}</code></td>")
+            html.append(f"            <td><code>{escape(addr)}</code></td>")
             html.append(f"            <td>${t.get('account_value', 0):,.0f}</td>")
             html.append(f"            <td class='{pnl_class}'>${t.get('total_pnl', 0):+,.0f}</td>")
             html.append(f"            <td>{t.get('win_rate', 0)*100:.1f}%</td>")
-            html.append(f"            <td>{t.get('trade_count', 0)}</td>")
+            html.append(f"            <td>{escape(str(t.get('trade_count', 0)))}</td>")
             html.append("          </tr>")
         html.append("        </tbody>")
         html.append("      </table>")
@@ -527,67 +518,6 @@ def export_html_report(output_dir: str = None) -> str:
     html.append("  </div>")
     html.append("</div>")
 
-    # JavaScript for charts
-    html.append("<script>")
-
-    # Equity Curve Chart
-    if equity_curve:
-        dates = [item["date"] for item in equity_curve]
-        balances = [item["balance"] for item in equity_curve]
-        html.append("const equityCtx = document.getElementById('equityChart').getContext('2d');")
-        html.append("new Chart(equityCtx, {")
-        html.append("  type: 'line',")
-        html.append("  data: {")
-        html.append(f"    labels: {json.dumps(dates)},")
-        html.append("    datasets: [{")
-        html.append("      label: 'Account Balance',")
-        html.append(f"      data: {json.dumps(balances)},")
-        html.append("      borderColor: '#00d4ff',")
-        html.append("      backgroundColor: 'rgba(0, 212, 255, 0.1)',")
-        html.append("      borderWidth: 2,")
-        html.append("      tension: 0.4,")
-        html.append("      fill: true")
-        html.append("    }]")
-        html.append("  },")
-        html.append("  options: {")
-        html.append("    responsive: true,")
-        html.append("    maintainAspectRatio: false,")
-        html.append("    plugins: {")
-        html.append("      legend: { labels: { color: '#a0a0a0' } }")
-        html.append("    },")
-        html.append("    scales: {")
-        html.append("      y: { ticks: { color: '#a0a0a0' } },")
-        html.append("      x: { ticks: { color: '#a0a0a0' } }")
-        html.append("    }")
-        html.append("  }")
-        html.append("});")
-
-    # Strategy Type Chart
-    if type_counts:
-        types = list(type_counts.keys())
-        counts = list(type_counts.values())
-        colors = ["#00d4ff", "#0dd657", "#ff4444", "#ffd700", "#00ff88", "#ff00ff"]
-        html.append("const typeCtx = document.getElementById('typeChart').getContext('2d');")
-        html.append("new Chart(typeCtx, {")
-        html.append("  type: 'doughnut',")
-        html.append("  data: {")
-        html.append(f"    labels: {json.dumps(types)},")
-        html.append("    datasets: [{")
-        html.append(f"      data: {json.dumps(counts)},")
-        html.append(f"      backgroundColor: {json.dumps(colors[:len(types)])}")
-        html.append("    }]")
-        html.append("  },")
-        html.append("  options: {")
-        html.append("    responsive: true,")
-        html.append("    maintainAspectRatio: false,")
-        html.append("    plugins: {")
-        html.append("      legend: { labels: { color: '#a0a0a0' } }")
-        html.append("    }")
-        html.append("  }")
-        html.append("});")
-
-    html.append("</script>")
-
     # Footer
     html.append("<footer>")
     html.append("  <p>Hyperliquid Trading Research Bot &copy; 2024-2025</p>")
@@ -600,7 +530,7 @@ def export_html_report(output_dir: str = None) -> str:
     filename = f"report_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.html"
     filepath = os.path.join(output_dir, filename)
 
-    with open(filepath, "w") as f:
+    with open(filepath, "w", encoding="utf-8") as f:
         f.write("\n".join(html))
 
     logger.info(f"HTML report exported to {filepath}")
@@ -695,18 +625,18 @@ def export_csv_strategies(output_dir: str = None) -> str:
         writer.writeheader()
 
         for s in strategies:
-            writer.writerow({
+            writer.writerow(_csv_safe_row({
                 "id": s.get("id", ""),
                 "name": s.get("name", ""),
                 "type": s.get("strategy_type", ""),
-                "score": f"{s.get('current_score', 0):.6f}",
-                "pnl": f"{s.get('total_pnl', 0):.2f}",
-                "win_rate": f"{s.get('win_rate', 0):.4f}",
+                "score": round(s.get("current_score", 0), 6),
+                "pnl": round(s.get("total_pnl", 0), 2),
+                "win_rate": round(s.get("win_rate", 0), 4),
                 "trade_count": s.get("trade_count", 0),
-                "sharpe": f"{s.get('sharpe_ratio', 0):.6f}",
+                "sharpe": round(s.get("sharpe_ratio", 0), 6),
                 "discovered_at": s.get("discovered_at", ""),
                 "active": "Yes" if s.get("active", 0) else "No"
-            })
+            }))
 
     logger.info(f"Strategies CSV exported to {filepath}")
     return filepath
@@ -737,17 +667,17 @@ def export_csv_traders(output_dir: str = None) -> str:
         writer.writeheader()
 
         for t in traders:
-            writer.writerow({
+            writer.writerow(_csv_safe_row({
                 "address": t.get("address", ""),
-                "account_value": f"{t.get('account_value', 0):.2f}",
-                "total_pnl": f"{t.get('total_pnl', 0):.2f}",
-                "roi_pct": f"{t.get('roi_pct', 0):.4f}",
-                "win_rate": f"{t.get('win_rate', 0):.4f}",
+                "account_value": round(t.get("account_value", 0), 2),
+                "total_pnl": round(t.get("total_pnl", 0), 2),
+                "roi_pct": round(t.get("roi_pct", 0), 4),
+                "win_rate": round(t.get("win_rate", 0), 4),
                 "trade_count": t.get("trade_count", 0),
                 "first_seen": t.get("first_seen", ""),
                 "last_updated": t.get("last_updated", ""),
                 "active": "Yes" if t.get("active", 1) else "No"
-            })
+            }))
 
     logger.info(f"Traders CSV exported to {filepath}")
     return filepath

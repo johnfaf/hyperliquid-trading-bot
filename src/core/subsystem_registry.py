@@ -869,7 +869,9 @@ def build_subsystems(
         from src.trading.live_trader import LiveTrader
         live_requested = bool(getattr(config, "LIVE_TRADING_ENABLED", False))
         live_confirmed = bool(getattr(config, "LIVE_TRADING_DUAL_CONTROL_CONFIRM", False))
-        live_effective = live_requested and live_confirmed
+        paper_mode = os.getenv("BOT_RUN_MODE", "").strip().lower() == "paper"
+        live_effective = (live_requested and live_confirmed and not paper_mode
+                          and os.environ.get("LIVE_EXECUTION_VENUE", "hyperliquid").strip().lower() == "hyperliquid")
         c.live_trader = _safe_init(
             "live_trader",
             lambda: LiveTrader(
@@ -913,14 +915,13 @@ def build_subsystems(
         if getattr(config, "LIVE_EXECUTION_VENUE", "hyperliquid") == "lighter":
             from src.trading.lighter_live_trader import LighterLiveTrader
 
+            # No signed Lighter runtime until venue-side protection is proven.
             lighter_requested = bool(getattr(config, "LIGHTER_LIVE_TRADING_ENABLED", False))
-            lighter_confirmed = bool(getattr(config, "LIGHTER_LIVE_TRADING_DUAL_CONTROL_CONFIRM", False))
-            lighter_effective = lighter_requested and lighter_confirmed
             c.lighter_live_trader = _safe_init(
                 "lighter_live_trader",
-                lambda: LighterLiveTrader(dry_run=not lighter_effective),
+                lambda: LighterLiveTrader(dry_run=True, private_key=""),
                 health,
-                affects_trading=lighter_effective,
+                affects_trading=False,
             )
             if c.lighter_live_trader:
                 if not lighter_requested:
@@ -931,20 +932,11 @@ def build_subsystems(
                         dependency_ready=False,
                         startup_status="DISABLED",
                     )
-                elif not lighter_confirmed:
-                    c.lighter_live_trader.status_reason = "lighter_dual_control_confirmation_missing"
+                else:
                     health.set_status(
                         "lighter_live_trader",
                         SubsystemState.DEGRADED,
-                        reason="LIGHTER_LIVE_TRADING_DUAL_CONTROL_CONFIRM=false",
-                        dependency_ready=False,
-                        startup_status="WAITING_FOR_OPERATOR_CONFIRMATION",
-                    )
-                elif not c.lighter_live_trader.is_deployable():
-                    health.set_status(
-                        "lighter_live_trader",
-                        SubsystemState.DEGRADED,
-                        reason=c.lighter_live_trader.get_stats().get("status_reason", "not deployable"),
+                        reason="lighter_venue_protection_not_verified",
                         dependency_ready=False,
                         startup_status="WAITING_FOR_DEPENDENCIES",
                     )
@@ -955,7 +947,8 @@ def build_subsystems(
         c.cross_venue_hedger = _safe_init(
             "cross_venue_hedger",
             lambda: CrossVenueHedger({
-                "dry_run": getattr(config, "HEDGER_DRY_RUN", True),
+                # Signed hedging requires separate venue and inventory proof.
+                "dry_run": True,
                 "hedge_ratio": getattr(config, "HEDGER_HEDGE_RATIO", 0.5),
                 "crash_confidence": getattr(config, "HEDGER_CRASH_CONFIDENCE", 0.5),
                 "kraken_enabled": getattr(config, "HEDGER_KRAKEN_ENABLED", True),
@@ -1026,7 +1019,10 @@ def build_subsystems(
 
     # ─── Dashboard ────────────────────────────────────────────
     dashboard_v2_primary = os.environ.get("DASHBOARD_V2_PRIMARY", "").strip().lower() in ("1", "true", "yes", "on")
-    if "dashboard" in profile:
+    legacy_opt_in = os.environ.get("DASHBOARD_LEGACY_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    from src.core.live_execution import get_live_trader
+    execution_trader = get_live_trader(c)
+    if "dashboard" in profile and (not dashboard_v2_primary or legacy_opt_in):
         try:
             from src.ui.dashboard import start_dashboard, set_v2_components, set_live_trader
             set_v2_components(
@@ -1047,11 +1043,6 @@ def build_subsystems(
                 shadow_tracker=c.shadow_tracker,
                 health_registry=health,
                 copy_trader=c.copy_trader,
-            )
-            execution_trader = (
-                c.lighter_live_trader
-                if getattr(config, "LIVE_EXECUTION_VENUE", "hyperliquid") == "lighter"
-                else c.live_trader
             )
             if execution_trader:
                 set_live_trader(execution_trader)
@@ -1089,7 +1080,8 @@ def build_subsystems(
                 liquidation_strategy=c.liquidation_strategy,
                 options_scanner=c.options_scanner,
                 copy_trader=c.copy_trader,
-                live_trader=c.live_trader,
+                live_trader=execution_trader,
+                cross_venue_hedger=c.cross_venue_hedger,
                 health_registry=health,
             )
             if dashboard_v2_primary:

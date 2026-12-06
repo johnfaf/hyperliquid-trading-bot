@@ -141,7 +141,7 @@ def test_stock_pilot_page_requires_auth_and_renders_closed_session(tmp_path, mon
     snapshot = {"observed_at": datetime.now(timezone.utc).isoformat(), "stock_pilot": read_summary(path)}
     (tmp_path / "dashboard_ops.json").write_text(json.dumps(snapshot), encoding="utf-8")
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "crypto.db"))
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
     assert client.get("/stock-pilot", follow_redirects=False).status_code == 303
     client.post("/api/auth/login", data={"token": "test-login"})
     response = client.get("/stock-pilot")
