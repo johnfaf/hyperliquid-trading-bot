@@ -84,10 +84,11 @@ def test_activity_uses_exact_no_signal_quotes_and_order_evidence(tmp_path, monke
     monkeypatch.setenv("DECISION_COVERAGE_ENABLED", "true")
     with decision_coverage.track_cycle(1):
         decision_coverage.expect("arena", [])
-        refs = decision_coverage.expect("strategy", [{"coin": "BTC"}]*4)
+        refs = decision_coverage.expect("strategy", [{"coin": "BTC"}]*5)
         decision_coverage.resolve(refs[0], "no_signal")
         decision_coverage.resolve(refs[1], "blocked", reason="quote_unavailable")
         decision_coverage.resolve(refs[2], "blocked", context={"stage": "paper_admission"})
+        decision_coverage.resolve(refs[4], "decision_linked", reason="copy:signal rationale", decision="reject-copy")
     with decision_coverage.track_cycle(2):
         decision_coverage.expect("strategy", [])
         decision_coverage.mark_failed()
@@ -102,11 +103,18 @@ def test_activity_uses_exact_no_signal_quotes_and_order_evidence(tmp_path, monke
         journal.observe(ref, status, marker)
         if marker == "partial":
             journal.record_fills([Fill("partial-fill", marker, "BTC", "buy", Decimal("0.1"), Decimal("100"), stamp)])
+    with closing(sqlite3.connect(ledger)) as db, db:
+        db.execute("ALTER TABLE decision_snapshots ADD COLUMN rejection_reason TEXT")
+        db.execute("INSERT INTO decision_snapshots VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   ("reject-copy", stamp, stamp, "BTC", "copy_trade", "copy_trade", None,
+                    "copy_prescreen_rejected", None, "copy candidate cap (2/2)"))
     result = quality(ledger, now=NOW)
     assert result["crypto"]["activity"] == {
-        "no_signal": 1, "risk_blocked": 1, "quote_unusable": 1, "unresolved": 1, "empty_scans": 1,
+        "no_signal": 1, "risk_blocked": 1, "quote_unusable": 1, "unresolved": 1, "empty_scans": 1, "other_blocked": 1,
     }
-    assert dict(result["crypto"]["activity_blockers"]) == {"quote_unavailable": 1, "risk_blocked": 1}
+    assert dict(result["crypto"]["activity_blockers"]) == {
+        "quote_unavailable": 1, "risk_blocked": 1, "copy_candidate_cap": 1,
+    }
     assert result["crypto_orders"] == {"linked": 3, "terminal_without_recorded_fill": 1}
     assert result["closes"] == 0
     assert result["stock"] is None

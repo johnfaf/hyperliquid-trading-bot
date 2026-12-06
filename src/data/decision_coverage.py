@@ -242,8 +242,9 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
             if has_snapshots:
                 columns = {r[1] for r in db.execute("PRAGMA table_info(decision_snapshots)")}
                 seen_at = "updated_at" if "updated_at" in columns else "created_at"
-                snapshots = {r[0]: (r[1], r[2]) for r in db.execute(
-                    "SELECT decision_id,final_status,paper_trade_id FROM decision_snapshots "
+                reason_col = "rejection_reason" if "rejection_reason" in columns else "NULL"
+                snapshots = {r[0]: (r[1], r[2], r[3]) for r in db.execute(
+                    f"SELECT decision_id,final_status,paper_trade_id,{reason_col} FROM decision_snapshots "
                     f"WHERE created_at>=? AND created_at<? AND {seen_at}<?",
                     (start, now.isoformat(), now.isoformat()),
                 )}
@@ -285,15 +286,16 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
         counts = groups[route]
         if event != "evaluation_expected" or ref in actual_evaluations:
             counts["registered"] += 1
-        status, linked_paper = snapshots.get(decision_id, ("", None))
+        status, linked_paper, rejected_for = snapshots.get(decision_id, ("", None, None))
         status = status or ""
         checkpoint = checkpoints.get(ref, {})
         linked = decision_id is not None and actual_trades.get(linked_paper) == decision_id
-        outcome = _activity_bucket(event, status, checkpoint, linked or ref in actual_evaluations)
+        reason = _reason_code(checkpoint.get("reason")) if event in {"blocked", "error"} else None
+        reason = reason or _reason_code(rejected_for)
+        outcome = _activity_bucket(event, status, checkpoint, linked or ref in actual_evaluations, reason)
         activity[outcome] += 1
         if outcome in {"quote_unusable", "risk_blocked", "other_blocked", "error"}:
-            reason = _reason_code(checkpoint.get("reason")) or _reason_code(status)
-            blocker_codes[reason or outcome] += 1
+            blocker_codes[reason or _reason_code(status) or outcome] += 1
         known = (
             event in terminal or ref in actual_evaluations or
             linked or
@@ -350,15 +352,14 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
     return result
 
 
-def _activity_bucket(event, status, checkpoint, linked):
-    reason = _reason_code(checkpoint.get("reason"))
+def _activity_bucket(event, status, checkpoint, linked, reason):
     if event == "exit_applied":
         return "exit_applied"
     if linked:
         return "paper_opened"
     if event == "no_signal":
         return "no_signal"
-    if event == "blocked" and reason in {"stale_quote", "quote_stale", "quote_unavailable"}:
+    if (event == "blocked" or status.endswith("rejected")) and reason in {"stale_quote", "quote_stale", "quote_unavailable"}:
         return "quote_unusable"
     if status == "risk_rejected" or (event == "blocked" and checkpoint.get("stage") in {"paper_admission", "planned_stop"}):
         return "risk_blocked"
@@ -370,7 +371,7 @@ def _activity_bucket(event, status, checkpoint, linked):
 
 
 def _reason_code(raw):
-    candidate = str(raw or "").split(":", 1)[0].strip().lower()
+    candidate = str(raw or "").split(":", 1)[0].split("(", 1)[0].strip().lower().replace(" ", "_")
     return candidate if REASON_CODE.fullmatch(candidate) else None
 
 
