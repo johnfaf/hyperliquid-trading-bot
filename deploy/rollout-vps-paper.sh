@@ -15,10 +15,12 @@ release=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 [[ "$release" == "/opt/hyperliquid-releases/$rev" ]]
 untrusted=$(sudo -n find "$release" -xdev \( ! -user root -o -perm /022 -o -type l \) -print -quit)
 [[ -z "$untrusted" ]]
+[[ $(cat "$release/.archive-sha256") =~ ^[0-9a-f]{64}$ ]]
 previous=/etc/hyperliquid-bot/paper
 env_file="$previous/compose.env"
-for path in "$previous" "$env_file" "$previous/compose.vps.yaml" "$previous/compose.vps.postgres.yaml"; do
-    [[ -e "$path" && ! -L "$path" ]]
+for path in "$previous" "$env_file" "$previous/bot.env" "$previous/compose.vps.yaml" "$previous/compose.vps.postgres.yaml"; do
+    sudo -n test -e "$path"
+    sudo -n test ! -L "$path"
     untrusted=$(sudo -n find "$path" -maxdepth 0 \( ! -user root -o -perm /022 \) -print)
     [[ -z "$untrusted" ]]
 done
@@ -88,10 +90,13 @@ check_storage() {
 check_storage
 
 if [[ "$mode" != --crypto-only ]]; then
+    # Building the locked scientific stack consumes Docker's active filesystem.
+    docker_root=$(sudo -n docker info --format '{{.DockerRootDir}}')
+    sudo -n python3 -I -c 'from shutil import disk_usage; import sys; sys.exit(0 if disk_usage(sys.argv[1]).free >= 12*1024**3 else "Docker storage reserve below 12 GiB")' "$docker_root"
     sudo -n docker build --build-arg RUN_AS_USER=bot --build-arg "BOT_BUILD_REVISION=$rev" \
         --label "org.opencontainers.image.revision=$rev" -t "$tag" "$release"
     sudo -n docker run --rm --network=none --entrypoint python "$tag" -B -c \
-        'from src.trading.order_journal import OrderJournal; from src.trading.live_trader import LiveTrader; from scripts.run_stock_paper import AlpacaPaper; from src.ui.v2.app import create_app; create_app()'
+        'from pathlib import Path; assert Path("/app/deploy/vps/launch.py").is_file(); from src.trading.order_journal import OrderJournal; from src.trading.live_trader import LiveTrader; from scripts.run_stock_paper import AlpacaPaper; from src.ui.v2.app import create_app; create_app()'
 fi
 
 check_storage
@@ -102,7 +107,10 @@ fi
 snapshot_dir=$rollback_dir
 if [[ "$mode" == --crypto-only ]]; then
     [[ $(sudo -n docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag") == "$rev" ]]
-    sudo -n python3 -I -B "$release/scripts/stop_flat_paper.py" "$paper_data/bot.db" --check-only
+    receipt=/var/lib/hyperliquid-dashboard/offhost-restore.json
+    [[ $(sudo -n stat -c '%u %a' "$receipt") == "0 600" ]]
+    sudo -n test ! -L "$receipt"
+    sudo -n python3 -I -B "$release/scripts/stop_flat_paper.py" "$paper_data/bot.db" --check-only --receipt "$receipt"
     # Never reuse files from a previous attempt at deploying this revision.
     snapshot_dir=$(sudo -n mktemp -d "$rollback_dir/crypto-pre-$rev.XXXXXXXX")
 fi
@@ -153,7 +161,7 @@ if [[ "$mode" == --crypto-only ]]; then
     [[ $(sudo -n docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Source}}{{end}}{{end}}' "$old_container") == "bind $paper_data" ]]
     verify_paper configuration "$old_container"
     # The DB lock covers the flat-book recheck and the complete stop of this exact container.
-    if ! sudo -n python3 -I -B "$release/scripts/stop_flat_paper.py" "$paper_data/bot.db" --container "$old_container"; then
+    if ! sudo -n python3 -I -B "$release/scripts/stop_flat_paper.py" "$paper_data/bot.db" --container "$old_container" --receipt "$receipt"; then
         if [[ $(sudo -n docker inspect --format '{{.State.Running}}' "$old_container") == false ]]; then
             sudo -n docker start "$old_container"
         fi
