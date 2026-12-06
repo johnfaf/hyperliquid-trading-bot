@@ -1,4 +1,5 @@
 """Stock paper decisions and read-only, fill-backed reporting."""
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -302,19 +303,68 @@ def execution_audit(conn, scope, now):
         orders.append({"ref": row["client_id"][:8], "at": row["proposed_at"], "symbol": intent.get("symbol"),
                        "side": intent.get("side"), "status": status, "shares": str(done) if valid else None,
                        "route":intent["_purpose"]})
-    inventory, round_trips = {}, 0
+    inventory, round_trips, recent_round_trips = {}, 0, 0
+    cutoff = now - timedelta(hours=24)
     for f in sorted(natural_fills, key=lambda f: iso_date(f["occurred_at"])):
         before = inventory.get(f["symbol"], Decimal(0))
         after = before + Decimal(f["quantity"]) * (1 if f["side"] == "buy" else -1)
         inventory[f["symbol"]] = after
         if after < 0:
             evidence_gap += 1
-        round_trips += before > 0 and after == 0
+        closed = before > 0 and after == 0
+        round_trips += closed
+        recent_round_trips += closed and cutoff <= iso_date(f["occurred_at"]) < now
     state = ("Review execution" if stuck or evidence_gap else "Natural fills recorded" if natural_fills else
              "Waiting for a natural fill" if orders else "No natural strategy orders yet")
     return {"state": state, **counts, "fills": len(natural_fills), "round_trips": None if has_operator else round_trips,
+            "round_trips_24h": None if has_operator or evidence_gap or not orders else recent_round_trips,
             "stuck": stuck, "evidence_gap": evidence_gap,
             "orders": sorted(orders, key=lambda row: row["at"] or "", reverse=True)[:8]}
+
+
+def _activity(conn, scope, now):
+    cutoff = (now - timedelta(hours=24)).isoformat()
+    rows = conn.execute("""
+        SELECT c.observed_at,c.state,c.decision,c.mode,c.client_id,c.account
+        FROM stock_cycles c WHERE c.account IN (?, 'unbound') AND c.purpose='strategy'
+          AND c.observed_at>=? AND c.observed_at<?
+        ORDER BY c.observed_at DESC,c.rowid DESC LIMIT 2001
+    """, (scope, cutoff, now.isoformat())).fetchall()
+    if not rows or len(rows) > 2000:
+        return None
+    counts = Counter()
+    orders = {(row["account"], row["client_id"]) for row in rows if row["mode"] == "paper" and row["client_id"]}
+    unfilled, unresolved = 0, 0
+    for account, ref in orders:
+        order = conn.execute("""
+            SELECT o.status,EXISTS(SELECT 1 FROM fills f WHERE f.account=o.account AND f.order_id=o.venue_id) AS has_fill
+            FROM orders o WHERE o.account=? AND o.client_id=?
+        """, (account, ref)).fetchone()
+        if order is None or order["status"] in {"unknown", "submitting", "cancel_pending"}:
+            unresolved += 1
+        elif order["status"] in {"canceled", "rejected"} and not order["has_fill"]:
+            unfilled += 1
+    for row in rows:
+        state = row["state"]
+        if state in {"outside_entry_or_exit_window", "not_a_trading_session"}:
+            key = "outside_window"
+        elif state == "no_order" and row["decision"] == "no_signal":
+            key = "no_signal"
+        elif state in {"quote_not_usable", "intraday_quote_outside_plan", "invalid_limit_price"}:
+            key = "quote_unusable"
+        elif state in {"equity_risk_blocked", "daily_limit_reached", "entries_paused", "insufficient_cash"}:
+            key = "risk_blocked"
+        elif state == "shadow_intent":
+            key = "shadow_intent"
+        elif state in {"order_pending", "submitting", "submission_unknown"}:
+            key = "order_pending"
+        elif state in {"intent_sent", "order_rejected", "session_intent_already_recorded"}:
+            key = "order_path"
+        else:
+            key = "other_state"
+        counts[key] += 1
+    return {"cycles": len(rows), "latest_at": rows[0]["observed_at"], "latest_state": rows[0]["state"],
+            "counts": dict(counts), "terminal_without_recorded_fill": unfilled, "unresolved_orders": unresolved}
 
 
 def read_summary(path: Path, *, session: str | None = None) -> dict:
@@ -366,8 +416,13 @@ def read_summary(path: Path, *, session: str | None = None) -> dict:
             previous,average=(number(daily_signal[k]) for k in ("last_close","sma20"))
             if previous is not None and average is not None:
                 session_score["state"]=f"No SMA20 crossover: last close ${previous:.2f}, average ${average:.2f}. No strategy fills."
+        try:
+            activity = _activity(conn, scope, clock_provider.utc_now().astimezone(timezone.utc))
+        except sqlite3.Error:
+            activity = None
         return {"decisions": cycles, "fills": fills[-12:][::-1], "scorecard": session_score,"daily_signal":daily_signal,
                 "drill": drill_status(conn, scope, fills), "coverage": coverage,
+                "activity": activity,
                 "execution": execution_audit(conn, scope, clock_provider.utc_now()),
                 "equity_risk": _equity_risk(path, scope)}
 

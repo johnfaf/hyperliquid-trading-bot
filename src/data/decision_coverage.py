@@ -1,4 +1,5 @@
 """Prospective audit roster and append-only execution checkpoints."""
+from collections import Counter
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
@@ -201,7 +202,7 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
               "issue": "unavailable", "pending": [], "failures": [], "admission_blocks": [],
               "errors": 0, "non_error_final": 0, "revisions": [], "protocols": [],
               "schedule_contiguous": False, "failed_cycles": 0, "overdue_cycles": 0,
-              "overdue_evaluations": 0, "overdue_intents": 0}
+              "overdue_evaluations": 0, "overdue_intents": 0, "activity": None}
     try:
         with closing(open_readonly(Path(order_path or ledger.with_suffix(".orders.sqlite3")))) as db:
             result["unresolved_orders"] = db.execute(
@@ -247,6 +248,7 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
     except (sqlite3.Error, OSError):
         return result
     groups = {}
+    activity, empty_scans = Counter(), Counter()
     states, scheduled, finished, failed, intents = {}, {}, set(), set(), {}
     terminal = {"no_signal", "blocked", "error", "exit_applied"}
     candidates, checkpoints = {}, {}
@@ -264,7 +266,10 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
             failed.add(row["cycle_id"])
         elif event == "roster":
             counts = groups.setdefault(route, {"route": route, "expected": 0, "registered": 0, "terminal": 0})
-            counts["expected"] += _dict(row["payload"]).get("expected", 0)
+            expected = _dict(row["payload"]).get("expected")
+            counts["expected"] += expected or 0
+            if expected == 0 and route in {"strategy", "arena"}:
+                empty_scans[row["cycle_id"]] += 1
         elif event == "evaluation_expected":
             states[ref] = (route, event, None)
             candidates[ref] = {"observed_at": row["observed_at"], "route": route,
@@ -280,14 +285,17 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
             counts["registered"] += 1
         status, linked_paper = snapshots.get(decision_id, ("", None))
         status = status or ""
+        checkpoint = checkpoints.get(ref, {})
+        linked = decision_id is not None and actual_trades.get(linked_paper) == decision_id
+        outcome = _activity_bucket(event, status, checkpoint, linked or ref in actual_evaluations)
+        activity[outcome] += 1
         known = (
             event in terminal or ref in actual_evaluations or
-            (decision_id is not None and actual_trades.get(linked_paper) == decision_id) or
+            linked or
             status.endswith("rejected") or status in {"rejected", "rotation_victim_close_failed", "paper_open_failed"}
         )
         if known:
             counts["terminal"] += 1
-            checkpoint = checkpoints.get(ref, {})
             is_error = event == "error" or status in {"rotation_victim_close_failed", "paper_open_failed"}
             result["errors"] += int(is_error)
             if is_error:
@@ -327,10 +335,32 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
         result[field] = sum(row[field] for row in groups.values())
     result["unresolved_evaluations"] = result["expected"] - result["terminal"]
     result["non_error_final"] = result["terminal"] - result["errors"]
+    if scheduled:
+        activity["empty_scans"] = sum(empty_scans[k] for k in scheduled.keys() & finished)
+        result["activity"] = dict(activity)
     result["failures"] = result["failures"][-20:][::-1]
     result["admission_blocks"] = result["admission_blocks"][-20:][::-1]
     result["pending"] = result["pending"][-20:][::-1]
     return result
+
+
+def _activity_bucket(event, status, checkpoint, linked):
+    reason = str(checkpoint.get("reason") or "").split(":", 1)[0]
+    if event == "exit_applied":
+        return "exit_applied"
+    if linked:
+        return "paper_opened"
+    if event == "no_signal":
+        return "no_signal"
+    if event == "blocked" and reason in {"stale_quote", "quote_stale", "quote_unavailable"}:
+        return "quote_unusable"
+    if status == "risk_rejected" or (event == "blocked" and checkpoint.get("stage") in {"paper_admission", "planned_stop"}):
+        return "risk_blocked"
+    if event == "error" or status in {"paper_open_failed", "rotation_victim_close_failed"}:
+        return "error"
+    if event == "blocked" or status.endswith("rejected") or status in {"rejected", "calibration_quarantined"}:
+        return "other_blocked"
+    return "unresolved"
 
 
 def open_readonly(path):

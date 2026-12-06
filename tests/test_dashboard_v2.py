@@ -73,6 +73,26 @@ def test_index_serves_dashboard_with_operator_session(client):
     assert 'href="/settings"' in r.text
 
 
+def test_trade_quality_stays_private_and_renders_missing_sources(app, monkeypatch, operator_session, tmp_path):
+    import config
+
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "missing.db"))
+    monkeypatch.setenv("DASHBOARD_PUBLIC_READ", "true")
+    monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-private")
+    with TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"}) as browser:
+        anonymous = browser.get("/trade-quality", follow_redirects=False)
+        assert anonymous.status_code == 303
+        assert anonymous.headers["location"] == "/login"
+        operator_session(browser)
+        response = browser.get("/trade-quality")
+        assert response.status_code == 200
+        assert "Why no trade?" in response.text
+        assert "BTC scalping audit" in response.text
+        assert "Paper ledger unavailable." in response.text
+        assert "Unmeasured" in response.text
+    assert not (tmp_path / "missing.db").exists()
+
+
 def test_quote_scorecard_is_private_and_renders_unmeasured_vals(client, monkeypatch):
     from src.backtest.slow_trend_scorecard import score_coin, BAR
     from src.learning import promotion_review, strategy_evidence
