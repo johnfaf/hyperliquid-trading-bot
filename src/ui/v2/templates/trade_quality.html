@@ -38,6 +38,17 @@
     </div>
     <p class="desk-decision-empty">Crypto: recorded roster evaluations, linked venue orders and paper ledger closes. Stocks: recorded strategy cycles, linked paper orders and fill-backed round trips.</p>
   </section>
+  {% if crypto and crypto.activity_blockers %}
+  <section class="desk-panel">
+    <div class="desk-panel-heading"><div><h2>Top crypto blockers</h2><p>Past 24 hours &middot; Latest checkpoint per evaluation</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Top crypto blockers">
+      <table class="desk-table"><thead><tr><th scope="col">Reason</th><th scope="col">Evaluations</th></tr></thead>
+      <tbody>{% for reason, total in crypto.activity_blockers %}
+        <tr><th scope="row">{{ reason|replace("_"," ")|capitalize }}</th><td>{{ total }}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+  </section>
+  {% endif %}
   <section class="desk-panel">
     <div class="desk-panel-heading"><div><h2>BTC scalping audit</h2>
       <p>Last {{ audit.days }} days &middot; Paper ledger &middot; +{{ audit.round_trip_bps }} bps round-trip stress &middot; Broker costs unmeasured</p></div></div>

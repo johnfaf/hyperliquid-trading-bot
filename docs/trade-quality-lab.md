@@ -7,7 +7,7 @@ not zero. Crypto empty rosters include disabled/skipped routes; only explicit
 rejected or canceled orders with no matching fill in the local journal. It
 uses exact client IDs, ignores pending orders, and does not replace
 reconciliation against the broker. Stock activity requires the updated VPS
-status publisher; no longer-published fields are inferred from earlier logs.
+status publisher; missing fields are not inferred from earlier logs.
 
 ## BTC scalping audit
 

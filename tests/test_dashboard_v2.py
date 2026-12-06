@@ -93,6 +93,32 @@ def test_trade_quality_stays_private_and_renders_missing_sources(app, monkeypatc
     assert not (tmp_path / "missing.db").exists()
 
 
+def test_trade_quality_renders_populated_funnels(client, monkeypatch, tmp_path):
+    import config
+    from src.ui.v2.routers import pages
+
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "fixture.db"))
+    money = {"n": 1, "net": 3.5, "without_best": 0., "without_best_day": 0.}
+    monkeypatch.setattr(pages, "quality", lambda *args, **kwargs: {
+        "crypto": {"cycles": 1, "late": False, "activity": {"no_signal": 2},
+                   "activity_blockers": [("quote_unavailable", 3)]},
+        "closes": 0, "crypto_orders": {"terminal_without_recorded_fill": 2},
+        "stock": {"cycles": 3, "latest_state": "outside_entry_or_exit_window",
+                  "counts": {"outside_window": 3}, "terminal_without_recorded_fill": 0},
+        "stock_is_fresh": True, "stock_round_trips": 0,
+        "audit": {"days": 30, "round_trip_bps": 16, "available": True,
+                  "cohorts": [{"route": "Direct strategy", "side": "short", "net": money, "stress": money,
+                               "verified_stress": {"n": 0}, "excluded": {"tainted": 1},
+                               "evidence": "Incomplete modeled cost evidence"}],
+                  "candidates": {"Direct strategy": {"total": 3, "linked_paper_open": 1, "rejected": 2}}},
+    })
+    response = client.get("/trade-quality")
+    assert response.status_code == 200
+    for label in ("Outside trading window", "Direct strategy", "+3.50 USD", "Incomplete modeled cost evidence", "Quote unavailable"):
+        assert label in response.text
+    assert "Unmeasured" not in response.text
+
+
 def test_quote_scorecard_is_private_and_renders_unmeasured_vals(client, monkeypatch):
     from src.backtest.slow_trend_scorecard import score_coin, BAR
     from src.learning import promotion_review, strategy_evidence

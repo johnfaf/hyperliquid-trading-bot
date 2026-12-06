@@ -46,8 +46,13 @@ def test_future_prices_cannot_change_earlier_generated_decisions():
     from src.backtest.candle_exit_replay import arena_decisions
 
     bars, _, _ = tape()
-    shortened = bars[:lab.WARMUP_BARS+5]
+    shortened = [
+        replace(bar, open=price, high=price+.3, low=price-.3, close=price+.05)
+        for i, bar in enumerate(bars[:lab.WARMUP_BARS+5])
+        for price in (100+i*.10 + (-.15 if i % 3 == 0 else .15),)
+    ]
     value = arena_decisions("BTC", shortened)
+    assert any(d.side for d in value)
     changed = [replace(b, open=110, high=113, low=108, close=112) for b in bars[len(shortened):]]
     generated = arena_decisions("BTC", shortened + changed)
     assert [(d.side, d.confidence, d.regime) for d in generated[:len(value)]] == [

@@ -9,6 +9,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from src.trading.trade_decision_memory import COPY_CONCENTRATION_STUDY
 
 log = logging.getLogger(__name__)
 CURRENT = ContextVar("decision_coverage_cycle", default=None)
+REASON_CODE = re.compile(r"[a-z][a-z0-9_]{1,69}")
 
 
 def path_for(path=None):
@@ -202,7 +204,7 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
               "issue": "unavailable", "pending": [], "failures": [], "admission_blocks": [],
               "errors": 0, "non_error_final": 0, "revisions": [], "protocols": [],
               "schedule_contiguous": False, "failed_cycles": 0, "overdue_cycles": 0,
-              "overdue_evaluations": 0, "overdue_intents": 0, "activity": None}
+              "overdue_evaluations": 0, "overdue_intents": 0, "activity": None, "activity_blockers": []}
     try:
         with closing(open_readonly(Path(order_path or ledger.with_suffix(".orders.sqlite3")))) as db:
             result["unresolved_orders"] = db.execute(
@@ -248,7 +250,7 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
     except (sqlite3.Error, OSError):
         return result
     groups = {}
-    activity, empty_scans = Counter(), Counter()
+    activity, empty_scans, blocker_codes = Counter(), Counter(), Counter()
     states, scheduled, finished, failed, intents = {}, {}, set(), set(), {}
     terminal = {"no_signal", "blocked", "error", "exit_applied"}
     candidates, checkpoints = {}, {}
@@ -289,6 +291,9 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
         linked = decision_id is not None and actual_trades.get(linked_paper) == decision_id
         outcome = _activity_bucket(event, status, checkpoint, linked or ref in actual_evaluations)
         activity[outcome] += 1
+        if outcome in {"quote_unusable", "risk_blocked", "other_blocked", "error"}:
+            reason = _reason_code(checkpoint.get("reason")) or _reason_code(status)
+            blocker_codes[reason or outcome] += 1
         known = (
             event in terminal or ref in actual_evaluations or
             linked or
@@ -338,6 +343,7 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
     if scheduled:
         activity["empty_scans"] = sum(empty_scans[k] for k in scheduled.keys() & finished)
         result["activity"] = dict(activity)
+        result["activity_blockers"] = blocker_codes.most_common(6)
     result["failures"] = result["failures"][-20:][::-1]
     result["admission_blocks"] = result["admission_blocks"][-20:][::-1]
     result["pending"] = result["pending"][-20:][::-1]
@@ -345,7 +351,7 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
 
 
 def _activity_bucket(event, status, checkpoint, linked):
-    reason = str(checkpoint.get("reason") or "").split(":", 1)[0]
+    reason = _reason_code(checkpoint.get("reason"))
     if event == "exit_applied":
         return "exit_applied"
     if linked:
@@ -361,6 +367,11 @@ def _activity_bucket(event, status, checkpoint, linked):
     if event == "blocked" or status.endswith("rejected") or status in {"rejected", "calibration_quarantined"}:
         return "other_blocked"
     return "unresolved"
+
+
+def _reason_code(raw):
+    candidate = str(raw or "").split(":", 1)[0].strip().lower()
+    return candidate if REASON_CODE.fullmatch(candidate) else None
 
 
 def open_readonly(path):

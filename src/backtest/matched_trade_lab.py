@@ -21,6 +21,7 @@ CONFIDENCE = .60
 PROTOCOL = "btc-matched-entry-exit-v1"
 ARMS = ("baseline", "entry_filter_only", "atr_exit_only", "cash")
 SOURCES = (
+    "src/analysis/scalping_audit.py",
     "src/backtest/matched_trade_lab.py", "src/backtest/candle_exit_replay.py",
     "src/backtest/candle_backtester.py", "src/signals/alpha_arena.py",
     "scripts/run_matched_trade_lab.py", "scripts/run_hyperliquid_exit_replay.py",

@@ -106,6 +106,7 @@ def test_activity_uses_exact_no_signal_quotes_and_order_evidence(tmp_path, monke
     assert result["crypto"]["activity"] == {
         "no_signal": 1, "risk_blocked": 1, "quote_unusable": 1, "unresolved": 1, "empty_scans": 1,
     }
+    assert dict(result["crypto"]["activity_blockers"]) == {"quote_unavailable": 1, "risk_blocked": 1}
     assert result["crypto_orders"] == {"linked": 3, "terminal_without_recorded_fill": 1}
     assert result["closes"] == 0
     assert result["stock"] is None
