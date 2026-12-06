@@ -52,9 +52,39 @@ def signature(path):
     return stamp.st_ino, stamp.st_size, stamp.st_mtime_ns
 
 
+def file_sha256(path):
+    with path.open("rb") as stream:
+        reader = HashReader(stream)
+        while reader.read(1024*1024):
+            pass
+    return reader.hash.hexdigest()
+
+
 def immutable(path):
     return (path.is_file() and not path.is_symlink()
             and not any(Path(str(path)+suffix).exists() for suffix in ("-wal", "-journal", "-shm")))
+
+
+def paper_book(conn):
+    """Fingerprint authoritative order state, close accounting and account totals."""
+    columns = ("id", "coin", "side", "status", "entry_price", "exit_price", "size", "leverage",
+               "pnl", "opened_at", "closed_at")
+    has_fields = {row[1] for row in conn.execute("PRAGMA table_info(paper_trades)")}
+    if not set(columns) <= has_fields:
+        return None
+    account = conn.execute("""SELECT balance,total_pnl,total_trades,winning_trades
+                              FROM paper_account WHERE id=1""").fetchone()
+    if account is None:
+        return None
+    digest = sha256(b"paper-book-v1\n")
+    digest.update(json.dumps(list(account), separators=(",", ":"), allow_nan=False).encode())
+    opens, rows = 0, 0
+    for row in conn.execute(f"SELECT {','.join(columns)} FROM paper_trades ORDER BY id"):
+        digest.update(b"\n")
+        digest.update(json.dumps(list(row), separators=(",", ":"), allow_nan=False).encode())
+        opens += row[3] == "open"
+        rows += 1
+    return {"sha256": digest.hexdigest(), "trades": rows, "open_trades": opens}
 
 
 def ledger_limit(value):
@@ -155,14 +185,17 @@ def restore(stream, scratch, revision, *, byte_limit=LIMIT, capture_id=None):
             or (capture_id is not None and expected.get("capture_id") != capture_id)
             or not REQUIRED <= observed.keys() or expected.get("files") != observed):
         raise ValueError("recovery manifest or hash mismatch")
+    book = None
     for name in observed:
         with closing(sqlite3.connect((scratch/name).resolve().as_uri()+"?mode=ro&immutable=1", uri=True)) as conn:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if not LEDGERS[name] <= tables or conn.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 raise ValueError(f"restored {name} failed its SQLite checks")
+            if name == "bot.db":
+                book = paper_book(conn)
     return {"verified": True, "revision": revision, "files": sorted(observed), "bytes_restored": used,
             "duration_seconds": round(monotonic()-started, 1), "snapshot_at": expected.get("snapshot_at"),
-            "capture_id": expected.get("capture_id")}
+            "capture_id": expected.get("capture_id"), "paper_book": book}
 
 
 def latest(root):
@@ -185,6 +218,37 @@ def latest(root):
         _, revision, capture_id, snapshot_at = max(available)
         return {"revision": revision, "capture_id": capture_id, "snapshot_at": snapshot_at}
     raise ValueError("no complete rollout bundle found")
+
+
+def smoke_restored_dashboard(path, image, revision, *, run=subprocess.run):
+    """Boot an unprivileged, network-disabled dashboard against the restore."""
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image) or not REVISION.fullmatch(revision):
+        raise ValueError("an immutable local image ID and expected build revision are required")
+    source = path.resolve(strict=True)
+    if "," in str(source):
+        raise ValueError("invalid restore mount path")
+    uid, gid = (os.geteuid(), os.getegid()) if hasattr(os, "geteuid") else (1000, 1000)
+    if uid == 0:
+        raise ValueError("run the restore drill as an unprivileged user")
+    launcher = [
+        "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+        "--user", f"{uid}:{gid}", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+        "--memory=1g", "--pids-limit=128", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=128m",
+        "--mount", f"type=bind,source={source},target=/recovery,readonly",
+        "--env", "HL_BOT_DB=/recovery/bot.db", "--env", "DB_BACKEND=sqlite",
+        "--env", "BOT_RUN_MODE=paper", "--env", "PYTHON_DOTENV_DISABLED=1",
+        "--env", "DASHBOARD_TRUSTED_ORIGIN=https://restore.test",
+        "--entrypoint", "python", image, "-B", "-m", "scripts.paper_restore_service_probe", revision,
+    ]
+    try:
+        completed = run(launcher, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=True)
+        proof = json.loads(completed.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise ValueError("isolated restored dashboard did not complete its smoke check") from None
+    if (not isinstance(proof, dict) or proof.get("passed") is not True
+            or proof.get("check") != "restored_dashboard_smoke" or proof.get("revision") != revision):
+        raise ValueError("isolated dashboard returned no matching proof")
+    return {**proof, "image_id": image}
 
 
 def pull(root, host, key):
@@ -249,7 +313,12 @@ def main():
     verifier.add_argument("--scratch", type=Path, required=True)
     verifier.add_argument("--revision", required=True)
     verifier.add_argument("--capture-id")
+    verifier.add_argument("--service-image", help="Optional local sha256 image ID for the isolated dashboard smoke")
+    verifier.add_argument("--service-revision", help="Expected Git revision baked into the image")
+    verifier.add_argument("--receipt-out", type=Path, help="Write a new receipt bound to ciphertext, after successful restore")
     args = parser.parse_args()
+    if bool(getattr(args, "service_image", None)) != bool(getattr(args, "service_revision", None)):
+        parser.error("--service-image and --service-revision must be supplied together")
     if args.action == "pack":
         pack(args.rollbacks.resolve(strict=True), args.revision, sys.stdout.buffer, capture_id=args.capture_id)
         return
@@ -259,6 +328,7 @@ def main():
     if args.action == "pull":
         print(json.dumps(pull(args.directory.resolve(strict=True), args.host, args.key)))
         return
+    encrypted_hash = file_sha256(args.archive) if args.receipt_out else None
     with TemporaryDirectory(prefix="restore-drill-", dir=args.scratch) as tmp:
         with subprocess.Popen([str(args.age), "-d", "-i", "-", str(args.archive)], stdout=subprocess.PIPE) as age:
             try:
@@ -270,6 +340,16 @@ def main():
             finally:
                 if age.poll() is None:
                     age.kill()
+        if args.service_image:
+            result["service_smoke"] = smoke_restored_dashboard(Path(tmp), args.service_image, args.service_revision)
+    if args.receipt_out:
+        if file_sha256(args.archive) != encrypted_hash:
+            raise ValueError("encrypted archive changed during restore verification")
+        result.update(encrypted_sha256=encrypted_hash, verified_at=datetime.now(timezone.utc).isoformat())
+        fd = os.open(args.receipt_out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(result, out, sort_keys=True)
+            out.write("\n")
     print(json.dumps(result))
 
 

@@ -10,9 +10,9 @@ RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY . .
 
 # Bind mounts need write access for UID 1000 before the worker is started.
-RUN mkdir -p /app/data /app/logs /app/reports /data \
+RUN mkdir -p /app/data /app/logs /app/reports /app/models /data \
     && adduser --disabled-password --gecos "" --uid 1000 bot \
-    && chown bot:bot /app/data /app/logs /app/reports /data
+    && chown bot:bot /app/data /app/logs /app/reports /app/models /data
 
 ARG RUN_AS_USER=bot
 USER ${RUN_AS_USER}

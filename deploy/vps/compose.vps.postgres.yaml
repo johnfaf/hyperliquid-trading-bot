@@ -1,0 +1,11 @@
+services:
+  bot:
+    networks: [egress, database]
+
+networks:
+  egress:
+    external: true
+    name: hyperliquid-vps_default
+  database:
+    external: true
+    name: hyperliquid-vps_database

@@ -1,0 +1,28 @@
+name: hyperliquid-vps
+
+services:
+  bot:
+    image: hyperliquid-bot:vps
+    container_name: hyperliquid-bot
+    user: bot
+    command: ["python", "-u", "deploy/vps/launch.py"]
+    restart: unless-stopped
+    env_file: /etc/hyperliquid-bot/paper/bot.env
+    environment:
+      BOT_RUN_MODE: paper
+      DASHBOARD_HOST: 0.0.0.0
+      DASHBOARD_V2_PRIMARY: "true"
+      DASHBOARD_TUNNEL_TRUSTED_PEERS: "${DASHBOARD_TUNNEL_TRUSTED_PEERS:?record the private Docker gateway IPs}"
+      PORT: "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - /srv/hyperliquid-bot/paper:/data
+      - /srv/hyperliquid-bot/paper/models:/app/models
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"

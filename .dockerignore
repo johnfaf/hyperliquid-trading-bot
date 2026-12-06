@@ -11,6 +11,9 @@
 !scripts/**
 !migrations/
 !migrations/**
+!deploy/
+!deploy/vps/
+!deploy/vps/launch.py
 !fixtures/
 !fixtures/sample_data.json
 **/.env*
