@@ -6,6 +6,7 @@ from contextlib import closing
 from hashlib import file_digest, sha256
 import json
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -20,6 +21,17 @@ TABLE = "polymarket_market_snapshots"
 TRADE_TABLES = ("paper_trades", "paper_account", "decision_snapshots")
 MASK = (1 << 256) - 1
 BATCH = 512
+MAX_IDENTITY_BYTES = 8192
+
+
+def native_age_identity(contents):
+    if len(contents) > MAX_IDENTITY_BYTES:
+        raise ValueError("recovery identity input is oversized")
+    lines = (line.strip() for line in contents.splitlines())
+    keys = [line for line in lines if line and not line.startswith(b"#")]
+    if len(keys) != 1 or not re.fullmatch(rb"AGE-SECRET-KEY-1[A-Z0-9]{58}", keys[0]):
+        raise ValueError("expected one native age recovery identity on stdin")
+    return keys[0] + b"\n"
 
 
 def json_bytes(value):
@@ -201,15 +213,13 @@ def main():
         < (2 if args.compact else 1) * LIMIT + 2 * 1024**3
     ):
         raise ValueError("insufficient off-host scratch space to test restore")
-    key = sys.stdin.buffer.read(256).strip()
-    if not key.startswith(b"AGE-SECRET-KEY-") or len(key) >= 256:
-        raise ValueError("expected the recovery identity on stdin")
+    key = native_age_identity(sys.stdin.buffer.read(MAX_IDENTITY_BYTES + 1))
     verified_archive(
         args.archive.resolve(strict=True),
         args.age.resolve(strict=True),
         args.revision,
         scratch,
-        key + b"\n",
+        key,
         compact=args.compact,
     )
 

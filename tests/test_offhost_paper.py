@@ -7,7 +7,7 @@ import pytest
 
 from scripts import recovery_bundle
 from scripts import capture_offhost_paper
-from scripts.verify_offhost_paper import compact_verified_restore
+from scripts.verify_offhost_paper import compact_verified_restore, native_age_identity
 from src.data.polymarket_snapshot_codec import raw_text
 
 
@@ -80,6 +80,13 @@ def test_capture_stops_below_the_live_disk_floor(monkeypatch):
     )
     with pytest.raises(ValueError, match="stopped to protect trading writes"):
         capture_offhost_paper.remote_state([])
+
+
+def test_native_age_identity_accepts_standard_keyfile_comments():
+    sample = b"AGE-SECRET-KEY-1" + b"X" * 58
+    assert native_age_identity(b"# created by age-keygen\r\n" + sample + b"\r\n") == sample + b"\n"
+    with pytest.raises(ValueError, match="one native"):
+        native_age_identity(sample + b"\n" + sample)
 
 
 def test_explicit_capture_timestamp_survives_verified_restore(tmp_path):
