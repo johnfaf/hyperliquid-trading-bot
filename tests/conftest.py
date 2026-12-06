@@ -22,6 +22,7 @@ _TEST_DB_DIR = tempfile.TemporaryDirectory(prefix="hyperliquid-pytest-")
 _TEST_DB = os.path.join(_TEST_DB_DIR.name, "bot.db")
 os.environ["HL_BOT_DB"] = _TEST_DB
 os.environ["DB_BACKEND"] = "sqlite"
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
 _RESET_TABLES = (
     "decision_stage_events",
@@ -45,13 +46,23 @@ def _clear_test_state():
 
 
 @pytest.fixture(autouse=True)
-def _reset_persistent_runtime_state():
+def _reset_persistent_runtime_state(monkeypatch):
     """Ensure persistent runtime rows do not leak between tests.
 
     LiveTrader and learning/replay paths persist kill-switch, dedup, paper
     trade, shadow, and decision state. Clear the volatile tables before and
     after each test so ordering does not hide state bugs.
     """
+    import config
+    from src.data import database
+
+    # Replay tests temporarily bind Python modules to other scratch ledgers.
+    # Pin the baseline again before any test-specific overrides are applied.
+    monkeypatch.setenv("HL_BOT_DB", _TEST_DB)
+    monkeypatch.setenv("DB_BACKEND", "sqlite")
+    monkeypatch.setattr(config, "DB_PATH", _TEST_DB)
+    monkeypatch.setattr(config, "DB_BACKEND", "sqlite")
+    monkeypatch.setattr(database, "_DB_PATH", _TEST_DB)
     try:
         _clear_test_state()
     except Exception as exc:
