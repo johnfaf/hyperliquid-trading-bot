@@ -31,7 +31,10 @@ All reports are retrospective screens, not untouched evidence of profitability.
   independent proof of broker fills.
 
 BTC trades use logged depth, bid/ask, 4.5 bp taker fees per side, and matched
-settled funding receipts. All lanes stress entry and exit by eight additional
+settled funding receipts. A separate historical sensitivity uses the venue's
+published hourly rate and an earlier two-venue spot price when the original
+oracle receipt is unavailable. It is not a verified funding amount and never
+replaces the strict scorecard. All lanes stress entry and exit by eight additional
 bp per side. Equity results are before broker-specific costs and VPS overhead.
 Stale/missing prices, missing cost receipts, benchmark gaps, unfilled entries,
 and blocked slots are kept distinct. Pairwise comparisons use only common

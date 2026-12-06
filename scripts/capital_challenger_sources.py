@@ -22,6 +22,7 @@ SPOT_PATHS = (
     "https://api.exchange.coinbase.com/products/BTC-USD/candles",
     "https://www.bitstamp.net/api/v2/ohlc/btcusd/",
 )
+HL_INFO = "https://api.hyperliquid.xyz/info"
 STOCK_ROOT = "https://data.alpaca.markets/v2/stocks/"
 CALENDAR = "https://paper-api.alpaca.markets/v2/calendar"
 
@@ -92,12 +93,48 @@ class Client:
 
     def get(self, endpoint, params, headers=None):
         req = Request(endpoint + "?" + urlencode(params), headers={"User-Agent": "capital-research/1", **(headers or {})})
+        return self.read(req)
+
+    def funding(self, start, end):
+        req = Request(HL_INFO, method="POST", headers={"Content-Type": "application/json"},
+                      data=json.dumps({"type": "fundingHistory", "coin": "BTC",
+                                       "startTime": start, "endTime": end - 1}).encode("utf-8"))
+        return self.read(req)
+
+    def read(self, req):
         with self.opener.open(req, timeout=12) as response:
             raw = response.read(4_000_001)
         if len(raw) > 4_000_000:
             raise ValueError("oversized public data response")
         sleep(.1)
         return json.loads(raw)
+
+
+def proxy_funding_values(client, start, end, exact, spot_a, spot_b):
+    """Supplement historical costs using published rates and a two-spot price proxy."""
+    values, rates = dict(exact), {}
+    span = 7 * 24 * HOUR
+    for left in range(start, end, span):
+        right = min(end, left + span)
+        for row in client.funding(left, right):
+            stamp, rate = row["time"], float(row["fundingRate"])
+            hour = stamp // HOUR * HOUR
+            if (row["coin"] != "BTC" or type(stamp) is not int or not left <= hour < right
+                    or not 0 <= stamp - hour <= 30_000 or not isfinite(rate) or abs(rate) > .04):
+                raise ValueError("malformed public funding settlement")
+            if hour in rates and rates[hour] != rate:
+                raise ValueError("conflicting public funding settlements")
+            rates[hour] = rate
+    for hour, rate in rates.items():
+        if hour in values:
+            continue
+        # This is the bar ending five minutes before the settlement, with the
+        # same publication delay as all other historical spot observations.
+        previous = hour - 4 * MIN
+        a, b = spot_a.get(previous), spot_b.get(previous)
+        if a and b and abs(a / b - 1) <= .002:
+            values[hour] = rate * (a + b) / 2
+    return values
 
 
 def spot_series(client, venue, start, end):

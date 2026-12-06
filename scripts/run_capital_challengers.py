@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from scripts.capital_challenger_sources import (  # noqa: E402
-    Client, StockHistory, funding_values, paper_receipts, quote_frames, spot_series, timestamp,
+    Client, StockHistory, funding_values, paper_receipts, proxy_funding_values, quote_frames, spot_series, timestamp,
 )
 from scripts.run_stock_orb_replay import publish  # noqa: E402
 from src.backtest.capital_crypto import HOUR, btc_comparisons, dislocation  # noqa: E402
@@ -24,7 +24,7 @@ from src.backtest.capital_shadow_book import SLEEVE, STRESS_BPS  # noqa: E402
 from src.backtest.capital_stock import relative_strength  # noqa: E402
 
 
-RULE = "capital_challengers_historical_v1"
+RULE = "capital_challengers_historical_v2"
 FILES = (
     "scripts/run_capital_challengers.py",
     "scripts/capital_challenger_sources.py",
@@ -86,24 +86,43 @@ def run(args):
 
     print("Reading BTC point-in-time quotes, funding and paper provenance", flush=True)
     data = safe_result("VPS research ledgers", btc_data)
+    sensitivity = None
     if isinstance(data, dict):
         btc, basis = data, data
     else:
         frames, funding, (cohorts, signals, oi, integrity) = data
-        btc = {"quotes": len(frames.times), "funding_hours": len(funding), "open_interest_rows": len(oi.times),
-               "integrity": integrity, "cohorts": []}
-        for (instance, version), receipts in sorted(cohorts.items()):
-            scores = btc_comparisons(frames, funding, receipts, start, end, signals)
-            btc["cohorts"].append({"instance": instance, "version": version, "verified_entries": len(receipts),
-                                   "entry_comparison": scores[0], "exit_comparison": scores[1]})
 
-        def basis_test():
-            a, b = (spot_series(client, venue, start - HOUR, end) for venue in (0, 1))
-            return {**dislocation(frames, a, b, oi, funding, start, end),
-                    "spot_bar_counts": {"coinbase": len(a), "bitstamp": len(b)}}
+        def btc_scores(costs):
+            result = []
+            for (instance, version), receipts in sorted(cohorts.items()):
+                entry, exit_ = btc_comparisons(frames, costs, receipts, start, end, signals)
+                result.append({"instance": instance, "version": version, "verified_entries": len(receipts),
+                               "entry_comparison": entry, "exit_comparison": exit_})
+            return result
+
+        btc = {"quotes": len(frames.times), "funding_hours": len(funding), "open_interest_rows": len(oi.times),
+               "integrity": integrity, "cohorts": btc_scores(funding)}
+
+        def spot_inputs():
+            return tuple(spot_series(client, venue, start - HOUR, end) for venue in (0, 1))
 
         print("Reading independent Coinbase and Bitstamp spot history", flush=True)
-        basis = safe_result("two public spot feeds", basis_test)
+        spot = safe_result("two public spot feeds", spot_inputs)
+        if isinstance(spot, dict):
+            basis = spot
+        else:
+            a, b = spot
+            basis = {**dislocation(frames, a, b, oi, funding, start, end),
+                     "spot_bar_counts": {"coinbase": len(a), "bitstamp": len(b)}}
+
+            def estimate():
+                costs = proxy_funding_values(client, start, end, funding, a, b)
+                return {"classification": "published_rate_two_spot_price_proxy_not_venue_oracle",
+                        "exact_hours": len(funding), "proxy_hours": len(costs) - len(funding),
+                        "btc_cohorts": btc_scores(costs),
+                        "basis": dislocation(frames, a, b, oi, costs, start, end)}
+
+            sensitivity = safe_result("public Hyperliquid funding history", estimate)
 
     def stocks_test():
         if os.getenv("STOCK_PAPER_SEND_ORDERS") != "false":
@@ -115,7 +134,8 @@ def run(args):
     print("Reading Alpaca equity bars and next-session SIP quote windows", flush=True)
     stocks = safe_result("Alpaca read-only stock data", stocks_test)
     # Dataclass traces are included so individual opportunity decisions can be audited.
-    result = json.loads(json.dumps({"protocol": manifest, "btc": btc, "basis": basis, "stocks": stocks},
+    result = json.loads(json.dumps({"protocol": manifest, "btc": btc, "basis": basis, "stocks": stocks,
+                                    "funding_sensitivity": sensitivity},
                                    default=asdict, allow_nan=False))
     publish(paths[1], result)
     print(paths[1], flush=True)

@@ -2,6 +2,7 @@ import math
 
 import pytest
 
+from scripts.capital_challenger_sources import proxy_funding_values
 from src.backtest.capital_crypto import (
     BTC_HOLD, DAY, HOUR, MIN, BookFrame, Series, backdrop, btc_comparisons, dislocation, trade, trailed_exit,
 )
@@ -110,3 +111,16 @@ def test_stock_signal_uses_day_close_and_prices_both_arms_in_the_same_later_sess
     assert seen == [("XLK", 2 * DAY + 5 * MIN), ("XLK", 5 * DAY + 5 * MIN),
                     ("SPY", 2 * DAY + 5 * MIN), ("SPY", 5 * DAY + 5 * MIN)]
     assert result["arms"]["relative_strength"]["stress_lift_vs"]["spy_on_same_dates"] == 0
+
+
+def test_proxy_funding_keeps_exact_receipts_and_requires_two_earlier_spot_prices():
+    hour = HOUR * 2
+
+    class Stub:
+        def funding(self, _start, _end):
+            return [{"coin": "BTC", "time": hour + d, "fundingRate": ".001"} for d in (0, HOUR, 2 * HOUR)]
+
+    a = {hour - 4 * MIN: 200., hour + HOUR - 4 * MIN: 100., hour + 2 * HOUR: 100.}
+    b = {hour - 4 * MIN: 200., hour + HOUR - 4 * MIN: 100.1, hour + 2 * HOUR - 4 * MIN: 100.}
+    values = proxy_funding_values(Stub(), hour, hour + 3 * HOUR, {hour: .09}, a, b)
+    assert values == {hour: .09, hour + HOUR: pytest.approx(.10005)}
