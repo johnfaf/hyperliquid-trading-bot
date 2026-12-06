@@ -1,4 +1,5 @@
 """Prospective audit roster and append-only execution checkpoints."""
+from collections import Counter
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
@@ -8,6 +9,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 from uuid import uuid4
 
@@ -15,6 +17,7 @@ from src.trading.trade_decision_memory import COPY_CONCENTRATION_STUDY
 
 log = logging.getLogger(__name__)
 CURRENT = ContextVar("decision_coverage_cycle", default=None)
+REASON_CODE = re.compile(r"[a-z][a-z0-9_]{1,69}")
 
 
 def path_for(path=None):
@@ -201,7 +204,7 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
               "issue": "unavailable", "pending": [], "failures": [], "admission_blocks": [],
               "errors": 0, "non_error_final": 0, "revisions": [], "protocols": [],
               "schedule_contiguous": False, "failed_cycles": 0, "overdue_cycles": 0,
-              "overdue_evaluations": 0, "overdue_intents": 0}
+              "overdue_evaluations": 0, "overdue_intents": 0, "activity": None, "activity_blockers": []}
     try:
         with closing(open_readonly(Path(order_path or ledger.with_suffix(".orders.sqlite3")))) as db:
             result["unresolved_orders"] = db.execute(
@@ -239,14 +242,16 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
             if has_snapshots:
                 columns = {r[1] for r in db.execute("PRAGMA table_info(decision_snapshots)")}
                 seen_at = "updated_at" if "updated_at" in columns else "created_at"
-                snapshots = {r[0]: (r[1], r[2]) for r in db.execute(
-                    "SELECT decision_id,final_status,paper_trade_id FROM decision_snapshots "
+                reason_col = "rejection_reason" if "rejection_reason" in columns else "NULL"
+                snapshots = {r[0]: (r[1], r[2], r[3]) for r in db.execute(
+                    f"SELECT decision_id,final_status,paper_trade_id,{reason_col} FROM decision_snapshots "
                     f"WHERE created_at>=? AND created_at<? AND {seen_at}<?",
                     (start, now.isoformat(), now.isoformat()),
                 )}
     except (sqlite3.Error, OSError):
         return result
     groups = {}
+    activity, empty_scans, blocker_codes = Counter(), Counter(), Counter()
     states, scheduled, finished, failed, intents = {}, {}, set(), set(), {}
     terminal = {"no_signal", "blocked", "error", "exit_applied"}
     candidates, checkpoints = {}, {}
@@ -264,7 +269,10 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
             failed.add(row["cycle_id"])
         elif event == "roster":
             counts = groups.setdefault(route, {"route": route, "expected": 0, "registered": 0, "terminal": 0})
-            counts["expected"] += _dict(row["payload"]).get("expected", 0)
+            expected = _dict(row["payload"]).get("expected")
+            counts["expected"] += expected or 0
+            if expected == 0 and route in {"strategy", "arena"}:
+                empty_scans[row["cycle_id"]] += 1
         elif event == "evaluation_expected":
             states[ref] = (route, event, None)
             candidates[ref] = {"observed_at": row["observed_at"], "route": route,
@@ -278,16 +286,23 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
         counts = groups[route]
         if event != "evaluation_expected" or ref in actual_evaluations:
             counts["registered"] += 1
-        status, linked_paper = snapshots.get(decision_id, ("", None))
+        status, linked_paper, rejected_for = snapshots.get(decision_id, ("", None, None))
         status = status or ""
+        checkpoint = checkpoints.get(ref, {})
+        linked = decision_id is not None and actual_trades.get(linked_paper) == decision_id
+        reason = _reason_code(checkpoint.get("reason")) if event in {"blocked", "error"} else None
+        reason = reason or _reason_code(rejected_for)
+        outcome = _activity_bucket(event, status, checkpoint, linked or ref in actual_evaluations, reason)
+        activity[outcome] += 1
+        if outcome in {"quote_unusable", "risk_blocked", "other_blocked", "error"}:
+            blocker_codes[reason or _reason_code(status) or outcome] += 1
         known = (
             event in terminal or ref in actual_evaluations or
-            (decision_id is not None and actual_trades.get(linked_paper) == decision_id) or
+            linked or
             status.endswith("rejected") or status in {"rejected", "rotation_victim_close_failed", "paper_open_failed"}
         )
         if known:
             counts["terminal"] += 1
-            checkpoint = checkpoints.get(ref, {})
             is_error = event == "error" or status in {"rotation_victim_close_failed", "paper_open_failed"}
             result["errors"] += int(is_error)
             if is_error:
@@ -327,10 +342,37 @@ def read_report(*, paper_path=None, order_path=None, now=None, window_start=None
         result[field] = sum(row[field] for row in groups.values())
     result["unresolved_evaluations"] = result["expected"] - result["terminal"]
     result["non_error_final"] = result["terminal"] - result["errors"]
+    if scheduled:
+        activity["empty_scans"] = sum(empty_scans[k] for k in scheduled.keys() & finished)
+        result["activity"] = dict(activity)
+        result["activity_blockers"] = blocker_codes.most_common(6)
     result["failures"] = result["failures"][-20:][::-1]
     result["admission_blocks"] = result["admission_blocks"][-20:][::-1]
     result["pending"] = result["pending"][-20:][::-1]
     return result
+
+
+def _activity_bucket(event, status, checkpoint, linked, reason):
+    if event == "exit_applied":
+        return "exit_applied"
+    if linked:
+        return "paper_opened"
+    if event == "no_signal":
+        return "no_signal"
+    if (event == "blocked" or status.endswith("rejected")) and reason in {"stale_quote", "quote_stale", "quote_unavailable"}:
+        return "quote_unusable"
+    if status == "risk_rejected" or (event == "blocked" and checkpoint.get("stage") in {"paper_admission", "planned_stop"}):
+        return "risk_blocked"
+    if event == "error" or status in {"paper_open_failed", "rotation_victim_close_failed"}:
+        return "error"
+    if event == "blocked" or status.endswith("rejected") or status in {"rejected", "calibration_quarantined"}:
+        return "other_blocked"
+    return "unresolved"
+
+
+def _reason_code(raw):
+    candidate = str(raw or "").split(":", 1)[0].split("(", 1)[0].strip().lower().replace(" ", "_")
+    return candidate if REASON_CODE.fullmatch(candidate) else None
 
 
 def open_readonly(path):

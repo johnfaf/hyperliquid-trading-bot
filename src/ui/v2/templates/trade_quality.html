@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon %}
+{% macro count(value) %}{{ value if value is not none else "Unmeasured" }}{% endmacro %}
+{% macro usd(value) %}{{ "%+.2f USD"|format(value) if value is not none else "Unmeasured" }}{% endmacro %}
+{% block content %}
+{% set crypto = report.crypto %}
+{% set stock = report.stock %}
+{% set orders = report.crypto_orders %}
+{% set activity = crypto.activity if crypto else none %}
+{% set audit = report.audit %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("activity", 15) }} Paper Trading</div><h1>Trade Quality</h1><p class="desk-muted">Crypto and stock decisions &middot; UTC</p></div>
+    <div class="desk-actions"><a class="desk-table-link" href="/decision-coverage">Decision coverage</a>
+      <a href="/trade-quality" class="desk-icon-btn" aria-label="Refresh trade quality" title="Refresh trade quality">{{ icon("refresh") }}</a></div>
+  </header>
+  <section class="desk-panel">
+    <div class="desk-panel-heading"><div><h2>Why no trade?</h2><p>Past 24 hours &middot; Recorded events only</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Trade decisions by asset class">
+      <table class="desk-table"><thead><tr><th scope="col">Checkpoint</th><th scope="col">Crypto</th><th scope="col">Stocks</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Observed worker cycles</th><td>{{ count(crypto.cycles if activity is not none else none) }}{% if activity is not none and crypto.late %} &middot; overdue{% endif %}</td><td>{{ count(stock.cycles if stock else none) }}{% if stock and not report.stock_is_fresh %} &middot; stale{% endif %}</td></tr>
+          {% if stock and report.stock_is_fresh %}
+          <tr><th scope="row">Latest stock state</th><td>Not applicable</td><td>{{ "Outside trading window" if stock.latest_state == "outside_entry_or_exit_window" else stock_labels.get(stock.latest_state, (stock.latest_state|replace("_", " ")|capitalize,))[0] }}</td></tr>
+          {% endif %}
+          <tr><th scope="row">Outside trading window</th><td>Not applicable</td><td>{{ count(stock.counts.get("outside_window", 0) if stock else none) }}</td></tr>
+          <tr><th scope="row">No eligible signal or action</th><td>{{ count(activity.get("no_signal", 0) if activity is not none else none) }}</td><td>{{ count(stock.counts.get("no_signal", 0) if stock else none) }}</td></tr>
+          <tr><th scope="row">Empty strategy / Arena rosters</th><td>{{ count(activity.get("empty_scans", 0) if activity is not none else none) }}</td><td>Not applicable</td></tr>
+          <tr><th scope="row">Risk or admission blocked</th><td>{{ count(activity.get("risk_blocked", 0) if activity is not none else none) }}</td><td>{{ count(stock.counts.get("risk_blocked", 0) if stock else none) }}</td></tr>
+          <tr><th scope="row">Stale, missing or unusable quote</th><td>{{ count(activity.get("quote_unusable", 0) if activity is not none else none) }}</td><td>{{ count(stock.counts.get("quote_unusable", 0) if stock else none) }}</td></tr>
+          <tr><th scope="row">Other blocks / evaluation errors</th><td>{{ count(activity.get("other_blocked", 0) + activity.get("error", 0) if activity is not none else none) }}</td><td>{{ count(stock.counts.get("other_state", 0) if stock else none) }}</td></tr>
+          <tr><th scope="row">Unresolved evaluations / pending order cycles</th><td>{{ count(activity.get("unresolved", 0) if activity is not none else none) }}</td><td>{{ count(stock.counts.get("order_pending", 0) if stock else none) }}</td></tr>
+          <tr><th scope="row">Crypto paper opens / stock shadow intents</th><td>{{ count(activity.get("paper_opened", 0) if activity is not none else none) }}</td><td>{{ count(stock.counts.get("shadow_intent", 0) if stock else none) }}</td></tr>
+          <tr><th scope="row">Rejected or canceled without a recorded fill</th><td>{{ count(orders.terminal_without_recorded_fill if orders else none) }}</td><td>{{ count(stock.terminal_without_recorded_fill if stock else none) }}</td></tr>
+          <tr><th scope="row">Paper positions closed (24h)</th><td>{{ count(report.closes) }}</td><td>{{ count(report.stock_round_trips) }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="desk-decision-empty">Crypto: recorded roster evaluations, linked venue orders and paper ledger closes. Stocks: recorded strategy cycles, linked paper orders and fill-backed round trips.</p>
+  </section>
+  {% if crypto and crypto.activity_blockers %}
+  <section class="desk-panel">
+    <div class="desk-panel-heading"><div><h2>Top crypto blockers</h2><p>Past 24 hours &middot; Latest checkpoint per evaluation</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Top crypto blockers">
+      <table class="desk-table"><thead><tr><th scope="col">Reason</th><th scope="col">Evaluations</th></tr></thead>
+      <tbody>{% for reason, total in crypto.activity_blockers %}
+        <tr><th scope="row">{{ reason|replace("_"," ")|capitalize }}</th><td>{{ total }}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+  </section>
+  {% endif %}
+  <section class="desk-panel">
+    <div class="desk-panel-heading"><div><h2>BTC scalping audit</h2>
+      <p>Last {{ audit.days }} days &middot; Paper ledger &middot; +{{ audit.round_trip_bps }} bps round-trip stress &middot; Broker costs unmeasured</p></div></div>
+    {% if not audit.available %}
+      <p class="desk-decision-empty">{{ "The audit exceeded its read limit." if audit.issue == "window_limit" else "Paper ledger unavailable." }}</p>
+    {% elif not audit.cohorts %}
+      <p class="desk-decision-empty">No recorded BTC scalping closes in this window.</p>
+    {% else %}
+      <div class="desk-table-scroll" tabindex="0" aria-label="BTC scalping costs and concentration">
+      <table class="desk-table"><thead><tr><th scope="col">Cohort</th><th scope="col">Priced / excluded</th><th scope="col">Recorded net</th><th scope="col">Stressed net</th><th scope="col">Stress ex. best trade</th><th scope="col">Stress ex. best day</th><th scope="col">Cost-checked</th><th scope="col">Evidence</th></tr></thead>
+        <tbody>{% for row in audit.cohorts %}
+          <tr><th scope="row">{{ row.route }} &middot; {{ row.side }}</th><td>{{ row.net.n }} / {{ row.excluded.values()|sum }}</td>
+            <td>{{ usd(row.net.net) }}</td><td>{{ usd(row.stress.net) }} ({{ row.stress.n }})</td>
+            <td>{{ usd(row.stress.without_best) }}</td><td>{{ usd(row.stress.without_best_day) }}</td>
+            <td>{{ row.verified_stress.n }} / {{ row.net.n }}</td><td>{{ row.evidence }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+      </div>
+    {% endif %}
+    {% if audit.candidates is none %}
+    <p class="desk-decision-empty">Candidate outcomes unmeasured.</p>
+    {% elif not audit.candidates %}
+    <p class="desk-decision-empty">No BTC scalping candidates found in the journal for this window.</p>
+    {% else %}
+      <div class="desk-table-scroll" tabindex="0" aria-label="BTC scalping candidate outcomes">
+      <table class="desk-table"><thead><tr><th scope="col">Candidate route</th><th scope="col">Seen</th><th scope="col">Linked paper open</th><th scope="col">Rejected</th><th scope="col">Paper execution failed</th><th scope="col">Unresolved</th></tr></thead>
+        <tbody>{% for route, counts in audit.candidates|dictsort %}
+          <tr><th scope="row">{{ route }}</th><td>{{ counts.total }}</td><td>{{ counts.get("linked_paper_open", 0) }}</td>
+            <td>{{ counts.get("rejected", 0) }}</td><td>{{ counts.get("paper_execution_failed", 0) }}</td><td>{{ counts.get("unresolved", 0) }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+      </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

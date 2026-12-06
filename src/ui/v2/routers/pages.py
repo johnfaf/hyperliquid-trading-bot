@@ -22,6 +22,7 @@ from src.ui.v2.auth import require_auth, verify_cookie
 from src.ui.v2.cache import get_ttl
 from src.ui.v2.desk import STOCK_LABELS, host_status, snapshot
 from src.ui.v2.events import get_recent_events
+from src.ui.v2.trade_quality import quality
 from src.ui.v2.trade_review import detail, review
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,20 @@ async def decision_coverage(request: Request):
     from src.ui.v2.app import get_templates
     report = await run_in_threadpool(get_ttl, "decision-coverage", 10, decision_coverage_report)
     return get_templates().TemplateResponse(request, "coverage.html", {"title": "Decision Coverage", "report": report})
+
+
+@router.get("/trade-quality", response_class=HTMLResponse)
+async def trade_quality(request: Request):
+    if not verify_cookie(request):
+        return RedirectResponse("/login", status_code=303)
+    from src.ui.v2.app import get_templates
+    ledger = request.app.state.restored_ledger
+    path = Path(config.DB_PATH)
+    report = await run_in_threadpool(get_ttl, ("trade-quality", path, ledger), 30,
+                                    lambda: quality(path, restored=ledger))
+    return get_templates().TemplateResponse(request, "trade_quality.html", {
+        "title": "Trade Quality", "report": report, "stock_labels": STOCK_LABELS,
+    })
 
 
 @router.get("/api/events/recent", response_class=JSONResponse)
