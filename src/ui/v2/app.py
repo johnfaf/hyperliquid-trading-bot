@@ -77,7 +77,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         pass
 
 
-def create_app() -> FastAPI:
+def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
     _configure_stdio_encoding()
     invalidate_dashboard_cache()
     app = FastAPI(
@@ -86,6 +86,8 @@ def create_app() -> FastAPI:
         redoc_url=None,
         lifespan=_lifespan,
     )
+    # Set only by the offline recovery probe, not by an HTTP request or env flag.
+    app.state.restored_ledger = restored_ledger
 
     @app.middleware("http")
     async def _request_timing_middleware(request, call_next):

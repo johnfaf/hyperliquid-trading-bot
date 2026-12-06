@@ -30,6 +30,7 @@ REQUIRED = {"bot.db", "decisions.db", "risk.db", "funding.db", "stock.db"}
 GIB = 1024**3
 LIMIT = 20 * GIB
 MAXIMUM_GIB = 64
+RESTORE_RESERVE = GIB
 MANIFEST = "manifest.json"
 REVISION = re.compile("[a-f0-9]{40}")
 CRYPTO_CAPTURE = re.compile(r"crypto-pre-([a-f0-9]{40})\.[A-Za-z0-9]{8}")
@@ -165,7 +166,7 @@ def pack(root, revision, stream, *, captured_after=None, byte_limit=LIMIT, captu
 def restore(stream, scratch, revision, *, byte_limit=LIMIT, capture_id=None):
     started = monotonic()
     observed, expected, used = {}, None, 0
-    with tarfile.open(fileobj=stream, mode="r|gz") as bundle:
+    with tarfile.open(fileobj=stream, mode="r|gz", bufsize=1024*1024) as bundle:
         for member in bundle:
             if not member.isfile() or expected is not None:
                 raise ValueError("unexpected member in recovery bundle")
@@ -176,6 +177,8 @@ def restore(stream, scratch, revision, *, byte_limit=LIMIT, capture_id=None):
                 used += member.size
                 if member.name not in LEDGERS or member.name in observed or member.size <= 0 or used > byte_limit:
                     raise ValueError("invalid or oversized ledger member")
+                if shutil.disk_usage(scratch).free < member.size + RESTORE_RESERVE:
+                    raise ValueError("restore scratch cannot hold the next ledger and its disk reserve")
                 reader = HashReader(source)
                 with (scratch/member.name).open("xb") as target:
                     shutil.copyfileobj(reader, target, length=1024*1024)
@@ -316,6 +319,7 @@ def main():
     verifier.add_argument("--service-image", help="Optional local sha256 image ID for the isolated dashboard smoke")
     verifier.add_argument("--service-revision", help="Expected Git revision baked into the image")
     verifier.add_argument("--receipt-out", type=Path, help="Write a new receipt bound to ciphertext, after successful restore")
+    add_ledger_limit(verifier)
     args = parser.parse_args()
     if bool(getattr(args, "service_image", None)) != bool(getattr(args, "service_revision", None)):
         parser.error("--service-image and --service-revision must be supplied together")
@@ -332,7 +336,8 @@ def main():
     with TemporaryDirectory(prefix="restore-drill-", dir=args.scratch) as tmp:
         with subprocess.Popen([str(args.age), "-d", "-i", "-", str(args.archive)], stdout=subprocess.PIPE) as age:
             try:
-                result = restore(age.stdout, Path(tmp), args.revision, capture_id=args.capture_id)
+                result = restore(age.stdout, Path(tmp), args.revision, capture_id=args.capture_id,
+                                 byte_limit=args.byte_limit)
                 while age.stdout.read(1024*1024):
                     pass  # Finish authentication before accepting the report.
                 if age.wait(timeout=30):

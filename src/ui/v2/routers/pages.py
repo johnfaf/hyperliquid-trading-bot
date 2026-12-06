@@ -71,7 +71,12 @@ async def trades(request: Request, days: int = 7, group: str = "source", scope: 
     group = group if group in ("source", "asset", "side", "route") else "source"
     scope = "all" if scope == "all" else "copy"
     period = "week" if period == "week" else "rolling"
-    report = await run_in_threadpool(get_ttl, ("trade-review", days, group, scope, period), 20, lambda: review(days, group, scope, period=period))
+    ledger = request.app.state.restored_ledger
+    read = {"path": ledger, "immutable": True} if ledger is not None else {}
+    report = await run_in_threadpool(
+        get_ttl, ("trade-review", days, group, scope, period, ledger), 20,
+        lambda: review(days, group, scope, period=period, **read),
+    )
     return get_templates().TemplateResponse(request, "trade_review.html", {"title": "Trade review", "report": report})
 
 
@@ -81,7 +86,9 @@ async def trade_details(request: Request, trade_id: int):
         return RedirectResponse("/login", status_code=303)
     from src.ui.v2.app import get_templates
     try:
-        trade = await run_in_threadpool(detail, trade_id)
+        ledger = request.app.state.restored_ledger
+        read = {"path": ledger, "immutable": True} if ledger is not None else {}
+        trade = await run_in_threadpool(detail, trade_id, **read)
     except sqlite3.Error:
         raise HTTPException(503, "Paper trade ledger unavailable") from None
     if not trade:

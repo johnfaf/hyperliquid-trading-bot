@@ -43,6 +43,8 @@ The manual run retains the exact tested image archive and its JSON receipt for s
 
 Do not import into a nearly full Docker filesystem. Building elsewhere also does not move the active paper database or create working space for it. Keep the running and rollback images, confirm Docker and containerd storage capacity, and repeat the independent restore and flat-book checks before planning an outage or switching containers.
 
+Measure before each live backup with `scripts/capture_offhost_paper.py --preflight --directory OFF_HOST_DIR --host USER@HOST --key SSH_KEY --max-ledger-gib N`. This transfers no files and reports space needed for the receiver's temporary and final SQLite copies. If the source has outgrown the default 20 GiB cap, use the same explicit `--max-ledger-gib N` for capture and for `scripts/recovery_bundle.py verify`. The restore retains at least 1 GiB of scratch reserve.
+
 ### Run the new acceptance checks
 
 | Check | Command or input | What it proves |

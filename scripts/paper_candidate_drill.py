@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 from scripts.recovery_bundle import (REVISION, REQUIRED, file_sha256, pack, restore,
@@ -91,7 +92,16 @@ def drill(image, revision):
             receipt = restore(archive, restored, revision)
         if set(receipt["files"]) != REQUIRED or receipt["paper_book"]["trades"] != 1 or receipt["paper_book"]["open_trades"] != 0:
             raise ValueError("restored fixture did not contain the expected closed paper book")
-        dashboard = smoke_restored_dashboard(restored, image, revision)
+        def run_synthetic(command, **kwargs):
+            try:
+                return subprocess.run(command, **kwargs)
+            except subprocess.CalledProcessError as exc:
+                # This source contains fixture data only.
+                if exc.stderr:
+                    print(exc.stderr[-2000:], file=sys.stderr)
+                raise
+
+        dashboard = smoke_restored_dashboard(restored, image, revision, run=run_synthetic)
         if dashboard.get("trade_rows") != 1:
             raise ValueError("restored dashboard did not read the fixture trade")
     return {

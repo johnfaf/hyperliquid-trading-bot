@@ -1,4 +1,6 @@
 import json
+from contextlib import closing
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -39,3 +41,17 @@ def test_tag_and_wrong_fixture_directory_are_not_accepted(tmp_path):
     with pytest.raises(ValueError, match="dedicated /fixture"):
         seed(tmp_path, REVISION)
     assert not list(tmp_path.iterdir())
+
+
+def test_immutable_snapshot_reader_does_not_create_wal_sidecars(tmp_path):
+    from src.ui.v2.desk import read_sqlite
+
+    path = tmp_path / "restored.db"
+    with closing(sqlite3.connect(path)) as writer, writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE fixture (label TEXT)")
+        writer.execute("INSERT INTO fixture VALUES ('closed')")
+    before = set(tmp_path.iterdir())
+    with closing(read_sqlite(path, immutable=True)) as reader:
+        assert reader.execute("SELECT label FROM fixture").fetchone()[0] == "closed"
+        assert set(tmp_path.iterdir()) == before == {path}

@@ -32,7 +32,7 @@ def probe(revision):
     if account != 1:
         raise ValueError("restored paper account missing")
     os.environ["DASHBOARD_AUTH_TOKEN"] = secrets.token_urlsafe(32)
-    with TestClient(create_app(), base_url="https://restore.test",
+    with TestClient(create_app(restored_ledger=ledger), base_url="https://restore.test",
                     headers={"Origin": "https://restore.test"}) as client:
         health = client.get("/api/health")
         if (health.status_code != 200 or health.json()["version"]["commit"] != revision
@@ -42,7 +42,7 @@ def probe(revision):
                                     follow_redirects=False)
         if authenticated.status_code != 303:
             raise ValueError("restored dashboard login failed")
-        response = client.get("/trades", follow_redirects=False)
+        response = client.get("/trades?scope=all", follow_redirects=False)
         if (response.status_code != 200 or "Trade review" not in response.text
                 or "Paper trade history is unavailable." in response.text):
             raise ValueError("restored trade dashboard failed")

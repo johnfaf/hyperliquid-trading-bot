@@ -110,6 +110,18 @@ def require_local_space(directory, size, stage):
         raise ValueError(f"off-host drive needs {size / GIB:.2f} GiB free for {stage}")
 
 
+def capture_space(directory, present):
+    if not REQUIRED <= present.keys():
+        raise ValueError("required paper or stock ledgers are missing")
+    source_bytes = sum(present.values())
+    # The receiving SQLite tool may hold a full temporary copy during replication.
+    needed = 2 * source_bytes + MIN_LOCAL_FREE + ARCHIVE_OVERHEAD
+    available = shutil.disk_usage(directory).free
+    return {"ready": available >= needed, "source_bytes_with_wal": source_bytes,
+            "local_required_bytes": needed, "local_free_bytes": available,
+            "local_shortfall_bytes": max(0, needed-available)}
+
+
 def transfer_budget(size):
     return max(900, min(3600, ((size + GIB - 1) // GIB) * 60))
 
@@ -259,27 +271,28 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--host", required=True)
     parser.add_argument("--key", type=Path, required=True)
-    parser.add_argument("--rsync", type=Path, required=True)
-    parser.add_argument("--age", type=Path, required=True)
+    parser.add_argument("--rsync", type=Path)
+    parser.add_argument("--age", type=Path)
     parser.add_argument(
-        "--revision", required=True, help="Exact revision running the VPS paper worker"
+        "--revision", help="Exact revision running the VPS paper worker"
     )
+    parser.add_argument("--preflight", action="store_true", help="Measure only; do not transfer or write files")
     add_ledger_limit(parser)
     args = parser.parse_args()
-    if not REVISION.fullmatch(args.revision):
-        parser.error("expected a full deployment SHA")
     directory = args.directory.resolve(strict=True)
-    executable, age = args.rsync.resolve(strict=True), args.age.resolve(strict=True)
+    if not directory.is_dir():
+        parser.error("--directory must be an existing off-host directory")
+    if not args.preflight and not (args.rsync and args.age and REVISION.fullmatch(args.revision or "")):
+        parser.error("capture requires --rsync, --age and an exact --revision")
     ssh = ssh_args(args.host, args.key)
     present = remote_state(ssh, byte_limit=args.byte_limit)
-    if not REQUIRED <= present.keys():
-        raise ValueError("required paper or stock ledgers are missing")
-    # The receiving SQLite tool may hold a full temporary copy while writing its replica.
-    require_local_space(
-        directory,
-        2 * sum(present.values()) + MIN_LOCAL_FREE + ARCHIVE_OVERHEAD,
-        "capture and encryption",
-    )
+    capacity = capture_space(directory, present)
+    if args.preflight:
+        print(json.dumps({"mode": "read_only_preflight", "ledger_limit_bytes": args.byte_limit, **capacity}))
+        parser.exit(0 if capacity["ready"] else 1)
+    if not capacity["ready"]:
+        raise ValueError(f"off-host drive needs {capacity['local_required_bytes'] / GIB:.2f} GiB free for capture and encryption")
+    executable, age = args.rsync.resolve(strict=True), args.age.resolve(strict=True)
     recipient = (directory / "recipient.txt").read_text(encoding="ascii").strip()
     captured = datetime.now(UTC)
     stamp = captured.strftime("%Y%m%dT%H%M%SZ")
