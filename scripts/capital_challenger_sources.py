@@ -96,9 +96,21 @@ class Client:
         return self.read(req)
 
     def funding(self, start, end):
+        return self.info({"type": "fundingHistory", "coin": "BTC", "startTime": start, "endTime": end - 1})
+
+    def btc_context(self):
+        meta, contexts = self.info({"type": "metaAndAssetCtxs"})
+        matches = [ctx for asset, ctx in zip(meta["universe"], contexts, strict=True) if asset["name"] == "BTC"]
+        if len(matches) != 1:
+            raise ValueError("BTC context ambiguous")
+        oi, oracle = (float(matches[0][k]) for k in ("openInterest", "oraclePx"))
+        if not all(isfinite(v) and v > 0 for v in (oi, oracle)):
+            raise ValueError("BTC context incomplete")
+        return oi, oracle
+
+    def info(self, body):
         req = Request(HL_INFO, method="POST", headers={"Content-Type": "application/json"},
-                      data=json.dumps({"type": "fundingHistory", "coin": "BTC",
-                                       "startTime": start, "endTime": end - 1}).encode("utf-8"))
+                      data=json.dumps(body).encode("utf-8"))
         return self.read(req)
 
     def read(self, req):

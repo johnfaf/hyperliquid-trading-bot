@@ -97,3 +97,42 @@ def relative_strength(sessions, quotes, start, end):
 
         book.add(day.closes, b + 30_000, symbol, arms)
     return {**book.report(), "coverage": coverage}
+
+
+def spy_recovery(sessions, quotes, start, end):
+    """After a SPY down day, compare next open with a next-close recovery trigger."""
+    book = ShadowBook("buy_next_session", "wait_for_recovery")
+    signals = 0
+    for i in range(1, len(sessions)):
+        day, previous = sessions[i], sessions[i - 1]
+        if (not start <= day.day < end or "SPY" in day.actions or "SPY" not in day.prices
+                or "SPY" not in previous.prices or day.prices["SPY"] > .99 * previous.prices["SPY"]):
+            continue
+        signals += 1
+        j = i + 1 + HOLD_SESSIONS
+        if j >= len(sessions) or sessions[j].day >= end:
+            def censored():
+                return {arm: Outcome("unmeasured", "exit_outside_window")
+                        for arm in ("buy_next_session", "wait_for_recovery")}
+            book.add(day.closes, day.closes + 86_400_000, "SPY selloff", censored)
+            continue
+        next_day = sessions[i + 1]
+        entry = next_day.opens + ENTRY_OFFSET_MS
+        delayed_entry = sessions[i + 2].opens + ENTRY_OFFSET_MS
+        exit_at = sessions[j].opens + ENTRY_OFFSET_MS
+
+        def arms():
+            if any("SPY" in s.actions for s in sessions[i + 2:j + 1]):
+                missed = Outcome("unmeasured", "corporate_action_cash_not_modeled")
+                return {"buy_next_session": missed, "wait_for_recovery": missed}
+            immediate = stock_trade("SPY", entry, exit_at, quotes)
+            if "SPY" in next_day.actions or "SPY" not in next_day.prices:
+                delayed = Outcome("unmeasured", "next_close_not_verified")
+            elif next_day.prices["SPY"] < 1.0025 * day.prices["SPY"]:
+                delayed = Outcome("skip", "next_close_did_not_recover")
+            else:
+                delayed = stock_trade("SPY", delayed_entry, exit_at, quotes)
+            return {"buy_next_session": immediate, "wait_for_recovery": delayed}
+
+        book.add(day.closes, exit_at + 30_000, "SPY selloff", arms)
+    return {**book.report(), "selloff_signals": signals}

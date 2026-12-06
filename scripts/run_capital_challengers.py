@@ -19,12 +19,12 @@ from scripts.capital_challenger_sources import (  # noqa: E402
     Client, StockHistory, funding_values, paper_receipts, proxy_funding_values, quote_frames, spot_series, timestamp,
 )
 from scripts.run_stock_orb_replay import publish  # noqa: E402
-from src.backtest.capital_crypto import HOUR, btc_comparisons, dislocation  # noqa: E402
+from src.backtest.capital_crypto import HOUR, btc_comparisons, dislocation, motion_comparison  # noqa: E402
 from src.backtest.capital_shadow_book import SLEEVE, STRESS_BPS  # noqa: E402
-from src.backtest.capital_stock import relative_strength  # noqa: E402
+from src.backtest.capital_stock import relative_strength, spy_recovery  # noqa: E402
 
 
-RULE = "capital_challengers_historical_v2"
+RULE = "capital_challengers_historical_v3"
 FILES = (
     "scripts/run_capital_challengers.py",
     "scripts/capital_challenger_sources.py",
@@ -113,14 +113,16 @@ def run(args):
         else:
             a, b = spot
             basis = {**dislocation(frames, a, b, oi, funding, start, end),
-                     "spot_bar_counts": {"coinbase": len(a), "bitstamp": len(b)}}
+                     "spot_bar_counts": {"coinbase": len(a), "bitstamp": len(b)},
+                     "continuation": motion_comparison(frames, a, b, oi, funding, start, end, continuation=True)}
 
             def estimate():
                 costs = proxy_funding_values(client, start, end, funding, a, b)
                 return {"classification": "published_rate_two_spot_price_proxy_not_venue_oracle",
                         "exact_hours": len(funding), "proxy_hours": len(costs) - len(funding),
                         "btc_cohorts": btc_scores(costs),
-                        "basis": dislocation(frames, a, b, oi, costs, start, end)}
+                        "basis": dislocation(frames, a, b, oi, costs, start, end),
+                        "continuation": motion_comparison(frames, a, b, oi, costs, start, end, continuation=True)}
 
             sensitivity = safe_result("public Hyperliquid funding history", estimate)
 
@@ -129,7 +131,9 @@ def run(args):
             raise ValueError("read-only paper credentials are required")
         feed = StockHistory(client, os.getenv("STOCK_PAPER_KEY"), os.getenv("STOCK_PAPER_SECRET"))
         sessions = feed.sessions(args.stock_start - timedelta(days=14), args.stock_end)
-        return relative_strength(sessions, feed.quote, args.stock_start.isoformat(), args.stock_end.isoformat())
+        start_day, end_day = args.stock_start.isoformat(), args.stock_end.isoformat()
+        return {**relative_strength(sessions, feed.quote, start_day, end_day),
+                "spy_recovery": spy_recovery(sessions, feed.quote, start_day, end_day)}
 
     print("Reading Alpaca equity bars and next-session SIP quote windows", flush=True)
     stocks = safe_result("Alpaca read-only stock data", stocks_test)

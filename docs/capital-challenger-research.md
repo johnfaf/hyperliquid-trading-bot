@@ -29,6 +29,15 @@ All reports are retrospective screens, not untouched evidence of profitability.
   notional and window. Known corporate-action windows without modeled cash
   adjustments are unmeasured. Neither quotes nor historical stock bars are
   independent proof of broker fills.
+- **BTC aligned continuation:** in a distinct lane, require both spot venues
+  to move at least 30 bp in the same 15-minute direction and the perp to move
+  at least 20 bp without an outsized premium move. With the same spread and
+  depth restrictions, compare following the move with fading that exact event
+  and cash. This is not another variant of the frozen dislocation rule.
+- **SPY recovery:** trade only SPY after a 1% or larger index selloff,
+  regardless of sector signals. Compare buying the next morning against waiting
+  for at least a 0.25% next-close recovery and buying the following morning.
+  Both close on the original exit date; a delayed entry has less exposure.
 
 BTC trades use logged depth, bid/ask, 4.5 bp taker fees per side, and matched
 settled funding receipts. A separate historical sensitivity uses the venue's
@@ -52,6 +61,21 @@ python3 -I -B scripts/run_capital_challengers.py --out /private/new-trial \
   --stock-start 2026-01-05 --stock-end 2026-12-05
 ```
 
-The existing stock/crypto workers, forward studies, and live hold are left
-unchanged. A separate prospective quote collector and a separately frozen trial
-would be required to seek promotion; no output from this runner grants it.
+## Forward BTC Trial
+
+Register once in a fresh private VPS state directory with
+`scripts/run_capital_forward.py --state /var/lib/hyperliquid-capital-forward --register 30`.
+The registered start is after registration. The timer is registered separately
+from either trading worker. It records Coinbase and Bitstamp candles only when
+received before the original decision slot, together with receipt-timed BTC
+open interest. The next book after the actual journaled decision is the entry
+proxy, not the quote from before any reporting delay. Every outcome is separate
+from its immutable decision. Missing slots are counted, not reconstructed.
+
+The dislocation and continuation lanes stay independent. The forward collector
+uses only prospectively sampled Hyperliquid oracle prices and published hourly
+rates; there is no historical two-spot funding proxy in the forward score. The
+recorder has no stock or crypto credentials and cannot read the trading ledger.
+It writes only private research state, stops collecting after its registered
+end, and seals outcomes after the settlement grace period. No output from this
+runner can grant paper or live approval.

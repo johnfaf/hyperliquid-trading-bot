@@ -11,6 +11,7 @@ MIN = 60_000
 DAY = 24 * HOUR
 BTC_HOLD = 8 * HOUR
 QUOTE_BUDGET = 15_000
+SPOT_STEP = 5 * MIN
 
 
 @dataclass(frozen=True)
@@ -165,37 +166,88 @@ def btc_comparisons(frames, funding, receipts, start, end, signal_times=None):
     return entries.report(), exits.report()
 
 
-def dislocation(frames, spot_a, spot_b, interest, funding, start, end):
+@dataclass(frozen=True)
+class Motion:
+    spot_a: float
+    spot_b: float
+    perp: float
+    spot_disagreement: float
+    spread_bps: float
+    recovered_depth: bool
+
+    @property
+    def broad(self):
+        return (self.spot_a + self.spot_b) / 2
+
+    @property
+    def residual(self):
+        return self.perp - self.broad
+
+
+def market_motion(frames, spot_a, spot_b, at):
+    p, old, recent = (mark(frames, at - t) for t in (0, 15 * MIN, 5 * MIN))
+    spot = (spot_a.get(at), spot_b.get(at), spot_a.get(at - 15 * MIN), spot_b.get(at - 15 * MIN))
+    if None in (p, old, recent, *spot) or min(spot) <= 0 or not all(isfinite(v) for v in spot):
+        return None
+    sa, sb, oa, ob = spot
+    return Motion(sa / oa - 1, sb / ob - 1, p.mid / old.mid - 1, abs(sa / sb - 1),
+                  p.spread_bps, p.depth >= recent.depth)
+
+
+def fade_setup(motion, current_oi, prior_oi):
+    if abs(motion.residual) < .003 or motion.spread_bps > 3:
+        return 0, False
+    valid_oi = bool(current_oi and prior_oi and current_oi[0] > prior_oi[0] and prior_oi[1] > 0)
+    confirmed = (current_oi[1] <= .9975 * prior_oi[1] and abs(motion.broad) <= .0015
+                 and motion.spot_disagreement <= .0015 and motion.recovered_depth) if valid_oi else None
+    return (-1 if motion.residual > 0 else 1), confirmed
+
+
+def continuation_side(motion):
+    if (motion.spread_bps > 3 or motion.spot_disagreement > .0015
+            or abs(motion.residual) > .0015 or not motion.recovered_depth):
+        return 0
+    for side in (1, -1):
+        if min(side * motion.spot_a, side * motion.spot_b) >= .003 and side * motion.perp >= .002:
+            return side
+    return 0
+
+
+def motion_comparison(frames, spot_a, spot_b, interest, funding, start, end, *, continuation=False):
     """Compare a raw dislocation fade with a narrower confirmation policy."""
-    book = ShadowBook("dislocation_only", "confirmed")
+    names = ("follow", "fade_same_move") if continuation else ("dislocation_only", "confirmed")
+    book = ShadowBook(*names)
     coverage = {"decision_slots": 0, "usable_spot_and_perp": 0, "oi_available_at_signal": 0}
-    step = 5 * MIN
     # Historical spot bars are assigned a fixed one-minute publication delay.
-    first = ((start + step - 1) // step) * step + MIN
-    for at in range(first, end - HOUR - QUOTE_BUDGET, step):
+    first = ((start + SPOT_STEP - 1) // SPOT_STEP) * SPOT_STEP + MIN
+    for at in range(first, end - HOUR - QUOTE_BUDGET, SPOT_STEP):
         coverage["decision_slots"] += 1
-        p, old, recent = (mark(frames, at - t) for t in (0, 15 * MIN, 5 * MIN))
-        spot = (spot_a.get(at), spot_b.get(at), spot_a.get(at - 15 * MIN), spot_b.get(at - 15 * MIN))
-        if None in (p, old, recent, *spot) or min(spot) <= 0 or not all(isfinite(v) for v in spot):
+        motion = market_motion(frames, spot_a, spot_b, at)
+        if motion is None:
             continue
         coverage["usable_spot_and_perp"] += 1
-        sa, sb, oa, ob = spot
-        broad = ((sa / oa - 1) + (sb / ob - 1)) / 2
-        residual = p.mid / old.mid - 1 - broad
-        if abs(residual) < .003 or p.spread_bps > 3:
+        if continuation:
+            side, confirmed = continuation_side(motion), None
+        else:
+            side, confirmed = fade_setup(motion, interest.before(at, 75 * MIN),
+                                         interest.before(at - HOUR, 75 * MIN))
+            if side:
+                coverage["oi_available_at_signal"] += confirmed is not None
+        if not side:
             continue
-        current_oi, prior_oi = interest.before(at, 75 * MIN), interest.before(at - HOUR, 75 * MIN)
-        valid_oi = bool(current_oi and prior_oi and current_oi[0] > prior_oi[0] and prior_oi[1] > 0)
-        coverage["oi_available_at_signal"] += valid_oi
-        confirmed = (valid_oi and current_oi[1] <= .9975 * prior_oi[1] and abs(broad) <= .0015
-                     and abs(sa / sb - 1) <= .0015 and p.depth >= recent.depth)
-        side = -1 if residual > 0 else 1
 
         def arms():
-            result = trade(frames.after(at, QUOTE_BUDGET), frames.after(at + HOUR, QUOTE_BUDGET), side, funding)
-            narrow = (result if confirmed else Outcome("skip", "confirmation_not_met") if valid_oi
+            entry, exit_ = frames.after(at, QUOTE_BUDGET), frames.after(at + HOUR, QUOTE_BUDGET)
+            result = trade(entry, exit_, side, funding)
+            if continuation:
+                return {"follow": result, "fade_same_move": trade(entry, exit_, -side, funding)}
+            narrow = (result if confirmed else Outcome("skip", "confirmation_not_met") if confirmed is False
                       else Outcome("unmeasured", "as_of_open_interest_unavailable"))
             return {"dislocation_only": result, "confirmed": narrow}
 
         book.add(at, at + HOUR + QUOTE_BUDGET, f"BTC {'short' if side < 0 else 'long'}", arms)
     return {**book.report(), "coverage": coverage}
+
+
+def dislocation(frames, spot_a, spot_b, interest, funding, start, end):
+    return motion_comparison(frames, spot_a, spot_b, interest, funding, start, end)

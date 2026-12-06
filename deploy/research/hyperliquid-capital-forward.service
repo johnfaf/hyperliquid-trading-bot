@@ -1,0 +1,21 @@
+[Unit]
+Description=Record the registered, credential-free BTC forward shadow
+After=docker.service
+ConditionPathExists=/var/lib/hyperliquid-capital-forward/forward.db
+ConditionPathExists=!/var/lib/hyperliquid-capital-forward/finished
+
+[Service]
+Type=oneshot
+StateDirectory=hyperliquid-capital-forward
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /opt/hyperliquid-capital-forward/current/scripts/run_capital_forward.py --state /var/lib/hyperliquid-capital-forward
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/hyperliquid-absorption/data
+InaccessiblePaths=-/srv/hyperliquid-bot -/etc/hyperliquid-bot -/etc/hyperliquid-stock-paper -/etc/hyperliquid-stock-drill -/var/lib/hyperliquid-stock-paper
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=50
+Nice=10
+UMask=0077

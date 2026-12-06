@@ -1,0 +1,13 @@
+[Unit]
+Description=Collect and score prospective BTC shadow slots
+
+[Timer]
+OnCalendar=*-*-* *:0/5:12 UTC
+OnCalendar=*-*-* *:1/5:08 UTC
+OnCalendar=*-*-* *:2/5:18 UTC
+OnCalendar=*-*-* *:59:08 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
