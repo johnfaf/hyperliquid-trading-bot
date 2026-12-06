@@ -79,3 +79,23 @@ recorder has no stock or crypto credentials and cannot read the trading ledger.
 It writes only private research state, stops collecting after its registered
 end, and seals outcomes after the settlement grace period. No output from this
 runner can grant paper or live approval.
+
+## Forward SPY Trial
+
+The SPY-only selloff/recovery comparison runs independently as
+`hyperliquid-spy-recovery-forward.timer`. Register once with the existing
+read-only stock data profile and a private state directory. The frozen Alpaca
+session calendar determines opens, closes, early closes, and common exit dates.
+After each completed close the runner records the daily raw/adjusted comparison
+and seals any next-session decision. The recovery arm needs a second, later
+close receipt before its own opening quote. Both arms reserve the same sleeve
+until the original exit, even if one never fills.
+
+The runner reads the historical SIP quote window after the data delay, but only
+when the corresponding commitment predates that window. It does not substitute
+today's latest quote or use a later quote to create an earlier intent. It does
+not backfill missed decisions, treats missing receipts as unmeasured, and
+scores neither arm on position windows with an unmodeled corporate action.
+Adjusted/raw prices for both days are requested together to detect a dividend
+or split without mixing adjustment vintages. The isolated ledger cannot
+authorize broker orders or modify the existing stock pilot or BTC study.

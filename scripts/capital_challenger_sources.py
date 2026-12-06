@@ -183,15 +183,18 @@ class StockHistory:
     def get(self, url, params):
         return self.client.get(url, params, self.headers)
 
-    def bars(self, begin, end, adjustment):
-        query = {"symbols": ",".join(TICKERS), "timeframe": "1Day", "start": begin.isoformat(), "end": end.isoformat(),
+    def bars(self, begin, end, adjustment, *, symbols=TICKERS):
+        query = {"symbols": ",".join(symbols), "timeframe": "1Day", "start": begin.isoformat(), "end": end.isoformat(),
                  "limit": 2000, "feed": "iex", "sort": "asc", "adjustment": adjustment}
         rows, tokens = defaultdict(dict), set()
         for _ in range(8):
             payload = self.get(STOCK_ROOT + "bars", query)
             for symbol, bars in payload["bars"].items():
                 for bar in bars:
-                    stamp = datetime.fromisoformat(bar["t"]).astimezone(NY)
+                    timestamped = datetime.fromisoformat(bar["t"])
+                    if timestamped.utcoffset() is None:
+                        raise ValueError("untimed daily bar")
+                    stamp = timestamped.astimezone(NY)
                     c = float(bar["c"])
                     if stamp.time() != time() or stamp.date() in rows[symbol] or not isfinite(c) or c <= 0:
                         raise ValueError("invalid or duplicate daily bar")

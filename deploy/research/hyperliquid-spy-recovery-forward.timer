@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect fixed-session SPY research observations
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 14..22:00/10:15 UTC
+AccuracySec=2s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

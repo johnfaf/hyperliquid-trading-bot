@@ -1,0 +1,23 @@
+[Unit]
+Description=Capture the registered read-only SPY selloff shadow
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/hyperliquid-spy-recovery-forward/forward.db
+ConditionPathExists=!/var/lib/hyperliquid-spy-recovery-forward/finished
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=hyperliquid-spy-recovery-forward
+StateDirectoryMode=0700
+EnvironmentFile=/etc/hyperliquid-stock-paper/paper.env
+ExecStart=/usr/bin/python3 -I -B /opt/hyperliquid-spy-recovery-forward/current/scripts/run_spy_recovery_forward.py --state /var/lib/hyperliquid-spy-recovery-forward
+TimeoutStartSec=55
+UMask=0077
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/srv/hyperliquid-bot -/etc/hyperliquid-bot -/etc/hyperliquid-stock-paper -/etc/hyperliquid-stock-drill -/var/lib/hyperliquid-stock-paper -/var/lib/private/hyperliquid-stock-paper -/var/lib/hyperliquid-stock-forward -/var/lib/private/hyperliquid-stock-forward

@@ -10,6 +10,8 @@ SECTORS = ("XLE", "XLF", "XLI", "XLK", "XLP", "XLV")
 TICKERS = (*SECTORS, "SPY")
 HOLD_SESSIONS = 3
 ENTRY_OFFSET_MS = 300_000
+SPY_SELLOFF_RATIO = .99
+SPY_RECOVERY_RATIO = 1.0025
 
 
 @dataclass(frozen=True)
@@ -106,7 +108,7 @@ def spy_recovery(sessions, quotes, start, end):
     for i in range(1, len(sessions)):
         day, previous = sessions[i], sessions[i - 1]
         if (not start <= day.day < end or "SPY" in day.actions or "SPY" not in day.prices
-                or "SPY" not in previous.prices or day.prices["SPY"] > .99 * previous.prices["SPY"]):
+                or "SPY" not in previous.prices or day.prices["SPY"] > SPY_SELLOFF_RATIO * previous.prices["SPY"]):
             continue
         signals += 1
         j = i + 1 + HOLD_SESSIONS
@@ -128,7 +130,7 @@ def spy_recovery(sessions, quotes, start, end):
             immediate = stock_trade("SPY", entry, exit_at, quotes)
             if "SPY" in next_day.actions or "SPY" not in next_day.prices:
                 delayed = Outcome("unmeasured", "next_close_not_verified")
-            elif next_day.prices["SPY"] < 1.0025 * day.prices["SPY"]:
+            elif next_day.prices["SPY"] < SPY_RECOVERY_RATIO * day.prices["SPY"]:
                 delayed = Outcome("skip", "next_close_did_not_recover")
             else:
                 delayed = stock_trade("SPY", delayed_entry, exit_at, quotes)
