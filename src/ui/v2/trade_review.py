@@ -158,7 +158,7 @@ def shadow_comparison(trades, start):
     }
 
 
-def review(days=7, group="source", scope="copy", *, path=None, now=None, period="rolling"):
+def review(days=7, group="source", scope="copy", *, path=None, now=None, period="rolling", immutable=False):
     now = now or datetime.now(timezone.utc)
     start, end = completed_week(now) if period == "week" else (now - timedelta(days=days), now)
     path = Path(path or config.DB_PATH)
@@ -175,7 +175,7 @@ def review(days=7, group="source", scope="copy", *, path=None, now=None, period=
         status = host_status(path.with_name("dashboard_ops.json"), now)
         base.update(copy_daily=status.get("copy_daily"), copy_alerts=status.get("copy_alerts") or [])
     try:
-        with closing(read_sqlite(path)) as conn:
+        with closing(read_sqlite(path, immutable=immutable)) as conn:
             conn.execute("BEGIN")
             rows = conn.execute(f"""
                 SELECT {COLUMNS} FROM paper_trades
@@ -221,8 +221,8 @@ def review(days=7, group="source", scope="copy", *, path=None, now=None, period=
     return base
 
 
-def detail(trade_id, *, path=None):
-    with closing(read_sqlite(Path(path or config.DB_PATH))) as conn:
+def detail(trade_id, *, path=None, immutable=False):
+    with closing(read_sqlite(Path(path or config.DB_PATH), immutable=immutable)) as conn:
         row = conn.execute(f"SELECT {COLUMNS} FROM paper_trades WHERE id=?", (trade_id,)).fetchone()
         if not row:
             return None

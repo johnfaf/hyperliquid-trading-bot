@@ -1,0 +1,59 @@
+name: Verify paper candidate image
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - config.py
+      - main.py
+      - requirements.lock
+      - 'src/**'
+      - 'deploy/vps/**'
+      - scripts/build_paper_candidate.sh
+      - scripts/paper_candidate_drill.py
+      - scripts/recovery_bundle.py
+      - scripts/paper_restore_service_probe.py
+      - .github/workflows/paper-candidate-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the container and restore synthetic ledgers offline
+        run: bash scripts/build_paper_candidate.sh
+
+  package:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build, restore and export the exact tested container
+        run: bash scripts/build_paper_candidate.sh --export-dir "$RUNNER_TEMP/paper-candidate"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: '${{ runner.temp }}/paper-candidate/paper-image-*'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: paper-image-${{ github.sha }}
+          path: '${{ runner.temp }}/paper-candidate/paper-image-*'
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

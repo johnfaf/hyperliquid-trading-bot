@@ -41,8 +41,9 @@ STOCK_LABELS = {
 }
 
 
-def read_sqlite(path: Path):
-    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+def read_sqlite(path: Path, *, immutable=False):
+    options = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    conn = sqlite3.connect(path.resolve().as_uri() + options, uri=True, timeout=1)
     conn.row_factory = sqlite3.Row
     return conn
 

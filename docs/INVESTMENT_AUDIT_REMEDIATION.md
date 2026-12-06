@@ -35,6 +35,16 @@ Use `scripts/run_replay.py` with a frozen strategy snapshot, read-only candle ca
 
 Keep funded entries locked. Before accepting a buyer's live-readiness claim, prove cash-flow-adjusted UTC session risk, an independent emergency exit path, venue-side protection and cancellation, statement reconciliation, measured net edge, and clean-host takeover. The repository's public MIT history cannot be represented as exclusive IP.
 
+### Build off the VPS
+
+Run **Verify paper candidate image** on the reviewed `main` revision. It builds the locked image from a pinned base, creates synthetic ledgers using application code, packs and restores them, and checks the private paper dashboard in a second network-disabled container. It runs no strategy worker, uses no trading credentials or production data, and does not prove clean-host recovery of the real operating state.
+
+The manual run retains the exact tested image archive and its JSON receipt for seven days. Before considering an import, verify **both files** with `gh attestation verify FILE --repo johnfaf/hyperliquid-trading-bot --signer-workflow johnfaf/hyperliquid-trading-bot/.github/workflows/paper-candidate-image.yml --source-ref refs/heads/main --source-digest FULL_SHA`. The receipt binds the source revision, Docker image ID, local archive hash and uncompressed image size.
+
+Do not import into a nearly full Docker filesystem. Building elsewhere also does not move the active paper database or create working space for it. Keep the running and rollback images, confirm Docker and containerd storage capacity, and repeat the independent restore and flat-book checks before planning an outage or switching containers.
+
+Measure before each live backup with `scripts/capture_offhost_paper.py --preflight --directory OFF_HOST_DIR --host USER@HOST --key SSH_KEY --max-ledger-gib N`. This transfers no files and reports space needed for the receiver's temporary and final SQLite copies. If the source has outgrown the default 20 GiB cap, use the same explicit `--max-ledger-gib N` for capture and for `scripts/recovery_bundle.py verify`. The restore retains at least 1 GiB of scratch reserve.
+
 ### Run the new acceptance checks
 
 | Check | Command or input | What it proves |
