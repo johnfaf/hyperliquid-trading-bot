@@ -45,6 +45,8 @@ Do not import into a nearly full Docker filesystem. Building elsewhere also does
 
 Measure before each live backup with `scripts/capture_offhost_paper.py --preflight --directory OFF_HOST_DIR --host USER@HOST --key SSH_KEY --max-ledger-gib N`. This transfers no files and reports space needed for the receiver's temporary and final SQLite copies. If the source has outgrown the default 20 GiB cap, use the same explicit `--max-ledger-gib N` for capture and for `scripts/recovery_bundle.py verify`. The restore retains at least 1 GiB of scratch reserve.
 
+When the off-host drive cannot hold two complete SQLite copies, use `scripts/capture_vps_staged_paper.py receive RUNNING_SHA --directory OFF_HOST_DIR --host USER@HOST --key SSH_KEY --tools-revision ATTESTED_TOOLS_SHA --max-ledger-gib N --preflight`. This validates the exact running paper revision, the backup mount, and the flat book without making a copy. For a real capture, replace `--preflight` with `--age LOCAL_AGE_EXECUTABLE`. Temporary raw SQLite copies are restricted to a private directory on the backup volume; the stream is protected by SSH and age-encrypted on arrival before it is saved off-host. Keep the existing public age recipient in that directory. No age identity goes to the VPS. The command does not stop a worker, and the resulting archive still needs an independent restore and final locked comparison before rollout.
+
 ### Run the new acceptance checks
 
 | Check | Command or input | What it proves |
