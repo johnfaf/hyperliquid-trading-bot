@@ -2,8 +2,15 @@
 # Run on the VPS as the deployment user, from an unpacked Git archive.
 set -Eeuo pipefail
 
-rev=${1:?usage: rollout-vps-paper.sh FULL_GIT_SHA}
+rev=${1:?usage: rollout-vps-paper.sh FULL_GIT_SHA [--prepare-crypto|--crypto-only]}
 [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+mode=${2:-full}
+if (( $# > 2 )) || [[ "$mode" != full && "$mode" != --prepare-crypto && "$mode" != --crypto-only ]]; then
+    printf '%s\n' "usage: rollout-vps-paper.sh FULL_GIT_SHA [--prepare-crypto|--crypto-only]" >&2
+    exit 2
+fi
+exec 9>"$HOME/.hyperliquid-paper-rollout.lock"
+flock -n 9
 release=$(cd -- "$(dirname -- "$0")/.." && pwd)
 previous=/home/ubuntu/hyperliquid-vps-paper
 env_file=/etc/hyperliquid-bot/paper/compose.env
@@ -15,13 +22,19 @@ base_compose=(sudo -n docker compose --project-directory "$previous" --env-file 
 compose=("${base_compose[@]}" -f "$release/deploy/dashboard/hyperliquid-dashboard.compose.yml")
 
 verify_paper() {
-    sudo -n docker exec -i hyperliquid-bot python - <<'PY'
+    if ! sudo -n docker exec -i "${2:-hyperliquid-bot}" python - "$mode" <<'PY'
 import os
+import sys
 import config
 if (os.getenv("BOT_RUN_MODE") != "paper" or config.LIVE_TRADING_ENABLED
         or config.LIGHTER_LIVE_TRADING_ENABLED or bool(os.getenv("HL_AGENT_PRIVATE_KEY"))):
     raise SystemExit("paper-only configuration or signer absence not confirmed")
+if sys.argv[1] != "full" and (config.DB_BACKEND not in {"sqlite", "dualwrite"} or config.DB_PATH != "/data/bot.db"):
+    raise SystemExit("SQLite is not confirmed as the authoritative paper ledger")
 PY
+    then
+        return 1
+    fi
     if [[ "${1:-runtime}" == configuration ]]; then
         return
     fi
@@ -40,7 +53,8 @@ except (URLError, TimeoutError):
     raise SystemExit("execution-mode endpoint still warming up")
 with response as body:
     readiness = json.load(body)
-if readiness.get("paper_only") is not True or readiness.get("live_requested") is not False or readiness.get("signer_available") is not False:
+if (readiness.get("runtime_bound") is not True or readiness.get("paper_only") is not True
+        or readiness.get("live_requested") is not False or readiness.get("signer_available") is not False):
     raise SystemExit("bot is not confirmed paper-only")
 if readiness.get("live_entry_hold") != "strategy_evidence_human_approval_required":
     raise SystemExit("crypto live entry hold not confirmed")
@@ -59,24 +73,41 @@ if sudo -n test -e "$stock_env"; then
 fi
 
 rollback_dir=/srv/hyperliquid-bot/rollbacks
-sudo -n install -d -m 0700 "$rollback_dir"
+if [[ "$mode" == full ]]; then
+    sudo -n install -d -m 0700 "$rollback_dir"
+else
+    sudo -n findmnt -rn --mountpoint "$rollback_dir" >/dev/null
+fi
 check_storage() {
     sudo -n python3 -I -B "$release/scripts/paper_storage_capacity.py" --paper-db "$paper_data/bot.db" \
         --stock-db /var/lib/hyperliquid-stock-paper/orders.sqlite3 --rollbacks "$rollback_dir" --require-rollout-space
 }
 check_storage
 
-# These files are local infrastructure and notification settings, not part of the stock rollout.
-install -m 0644 "$previous/.dockerignore" "$release/.dockerignore"
-install -D -m 0644 "$previous/deploy/vps/launch.py" "$release/deploy/vps/launch.py"
-install -m 0644 "$previous/src/notifications/telegram_bot.py" "$release/src/notifications/telegram_bot.py"
-sudo -n docker build --build-arg RUN_AS_USER=bot --build-arg "BOT_BUILD_REVISION=$rev" \
-    --label "org.opencontainers.image.revision=$rev" -t "$tag" "$release"
-sudo -n docker run --rm --network=none --entrypoint python "$tag" -B -c \
-    'from src.trading.order_journal import OrderJournal; from src.trading.live_trader import LiveTrader; from scripts.run_stock_paper import AlpacaPaper; from src.ui.v2.app import create_app; create_app()'
+if [[ "$mode" != --crypto-only ]]; then
+    # These files are local infrastructure and notification settings, not part of the stock rollout.
+    install -m 0644 "$previous/.dockerignore" "$release/.dockerignore"
+    install -D -m 0644 "$previous/deploy/vps/launch.py" "$release/deploy/vps/launch.py"
+    install -m 0644 "$previous/src/notifications/telegram_bot.py" "$release/src/notifications/telegram_bot.py"
+    sudo -n docker build --build-arg RUN_AS_USER=bot --build-arg "BOT_BUILD_REVISION=$rev" \
+        --label "org.opencontainers.image.revision=$rev" -t "$tag" "$release"
+    sudo -n docker run --rm --network=none --entrypoint python "$tag" -B -c \
+        'from src.trading.order_journal import OrderJournal; from src.trading.live_trader import LiveTrader; from scripts.run_stock_paper import AlpacaPaper; from src.ui.v2.app import create_app; create_app()'
+fi
 
 check_storage
-sudo -n python3 - "$paper_data" "$rollback_dir" "$rev" <<'PY'
+if [[ "$mode" == --prepare-crypto ]]; then
+    printf '%s\n' "Prepared crypto paper release $rev (no running services changed)"
+    exit 0
+fi
+snapshot_dir=$rollback_dir
+if [[ "$mode" == --crypto-only ]]; then
+    [[ $(sudo -n docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag") == "$rev" ]]
+    sudo -n python3 -I -B "$release/scripts/stop_flat_paper.py" "$paper_data/bot.db" --check-only
+    # Never reuse files from a previous attempt at deploying this revision.
+    snapshot_dir=$(sudo -n mktemp -d "$rollback_dir/crypto-pre-$rev.XXXXXXXX")
+fi
+sudo -n python3 - "$paper_data" "$snapshot_dir" "$rev" <<'PY'
 from contextlib import closing
 from pathlib import Path
 import sqlite3, sys
@@ -104,9 +135,11 @@ for kind, filename in (("bot", "bot.db"), ("decisions", "bot.decisions.sqlite3")
     temporary.chmod(0o600)
     temporary.replace(dest)
 PY
-old_id=$(sudo -n docker inspect --format '{{.Image}}' hyperliquid-bot)
+printf '%s\n' "Verified SQLite rollback snapshots: $snapshot_dir"
+old_container=$(sudo -n docker inspect --format '{{.Id}}' hyperliquid-bot)
+old_id=$(sudo -n docker inspect --format '{{.Image}}' "$old_container")
 rollback_compose=("${base_compose[@]}")
-if sudo -n docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' hyperliquid-bot |
+if sudo -n docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$old_container" |
     grep -Fx 'DASHBOARD_V2_PRIMARY=true' >/dev/null; then
     rollback_compose=("${compose[@]}")
 fi
@@ -116,7 +149,24 @@ rollback() {
     sudo -n docker tag "$old_id" "$runtime"
     "${rollback_compose[@]}" up -d --no-build --no-deps --force-recreate bot
 }
-sudo -n docker tag "$tag" "$runtime"
+if [[ "$mode" == --crypto-only ]]; then
+    [[ $(sudo -n docker inspect --format '{{.State.Running}}' "$old_container") == true ]]
+    [[ $(sudo -n docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Source}}{{end}}{{end}}' "$old_container") == "bind $paper_data" ]]
+    verify_paper configuration "$old_container"
+    # The DB lock covers the flat-book recheck and the complete stop of this exact container.
+    if ! sudo -n python3 -I -B "$release/scripts/stop_flat_paper.py" "$paper_data/bot.db" --container "$old_container"; then
+        if [[ $(sudo -n docker inspect --format '{{.State.Running}}' "$old_container") == false ]]; then
+            sudo -n docker start "$old_container"
+        fi
+        exit 1
+    fi
+fi
+if ! sudo -n docker tag "$tag" "$runtime"; then
+    if [[ "$mode" == --crypto-only ]]; then
+        sudo -n docker start "$old_container"
+    fi
+    exit 1
+fi
 if ! "${compose[@]}" up -d --no-build --no-deps --force-recreate bot; then
     rollback
     exit 1
@@ -136,6 +186,10 @@ done
 if [[ "$ready" != true ]]; then
     rollback
     exit 1
+fi
+if [[ "$mode" == --crypto-only ]]; then
+    printf '%s\n' "Verified crypto paper release $rev; stock and research services were not changed"
+    exit 0
 fi
 
 # Install independent funding capture and a credential-free forward book.
