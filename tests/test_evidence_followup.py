@@ -62,8 +62,8 @@ def test_collector_captures_the_oracle_before_hour_then_fetches_published_rate(t
     hour = millis(NOW)//HOUR*HOUR
     opened = (before-timedelta(minutes=20)).isoformat()
     with closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute("CREATE TABLE paper_trades(coin,opened_at,metadata,status)")
-        conn.execute("INSERT INTO paper_trades VALUES ('BTC',?,?,'open')", (opened, json.dumps({"paper_funding_model": MODEL})))
+        conn.execute("CREATE TABLE paper_trades(coin,opened_at,closed_at,metadata,status)")
+        conn.execute("INSERT INTO paper_trades VALUES ('BTC',?,NULL,?,'open')", (opened, json.dumps({"paper_funding_model": MODEL})))
     requests = []
     def send(req):
         requests.append(req["type"])

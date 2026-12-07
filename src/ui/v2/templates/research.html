@@ -226,16 +226,31 @@
       {{ badge("Collector unconfirmed", "warn") }}
       {% endif %}
     </div>
+    {% if funding_health.get("available", true) %}
     <div class="desk-kpis">
       <div><span>Verified funded closes</span><strong>{{ funding_health.verified_closes }} / {{ funding_health.cross_hour_closes }}</strong><small>{{ funding_health.unverified_closes }} unverified</small></div>
       <div><span>Open modeled positions</span><strong>{{ funding_health.active }}</strong><small>{{ funding_health.open_due }} crossed a settlement hour{% if funding_health.invalid_open %} &middot; {{ funding_health.invalid_open }} invalid{% endif %}</small></div>
       <div><span>Missing position-hours</span><strong>{{ funding_health.overdue_hours }}</strong><small>{{ funding_health.pending_hours }} awaiting publication</small></div>
     </div>
+    {% if funding_health.get("legacy_cross_hour_closes") %}
+    <p class="desk-decision-empty">Cross-hour closes outside the funding recorder: {{ funding_health.legacy_cross_hour_closes }}. Excluded from verified funding results.</p>
+    {% endif %}
     {% if funding_health.get("by_exit") %}
     <div class="desk-table-scroll" tabindex="0" aria-label="Cross-hour close evidence by exit reason">
       <table class="desk-table"><thead><tr><th>Exit reason</th><th>Verified</th><th>Missing receipt</th><th>Invalid receipt</th><th>Cost mismatch</th></tr></thead>
       <tbody>{% for reason, row in funding_health.by_exit|dictsort %}<tr><th scope="row">{{ reason|replace("_", " ") }}</th><td>{{ row.verified }}</td><td>{{ row.missing_receipt }}</td><td>{{ row.invalid_receipt }}</td><td>{{ row.cost_mismatch }}</td></tr>{% endfor %}</tbody></table>
     </div>
+    {% endif %}
+    {% if funding_health.get("close_gap_hours") %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Funding gaps frozen at close">
+      <table class="desk-table"><thead><tr><th scope="col">Funding gaps frozen at close</th><th scope="col">Position-hours</th></tr></thead>
+      <tbody>{% for reason, count in funding_health.close_gap_hours|dictsort %}
+        <tr><th scope="row">{{ reason|replace("_", " ")|capitalize }}</th><td>{{ count }}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% endif %}
+    {% else %}
+    <p class="desk-decision-empty">Funding outcomes unmeasured.</p>
     {% endif %}
   </section>
   {% endif %}
