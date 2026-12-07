@@ -1,0 +1,10 @@
+[Unit]
+Description=Capture copy decisions and quotes in their original UTC slots
+
+[Timer]
+OnCalendar=*-*-* *:10,15,40:15 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

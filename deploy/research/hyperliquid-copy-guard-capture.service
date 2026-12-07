@@ -1,0 +1,24 @@
+[Unit]
+Description=Collect paper copy-guard evidence without order access
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=hyperliquid-copy-guard-capture
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /opt/hyperliquid-copy-guard-capture/current/scripts/collect_copy_guard_evidence.py --state-dir /var/lib/hyperliquid-copy-guard-capture collect --decision-db /srv/hyperliquid-bot/paper/bot.db
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadOnlyPaths=/srv/hyperliquid-bot/paper
+InaccessiblePaths=-/etc/hyperliquid-bot -/etc/hyperliquid-stock-paper -/etc/hyperliquid-stock-drill -/var/lib/hyperliquid-dashboard -/srv/hyperliquid-bot/rollbacks -/run/docker.sock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+UMask=0077
+TimeoutStartSec=35
