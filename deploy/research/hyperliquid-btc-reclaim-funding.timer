@@ -1,0 +1,13 @@
+[Unit]
+Description=Sample public BTC oracle before and rates after the hourly boundary
+
+[Timer]
+OnCalendar=*-*-* *:58:30 UTC
+OnCalendar=*-*-* *:59:20 UTC
+OnCalendar=*-*-* *:02:20 UTC
+OnCalendar=*-*-* *:07:20 UTC
+OnCalendar=*-*-* *:15:20 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
