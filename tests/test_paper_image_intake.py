@@ -81,9 +81,9 @@ def test_capacity_reserves_containerd_and_active_book_separately(tmp_path):
                                 {"archive_bytes": intake.GIB, "image_bytes": 2*intake.GIB},
                                 usage=lambda path: SimpleNamespace(free=got.get(path.name, got["containerd"])))
 
-    assert plan()["required_bytes"]["containerd"] == 6*intake.GIB + intake.IMPORT_MARGIN
+    assert plan()["required_bytes"]["containerd"] == 8*intake.GIB + intake.IMPORT_MARGIN
     assert not plan()["allowed"]
-    got.update(containerd=7*intake.GIB, active=intake.GIB)
+    got.update(docker=9*intake.GIB, containerd=9*intake.GIB, active=intake.GIB)
     assert not plan()["allowed"]
 
 
@@ -131,3 +131,32 @@ def test_existing_revision_tag_cannot_be_overwritten(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError, match="already refers"):
         intake.prepare(tmp_path, REV, digest, load=True, run=docker)
+
+
+def test_oci_alias_is_bound_to_config_layers_and_exact_descriptor(tmp_path):
+    legacy, _ = package(tmp_path)
+    path = tmp_path/legacy["archive"]
+    with tarfile.open(path,"r:gz") as tar:
+        entries = {member.name:tar.extractfile(member).read() for member in tar}
+    descriptor = json.dumps({"config":{"digest":legacy["image_id"]},"layers":[]}).encode()
+    manifest = sha256(descriptor).hexdigest()
+    entries["blobs/sha256/"+manifest]=descriptor
+    entries["index.json"]=json.dumps({"manifests":[{"digest":"sha256:"+manifest,"size":len(descriptor),
+                                                    "mediaType":intake.OCI_MANIFEST}]}).encode()
+    with tarfile.open(path,"w:gz") as tar:
+        for name,body in entries.items():
+            entry=tarfile.TarInfo(name)
+            entry.size=len(body)
+            tar.addfile(entry,BytesIO(body))
+    proof={**legacy,"archive_bytes":path.stat().st_size,"archive_sha256":sha256(path.read_bytes()).hexdigest()}
+    with path.open("rb") as source:
+        bound=intake.check_archive(source,proof)
+    assert bound["aliases"]==[legacy["image_id"],"sha256:"+manifest]
+    descriptor_id="sha256:"+manifest
+    data={"Id":descriptor_id,"Descriptor":{"digest":descriptor_id},"Os":"linux","Architecture":"amd64",
+          "Size":2*proof["image_bytes"],"Config":{"User":"bot","Labels":{"org.opencontainers.image.revision":REV}}}
+    assert intake.inspect_bound(descriptor_id,proof,bound,
+                                lambda *a,**kw:SimpleNamespace(stdout=json.dumps([data])))==descriptor_id
+    data["Descriptor"]["digest"]=legacy["image_id"]
+    with pytest.raises(ValueError,match="attested"):
+        intake.inspect_bound(descriptor_id,proof,bound,lambda *a,**kw:SimpleNamespace(stdout=json.dumps([data])))

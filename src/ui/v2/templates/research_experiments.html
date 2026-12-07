@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge %}
+{% block content %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("activity", 15) }} Paper research</div><h1>Research Ledger</h1><p class="desk-muted">Training and validation &middot; UTC</p></div>
+    <a class="desk-table-link" href="/research">Research overview</a>
+  </header>
+  <section class="desk-panel">
+    <div class="desk-panel-heading"><div><h2>Experiments</h2><p>Latest 30 registrations</p></div>{{ badge("No live approval") }}</div>
+    {% if not report.available %}
+    <p class="desk-decision-empty">Research ledger unavailable.</p>
+    {% elif not report.trials %}
+    <p class="desk-decision-empty">No recorded experiments.</p>
+    {% else %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Research experiments">
+      <table class="desk-table">
+        <thead><tr><th scope="col">Hypothesis</th><th scope="col">Batch</th><th scope="col">Validation coverage</th><th scope="col">Stressed net</th><th scope="col">Result</th></tr></thead>
+        <tbody>
+          {% for row in report.trials %}
+          {% set val = row.result.windows.get("validation") if row.result else none %}
+          <tr>
+            <th scope="row">{{ row.hypothesis }}<br><small>{{ row.family|replace("_"," ")|title }} &middot; {{ row.id[:12] }}</small></th>
+            <td>{{ row.batch }}<br><small>{{ row.at[:10] }}</small></td>
+            <td>{{ val.counts.get("measured", 0) ~ " / " ~ val.expected if val else "Unmeasured" }}</td>
+            <td>{% if val and val.scores %}{{ "%+.2f USD"|format(val.scores.stress.candidate.net) }}{% else %}Unmeasured{% endif %}</td>
+            <td>
+              {% if not row.result %}Registered
+              {% elif row.result.state == "eligible_for_paper_review" %}Eligible for paper review
+              {% else %}
+              Blocked<br>
+              {% for split, reason, detail in row.result.reasons %}
+              <small>{{ split|title }}: {{ reason|replace("_"," ") }} ({{ detail|replace("_"," ") }})</small>{% if not loop.last %}<br>{% endif %}
+              {% endfor %}
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+  {% if report.rejected_proposals %}
+  <section class="desk-panel">
+    <div class="desk-panel-heading"><div><h2>Rejected proposals</h2><p>Did not enter the evaluator</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Rejected research proposals">
+      <table class="desk-table"><thead><tr><th scope="col">Batch</th><th scope="col">UTC date</th><th scope="col">Reason</th></tr></thead>
+      <tbody>{% for row in report.rejected_proposals %}
+        <tr><th scope="row">{{ row.batch }}</th><td>{{ row.observed_at[:10] }}</td><td>{{ row.reason|replace("_"," ")|title }}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

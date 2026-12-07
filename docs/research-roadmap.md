@@ -1,0 +1,114 @@
+# Paper research roadmap
+
+Research uses a separate file named `bot.research.sqlite3` (or another
+`*.research.sqlite3` path locally). It does not use the bot's strategy
+database as its experiment store. The authenticated Research Ledger page
+reads it without writing or invoking a model. No verdict enables orders.
+
+## Experiment memory and proposal loop
+
+Use the CLI with a new private research directory. In deployment the
+dashboard expects the sidecar next to the authoritative ledger.
+
+```sh
+python -m scripts.run_research_trials propose --db bot.research.sqlite3
+python -m scripts.run_research_trials register --db bot.research.sqlite3 --batch copy-v1 \
+  --proposal proposal.json --proposal-sha256 "$PROPOSAL_SHA" \
+  --train-start "$TRAIN_START" --train-end "$TRAIN_END" --train-sha256 "$TRAIN_SHA" \
+  --validation-start "$VAL_START" --validation-end "$VAL_END" --validation-sha256 "$VAL_SHA"
+python -m scripts.run_research_trials score TRIAL_ID --db bot.research.sqlite3 \
+  --train train.json --validation validation.json
+```
+
+Give the output of `propose` to a model or a human researcher. It contains
+the typed allowlist and recent train/validation failure categories only.
+It does not contain prices, ordinary trade records, free-text memory,
+tokens, or holdout results. Review the one JSON proposal before registering
+it. The schema cannot change leverage, order sizes, exits or ordinary
+admission and risk rules. The CLI does not call a hosted AI itself.
+
+Example proposal:
+
+```json
+{"family":"copy_guard","params":{"confidence_floor":0.65},"hypothesis":"Test whether the guard saves more losses than it misses in winners"}
+```
+
+Register completed chronological train and validation windows with whole
+UTC hour boundaries (Unix seconds; end exclusive) and independent file
+hashes. There are eight registrations or distinct invalid proposals per
+named batch. The ledger removes cosmetic renames when identifying duplicate
+work; registered inputs, evaluator digest and report are append-only
+through the application.
+
+The runner needs at least 90% measured opportunity slots, 7 measured UTC
+days, 20 trades in each primary arm and 5 differing opportunities in each
+split. It checks base and stressed P&L versus current behavior and cash
+(also the simple filter for Kronos), requires positive paired lift after
+dropping the best lift day, and caps exit-marked drawdown at the lower of
+$10 and the control's observed drawdown. A label of eligible for paper
+review is not paper or live approval. Within-hour drawdown is not measured
+by this version.
+
+Use `freeze-forward --start UNIX --end UNIX --proposal FILE
+--proposal-sha256 SHA --out PLAN` to lock a new plan at least a full day
+before it starts. Save the printed digest in an independently timestamped
+record before gathering evidence. Use `score-forward --plan PLAN
+--plan-sha256 PLAN_SHA --tape TAPE --tape-sha256 TAPE_SHA` after the end.
+The scorer does not feed results back into the proposal ledger. An operator
+must verify the submission time of the plan and the provenance of the
+observation receipts. Historical rehearsal is not prospective evidence.
+This is separate from the already pinned December BTC matched study.
+
+## First experiment: copy underperformance guard
+
+A tape is `{"protocol":"research-intrahour-v1","family":"copy_guard","slots":[]}`.
+One slot per UTC hour; absent slots remain unmeasured. A candidate must have
+`state: "candidate"`, `hour` (Unix seconds), `decision_ms`, `coin`, `side`,
+`source: "copy_trade"`, `confidence`, `guard: "allowed"` or
+`"underperformance_only"`, and `unchanged_gates: "passed"` backed by
+independent shadow evaluation of the normal gates. Use `"unknown"` when
+the production guard short-circuited and downstream eligibility was not
+observed. Use `state: "no_signal"` only for a recorded evaluation with a
+valid decision timestamp. Counts reported by `copy-coverage` are decision
+evaluations, not a substitute for these paired slots.
+
+Entry and exit quote objects contain `bid`, `ask`, `bid_qty`, `ask_qty`,
+`observed_ms` and `venue_ms`. The offline control honors the recorded guard;
+the challenger ignores only the underperformance outcome in the replay.
+The same $75 sleeve, quote, displayed-depth limits, exit time and costs
+apply. Use `scripts.capture_research_quote --phase entry|exit --input FILE
+--sha256 FILE_SHA --out FILE` in a **separate, credential-free** process to
+record public quotes to new files at :15 and :40. The collector will not
+backfill. These fills are modeled and do not cross a funding boundary.
+Place one terminal record per hour in a private assembly directory as
+`UNIX_HOUR.json`, and use `run_research_trials assemble --directory DIR
+--family copy_guard --start UNIX --end UNIX --out TAPE`. Missing hours stay
+missing; the assembler prints the SHA-256 of the new tape.
+P&L for rejected opportunities remains unmeasured until those receipts
+exist. The report splits avoided losses from winners missed.
+
+## Kronos
+
+Build a separate, network-disabled CPU environment with the reviewed
+[Kronos source](https://github.com/shiyu-coder/Kronos), its locked dependencies,
+and approved local model and tokenizer weights. No broker keys or app
+ledger should be mounted. The bundle contains only `source/model/*.py`,
+`predictor/{config.json,model.safetensors}`,
+`tokenizer/{config.json,model.safetensors}`, and its `manifest.json`, which
+declares the upstream revision and the exact SHA-256 of every file. Supply
+the manifest's independently verified digest as `--bundle-sha256`.
+
+`scripts.record_kronos_shadow` accepts the pinned bundle, a pinned JSON
+array of 100 real consecutive closed 15-minute candles with `t` and
+`received_ms`, and a pinned BTC baseline decision object with `hour`,
+`decision_ms`, `coin`, `side` and `unchanged_gates`. Its forecast record
+must complete before :15 on the original hour; outputs are exclusive-create
+files. Use the same public-quote collector to attach simulated entry and
+exit evidence to those records. Never amend forecasts after the quote.
+
+The `kronos_skip` tape uses exactly the same clock and fills for three
+arms: trade the baseline candidate, skip if recent candle direction
+disagrees, or skip if the pinned model has insufficient directional edge.
+Cash is a fourth benchmark. Model omissions invalidate a paired candidate;
+they are not scored as successful skips. Keep the forecast out of execution
+and use new forward data rather than assuming pretraining was uncontaminated.

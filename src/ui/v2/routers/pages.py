@@ -127,6 +127,21 @@ async def decision_coverage(request: Request):
     return get_templates().TemplateResponse(request, "coverage.html", {"title": "Decision Coverage", "report": report})
 
 
+@router.get("/research/experiments", response_class=HTMLResponse)
+async def research_experiments(request: Request):
+    if not verify_cookie(request):
+        return RedirectResponse("/login", status_code=303)
+    from src.learning.research_trials import recent
+    from src.ui.v2.app import get_templates
+
+    ledger = Path(config.DB_PATH).with_suffix(".research.sqlite3")
+    report = {"available":False,"trials":[],"rejected_proposals":[]}
+    if request.app.state.restored_ledger is None:
+        report = await run_in_threadpool(recent, ledger)
+    return get_templates().TemplateResponse(request, "research_experiments.html",
+                                             {"title":"Research Ledger","report":report})
+
+
 @router.get("/trade-quality", response_class=HTMLResponse)
 async def trade_quality(request: Request):
     if not verify_cookie(request):

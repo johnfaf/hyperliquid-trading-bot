@@ -13,7 +13,7 @@ import sys
 import tarfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.paper_candidate_drill import IMAGE, SYNTHETIC, inspect_candidate
+from scripts.paper_candidate_drill import IMAGE, SYNTHETIC
 from scripts.recovery_bundle import REQUIRED, REVISION
 from scripts.paper_storage_capacity import GIB, RUN_RESERVE
 
@@ -27,6 +27,8 @@ PROOF = "paper-image-proof.json"
 MAX_PROOF_BYTES = 16384
 MAX_IMAGE_BYTES = 12 * GIB
 IMPORT_MARGIN = GIB // 2
+IMPORT_OPERATING_RESERVE = 4 * GIB
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 
 
 def read_proof(path, revision, *, expected_sha=None):
@@ -63,7 +65,7 @@ def check_archive(source, proof):
     if file_digest(source, "sha256").hexdigest() != proof["archive_sha256"]:
         raise ValueError("image archive differs from the verified receipt")
     source.seek(0)
-    checked, blobs, members, total = {}, {}, set(), 0
+    checked, blobs, small, members, total = {}, {}, {}, set(), 0
     config_sha = proof["image_id"].split(":", 1)[1]
     configs = {f"{config_sha}.json", f"blobs/sha256/{config_sha}"}
     with tarfile.open(fileobj=source, mode="r|gz") as tar:
@@ -84,8 +86,13 @@ def check_archive(source, proof):
                 raw = tar.extractfile(member).read()
                 if key in configs:
                     blobs[key] = sha256(raw).hexdigest()
+                    checked["image_config"] = json.loads(raw)
                 else:
                     checked[key] = json.loads(raw)
+            elif member.isreg() and member.size <= MAX_PROOF_BYTES and re.fullmatch(r"blobs/sha256/[a-f0-9]{64}", key):
+                if len(small) >= 64:
+                    raise ValueError("too many OCI metadata candidates")
+                small[key] = tar.extractfile(member).read()
     manifest = checked.get("manifest.json")
     if not isinstance(manifest, list) or len(manifest) != 1 or not isinstance(manifest[0], dict):
         raise ValueError("expected exactly one image in the archive")
@@ -94,12 +101,25 @@ def check_archive(source, proof):
             or blobs.get(image.get("Config")) != config_sha):
         raise ValueError("candidate export must be untagged and match the attested image ID")
     index = checked.get("index.json")
+    aliases = [proof["image_id"]]
     if index is not None:
         refs = index.get("manifests") if isinstance(index, dict) else None
         if (not isinstance(refs, list) or len(refs) != 1 or not isinstance(refs[0], dict)
                 or refs[0].get("annotations") or index.get("annotations")):
             raise ValueError("candidate OCI export must contain one unnamed manifest")
+        manifest_id = refs[0].get("digest")
+        if refs[0].get("mediaType")!=OCI_MANIFEST or not IMAGE.fullmatch(str(manifest_id)):
+            raise ValueError("unknown OCI manifest identity")
+        raw = small.get("blobs/sha256/"+manifest_id[7:])
+        if raw is None or len(raw)!=refs[0].get("size") or sha256(raw).hexdigest()!=manifest_id[7:]:
+            raise ValueError("OCI manifest does not match its descriptor")
+        oci = json.loads(raw)
+        if (oci.get("config",{}).get("digest")!=proof["image_id"] or oci.get("annotations")
+                or ["blobs/sha256/"+layer["digest"][7:] for layer in oci["layers"]]!=image.get("Layers")):
+            raise ValueError("OCI manifest is not the attested config and layer sequence")
+        aliases.append(manifest_id)
     source.seek(0)
+    return {"aliases":aliases,"layers":checked["image_config"].get("rootfs",{}).get("diff_ids")}
 
 
 def verify_offhost(directory, revision, *, run=subprocess.run):
@@ -138,7 +158,7 @@ def require_private(path, *, directory=False):
 def disk_plan(docker_root, containerd, active, proof, *, usage=disk_usage):
     # A no-sharing estimate: keep room for packed layers, expanded layers and Docker scratch.
     image = max(proof["image_bytes"], proof["archive_bytes"])
-    required = RUN_RESERVE + 2 * image + IMPORT_MARGIN
+    required = IMPORT_OPERATING_RESERVE + 2 * image + IMPORT_MARGIN
     disks = {"docker": usage(docker_root).free, "active_book": usage(active).free}
     if containerd.exists():
         disks["containerd"] = usage(containerd).free
@@ -150,6 +170,23 @@ def disk_plan(docker_root, containerd, active, proof, *, usage=disk_usage):
 def local_docker(command, **kwargs):
     env = {key: val for key, val in os.environ.items() if not key.startswith("DOCKER_")}
     return subprocess.run([*DOCKER, *command[1:]], env=env, **kwargs)
+
+
+def inspect_bound(image, proof, binding, run):
+    try:
+        result = run(["docker","image","inspect",image],check=True,capture_output=True,text=True,timeout=20)
+    except subprocess.CalledProcessError:
+        return None
+    meta, = json.loads(result.stdout)
+    c = meta["Config"]
+    actual = meta.get("Id")
+    if (actual not in binding["aliases"] or meta.get("Os")!="linux" or meta.get("Architecture")!="amd64"
+            or c.get("User")!="bot" or (c.get("Labels") or {}).get("org.opencontainers.image.revision")!=proof["source_revision"]
+            or type(meta.get("Size")) is not int or not 0 < meta["Size"] <= 2*proof["image_bytes"]+IMPORT_MARGIN
+            or (binding["layers"] is not None and meta.get("RootFS",{}).get("Layers")!=binding["layers"])
+            or (actual!=proof["image_id"] and meta.get("Descriptor",{}).get("digest")!=actual)):
+        raise ValueError("Docker did not return the attested image, platform and layer sequence")
+    return actual
 
 
 def prepare(directory, revision, digest, *, load=False, run=local_docker, capacity=disk_plan):
@@ -168,24 +205,27 @@ def prepare(directory, revision, digest, *, load=False, run=local_docker, capaci
     if not docker_root.is_absolute():
         raise ValueError("no trusted local Docker root path")
     existing = docker("image", "ls", "--quiet", "--no-trunc", "--filter", f"reference={tag}")
-    if existing and existing != image_id:
-        raise ValueError("immutable paper revision tag already refers to a different image")
     out = {"revision": revision, "target_tag": tag, "image_id": image_id,
            "already_prepared": bool(existing), "archive_verified": False, "loaded": False,
            "activated": False}
     with archive.open("rb") as source:
-        check_archive(source, proof)
+        binding = check_archive(source, proof)
+        if existing and existing not in binding["aliases"]:
+            raise ValueError("immutable paper revision tag already refers to a different image")
         out["archive_verified"] = True
         space = out["space"] = capacity(docker_root, Path("/var/lib/containerd"), ACTIVE, proof)
         if existing:
-            if inspect_candidate(image_id, revision, run=run) != proof["image_bytes"]:
-                raise ValueError("prepared Docker image size differs from the attested candidate")
+            if not inspect_bound(existing,proof,binding,run):
+                raise ValueError("prepared Docker image could not be inspected")
         elif load and space["allowed"]:
             run(["docker", "image", "load", "--quiet"], stdin=source, check=True,
                 capture_output=True, timeout=900)
-            if inspect_candidate(image_id, revision, run=run) != proof["image_bytes"]:
-                raise ValueError("loaded Docker image size differs from the attested candidate")
-            docker("image", "tag", image_id, tag)
+            loaded_id = next((bound for alias in binding["aliases"]
+                              if (bound:=inspect_bound(alias,proof,binding,run))), None)
+            if loaded_id is None:
+                raise ValueError("neither attested Docker identity could be inspected")
+            docker("image", "tag", loaded_id, tag)
+            out["runtime_image_id"] = loaded_id
             out["loaded"] = True
     return out
 
