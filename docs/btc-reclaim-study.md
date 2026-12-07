@@ -36,19 +36,25 @@ From the verified release (`REVISION` is the full Git hash):
 ```sh
 QUOTES=/var/lib/hyperliquid-absorption/data/flow.sqlite3
 FUNDING=/srv/hyperliquid-bot/paper/bot.funding.sqlite3
+STATE=/var/lib/hyperliquid-btc-reclaim
 python3 -B -m scripts.run_btc_reclaim rehearse \
   --quotes-db "$QUOTES" --funding-db "$FUNDING" \
   --start 2026-11-17T00:00:00Z --end 2026-12-07T00:00:00Z --out historical.json
-python3 -B -m scripts.run_btc_reclaim register --revision "$REVISION" --out registration.json
+python3 -B -m scripts.run_btc_reclaim register --revision "$REVISION" --out "$STATE/registration.json"
 python3 -B -m scripts.run_btc_reclaim forward \
-  --quotes-db "$QUOTES" --funding-db "$FUNDING" \
-  --registration registration.json --registration-sha256 "$REGISTRATION_SHA" --out forward.json
+  --quotes-db "$QUOTES" --funding-db "$STATE/funding.sqlite3" \
+  --registration "$STATE/registration.json" --registration-sha256 "$REGISTRATION_SHA" --out forward.json
 ```
 
-Use an operator-owned report directory separate from both ledgers. Outputs
+Use a private report directory separate from both input ledgers. Outputs
 are append-only and registration returns the SHA-256 needed for `forward`.
-Keep that digest independently. Registration starts the following UTC hour;
-the existing collector does the observation without a restart. The forward
+Keep that digest independently. Registration starts the following UTC hour.
+The existing collector supplies public books without a restart. The separate
+`hyperliquid-btc-reclaim-funding.timer` records the study's own public oracle
+and rate evidence and needs no order credentials or live-paper position.
+Pin the verified release at `/opt/hyperliquid-btc-reclaim/current`, save the
+returned digest to `$STATE/registration.sha256`, then enable the timer. The
+service stops observing at the end of the registered window. The forward
 command exposes no interim P&L, and the result is only available after the
 fixed 35-day window and 20-minute funding publication buffer. Score promptly
 before the source capture rotates out its 60-day data. Revising the rule

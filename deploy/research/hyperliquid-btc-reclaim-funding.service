@@ -1,0 +1,19 @@
+[Unit]
+Description=Capture public BTC oracle and funding evidence for the reclaim study
+ConditionPathExists=/var/lib/hyperliquid-btc-reclaim/registration.sha256
+ConditionPathExists=!/var/lib/hyperliquid-btc-reclaim/capture-finished
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/hyperliquid-btc-reclaim/current
+ExecStart=/usr/bin/python3 -B -m scripts.run_btc_reclaim capture-funding --state /var/lib/hyperliquid-btc-reclaim
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hyperliquid-btc-reclaim
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=35

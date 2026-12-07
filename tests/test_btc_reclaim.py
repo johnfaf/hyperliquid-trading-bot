@@ -4,7 +4,8 @@ import sqlite3
 
 import pytest
 
-from scripts.run_btc_reclaim import check_registration, freeze, result, write_once
+from scripts.capital_challenger_sources import funding_values
+from scripts.run_btc_reclaim import check_registration, collect_funding, freeze, result, write_once
 from src.backtest.btc_reclaim import DAY, HOUR, MINUTE, RULE, WARMUP, Quote, candidates, paired_net, summarize
 from src.data.absorption_feed import SCHEMA as FEED_SCHEMA
 from src.trading.paper_funding import SCHEMA as FUNDING_SCHEMA
@@ -91,6 +92,28 @@ def test_registered_rules_are_pinned_and_only_start_in_future(tmp_path):
     write_once(path, plan)
     with pytest.raises(FileExistsError):
         write_once(path, plan)
+
+
+def test_capture_records_public_pre_hour_oracle_and_post_hour_funding(tmp_path):
+    class Public:
+        def btc_context(self):
+            return 10., 100.
+
+        def funding(self, left, right):
+            assert left + HOUR == right
+            return [{"coin": "BTC", "time": left + 1000, "fundingRate": .001}]
+
+    path, book = tmp_path / "funding.sqlite3", Public()
+    hour = START + HOUR
+    almost = hour - MINUTE
+    after = hour + 2 * MINUTE
+    assert collect_funding(path, START - 1, START, END, book, lambda: 0) == "outside_window"
+    assert not path.exists()
+    with pytest.raises(ValueError, match="missed"):
+        collect_funding(path, almost, START, END, book, lambda: hour)
+    assert collect_funding(path, almost, START, END, book, lambda: almost + 1000) == "oracle_observed"
+    assert collect_funding(path, after, START, END, book, lambda: after + 1000) == "funding_observed"
+    assert funding_values(path, START, END) == {hour: .1}
 
 
 def test_read_only_quote_and_funding_integration(tmp_path):
