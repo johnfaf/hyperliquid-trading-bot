@@ -87,6 +87,44 @@ missing; the assembler prints the SHA-256 of the new tape.
 P&L for rejected opportunities remains unmeasured until those receipts
 exist. The report splits avoided losses from winners missed.
 
+### Scheduled evidence collection
+
+The independent `hyperliquid-copy-guard-capture.timer` collects one
+BTC, ETH, or SOL candidate per hour. It fixes the earliest fresh ordinary
+copy observation from :00 through :09 before requesting prices. It checks
+the contemporaneous stage journal and, for an admission, a uniquely
+identified paper open whose trade metadata agrees with the decision.
+That admission describes the original paper decision, not a promise that
+the real bot would fill at :15. Confidence is the original recorded score
+in both arms, before downstream changes.
+
+The collector starts its 28-day window at the first whole UTC hour after
+initialization. It records public quotes at :15 and :40 for candidates
+without a known downstream rejection, including candidates blocked by the
+global guard. Those latter prices are **price evidence only**: a matching
+quote does not certify what the later gates would have done. The collector
+never runs the firewall or an order adapter. An empty journal query does
+not prove that no signal occurred. Missed slots are never backfilled.
+
+Link `/opt/hyperliquid-copy-guard-capture/current` to the verified
+root-owned release and install the matching files from `deploy/research`.
+Start the service once to initialize its private state, then enable the
+timer. Neither action restarts a strategy worker. To stop collection,
+disable the timer and retain its state. Do not retarget an active plan to
+different collector code: its code digest is pinned on initialization.
+
+```sh
+sudo python3 -I -B /opt/hyperliquid-copy-guard-capture/current/scripts/collect_copy_guard_evidence.py \
+  --state-dir /var/lib/hyperliquid-copy-guard-capture status
+sudo python3 -I -B /opt/hyperliquid-copy-guard-capture/current/scripts/collect_copy_guard_evidence.py \
+  --state-dir /var/lib/hyperliquid-copy-guard-capture export --start "$START" --end "$END" --out "$TAPE"
+```
+
+`status` separates quote pairs with verified admission from price-only
+pairs. Exports are append-only inputs for a later research trial, not a
+report of trading performance. The dashboard's Research Ledger shows
+registered experiments; it does not yet show live collection status.
+
 ## Kronos
 
 Build a separate, network-disabled CPU environment with the reviewed
