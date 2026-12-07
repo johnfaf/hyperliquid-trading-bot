@@ -188,3 +188,38 @@ reports/matched-btc-market-20261206.sqlite3 --bundle BUNDLE
 December 5 UTC slots use only the 100 bars preceding each forecast; the
 next 30-minute close is looked up afterwards. This is not a holdout
 performance result or an active trading signal.
+
+### Five-minute challenger
+
+This is separate from the 15-minute rehearsal, the active copy collector,
+and the frozen BTC study. At :10 it sees 100 completed five-minute bars.
+The close of the first forecast bar represents :15, and the last close
+represents :40. Forecasts must be committed before :15. Both model
+checkpoints use the same reviewed source, the same input bars, and 12
+paths each. A path's directional gain and its intrahour range are
+separate outputs.
+
+The direction filter requires agreement after a 52 bps stressed modeled
+cost hurdle, a median move beyond the hurdle, and prior evidence in the
+agreement band. Raw path votes are not calibrated win probabilities. The
+volatility study compares forecast-range skips with a trailing-range
+filter. The unfiltered candidate, cash, and a momentum filter with its
+coverage matched on validation are controls.
+
+`scripts.fetch_kronos_five_minute` captures 14 completed UTC days of
+Hyperliquid BTC/ETH five-minute candles with a warm-up. Capture gaps fail
+closed. `python -m scripts.run_kronos_intrahour rehearse` requires the
+capture and both verified model manifests by SHA-256. It fits agreement
+bands on the first seven days, selects comparator thresholds on the next
+three, and evaluates the final four. The candle-open fills are explicit
+proxies with base and stressed costs; they are not historical quotes and
+do not establish an edge.
+
+For a forward paper evaluation, independently timestamp the policy hash
+before collecting decisions. `commit` consumes a verified existing
+candidate, both model bundles, and a timestamped prefix. Attach public
+entry and exit quotes separately with `capture_research_quote`.
+`book-score` settles only an original, fresh matched pair with displayed
+depth. Two quotes alone cannot establish the realized intrahour range.
+Neither the forecasts nor any of these CLI commands route orders or
+change runtime settings.
