@@ -605,6 +605,38 @@ def evaluate_side_source_policy(
     }
 
 
+def source_status_from_pvalue(*, count, win_rate, net_pnl, min_trades,
+                              degrade_win_rate, block_win_rate, block_net_pnl, pvalue):
+    """Apply the source performance thresholds to already observed statistics."""
+    if count < int(min_trades):
+        return "insufficient"
+    significant = pvalue is None or pvalue < 0.20
+    if win_rate < float(block_win_rate) and net_pnl <= float(block_net_pnl) and significant:
+        return "blocked"
+    if win_rate < float(degrade_win_rate) and net_pnl < 0 and significant:
+        return "degraded"
+    return "healthy"
+
+
+def source_performance_status(*, count, win_rate, net_pnl, min_trades,
+                              degrade_win_rate, block_win_rate, block_net_pnl):
+    """Classify exact decision-time source aggregates without reading trade history."""
+    if count < int(min_trades):
+        return "insufficient", None
+    pvalue = None
+    try:
+        from src.analysis.strategy_scorer import _binomial_pvalue_two_sided
+
+        pvalue = _binomial_pvalue_two_sided(int(round(win_rate * count)), count, 0.5)
+    except Exception:
+        pass
+    return source_status_from_pvalue(
+        count=count, win_rate=win_rate, net_pnl=net_pnl, min_trades=min_trades,
+        degrade_win_rate=degrade_win_rate, block_win_rate=block_win_rate,
+        block_net_pnl=block_net_pnl, pvalue=pvalue,
+    ), pvalue
+
+
 def evaluate_source_policy(
     trades: Iterable[Dict],
     *,
@@ -629,7 +661,11 @@ def evaluate_source_policy(
     net_pnl = float(summary.get("net_pnl", 0.0) or 0.0)
     metrics = {"count": count, "win_rate": win_rate, "net_pnl": net_pnl}
 
-    if count < int(min_trades):
+    status, pvalue = source_performance_status(
+        **metrics, min_trades=min_trades, degrade_win_rate=degrade_win_rate,
+        block_win_rate=block_win_rate, block_net_pnl=block_net_pnl,
+    )
+    if status == "insufficient":
         return {
             "status": "insufficient",
             "reason": f"Need {min_trades} closed {normalized} trades before policy activates",
@@ -637,32 +673,8 @@ def evaluate_source_policy(
             "source": normalized,
         }
 
-    # ★ H28 FIX: previously a low win-rate run with negative net PnL
-    # automatically tripped the "blocked" / "degraded" gates even when the
-    # sample size was small enough that the underperformance was not
-    # statistically distinguishable from noise (mirror of the H16 fix in
-    # strategy_scorer).  Reuse the same exact two-sided binomial p-value
-    # against a 50% null so a 4/12 streak isn't treated identically to a
-    # 25/100 sustained underperformance.
-    pvalue = None
-    try:
-        wins = int(round(win_rate * count))
-        # Lazy import keeps this module importable in environments that
-        # don't have scipy installed; the helper has its own fallback.
-        from src.analysis.strategy_scorer import _binomial_pvalue_two_sided
-        pvalue = _binomial_pvalue_two_sided(wins, count, 0.5)
-    except Exception:
-        pvalue = None
     metrics["win_rate_pvalue"] = round(pvalue, 4) if pvalue is not None else None
-    significant_underperformance = (
-        pvalue is None or pvalue < 0.20
-    )
-
-    if (
-        win_rate < float(block_win_rate)
-        and net_pnl <= float(block_net_pnl)
-        and significant_underperformance
-    ):
+    if status == "blocked":
         return {
             "status": "blocked",
             "reason": (
@@ -675,11 +687,7 @@ def evaluate_source_policy(
             "metrics": metrics,
             "source": normalized,
         }
-    if (
-        win_rate < float(degrade_win_rate)
-        and net_pnl < 0
-        and significant_underperformance
-    ):
+    if status == "degraded":
         return {
             "status": "degraded",
             "reason": (

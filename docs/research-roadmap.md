@@ -123,7 +123,38 @@ sudo python3 -I -B /opt/hyperliquid-copy-guard-capture/current/scripts/collect_c
 `status` separates quote pairs with verified admission from price-only
 pairs. Exports are append-only inputs for a later research trial, not a
 report of trading performance. The dashboard's Research Ledger shows
-registered experiments; it does not yet show live collection status.
+registered experiments separately from the copy-risk progress counters.
+
+### Copy-risk shadow replay
+
+The paper worker records compact guard inputs for up to 24 eligible copy
+observations per hour. These are decision-time aggregates, effective
+thresholds, regime, cash and relevant book counts, not wallet addresses,
+trading keys, or raw settings dumps. The writer is best-effort, and does
+not run any additional external reads or make execution decisions.
+
+The replay checks the global source guard with the same thresholds and a
+reconstructed significance test. It requires agreement with the actual
+guard result, exact code and candidate binding, and capture before price
+selection. Without that agreement, the tape slot remains unmeasured.
+Only this global guard changes between arms. The replay can prove that a
+known independent block still rejects a candidate, for example a blocked
+source or a conflicting paper book with no competing signals or rotation.
+It cannot approve a guard-blocked candidate when the firewall, sizing, or
+other dependent gates were not independently verified. An ordinary verified
+paper admission can be carried unchanged into both arms. No P&L is assigned
+to the missing counterfactuals.
+
+The separate `hyperliquid-copy-risk-report.timer` reads both inputs
+without network access and publishes only aggregate counts to
+`/var/lib/hyperliquid-copy-risk/copy_guard_research.json`. The dashboard
+Compose overlay mounts this directory read-only and reports unavailable
+status until the separate service publishes a fresh report. The existing collector, BTC study
+and stock workers do not need to restart with this timer. To inspect the
+parity reasons or export the existing observations as a pinned tape, run
+`scripts/report_copy_risk_replay.py` with its state and paper DB paths and,
+for export, `--export-tape FILE` (new file only). Use that export only for
+research. The ordinary registration and forward-holdout gates still apply.
 
 ## Kronos
 
@@ -150,3 +181,10 @@ disagrees, or skip if the pinned model has insufficient directional edge.
 Cash is a fourth benchmark. Model omissions invalidate a paired candidate;
 they are not scored as successful skips. Keep the forecast out of execution
 and use new forward data rather than assuming pretraining was uncontaminated.
+
+For a historical illustration, run `python -m scripts.demo_kronos --market
+reports/matched-btc-market-20261206.sqlite3 --bundle BUNDLE
+--bundle-sha256 SHA` in the isolated CPU environment. The four fixed
+December 5 UTC slots use only the 100 bars preceding each forecast; the
+next 30-minute close is looked up afterwards. This is not a holdout
+performance result or an active trading signal.

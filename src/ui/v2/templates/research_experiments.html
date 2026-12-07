@@ -7,6 +7,23 @@
     <a class="desk-table-link" href="/research">Research overview</a>
   </header>
   <section class="desk-panel">
+    <div class="desk-panel-heading"><div><h2>Copy guard evidence</h2><p>Completed hourly windows</p></div>{{ badge("Paper research") }}</div>
+    {% if not copy_risk %}
+      <p class="desk-decision-empty">Collection status unavailable.</p>
+    {% else %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Copy guard evidence">
+      <table class="desk-table">
+        <thead><tr><th scope="col">Hours</th><th scope="col">Candidates</th><th scope="col">Quote pairs</th><th scope="col">Verified admissions</th><th scope="col">Still blocked without guard</th><th scope="col">Unmeasured</th><th scope="col">Replay mismatches</th></tr></thead>
+        <tbody><tr>
+          <td>{{ copy_risk.completed_hours }}</td><td>{{ copy_risk.candidates }}</td><td>{{ copy_risk.quote_pairs }}</td>
+          <td>{{ copy_risk.verified_admissions }}</td><td>{{ copy_risk.off_still_blocked }}</td>
+          <td>{{ copy_risk.unmeasured }}</td><td>{{ copy_risk.guard_disagreements }}</td>
+        </tr></tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+  <section class="desk-panel">
     <div class="desk-panel-heading"><div><h2>Experiments</h2><p>Latest 30 registrations</p></div>{{ badge("No live approval") }}</div>
     {% if not report.available %}
     <p class="desk-decision-empty">Research ledger unavailable.</p>

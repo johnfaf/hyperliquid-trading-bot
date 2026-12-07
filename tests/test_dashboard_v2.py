@@ -166,8 +166,13 @@ def test_research_distinguishes_late_funding_legacy_and_missing_ledgers(client, 
 
 def test_research_ledger_is_private_and_renders_rejections(client, monkeypatch):
     from src.learning import research_trials
+    from src.ui.v2.routers import pages
 
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "research-ledger-test")
+    monkeypatch.setattr(pages,"read_progress",lambda _: {
+        "completed_hours":10,"candidates":6,"quote_pairs":3,"verified_admissions":2,
+        "off_still_blocked":1,"guard_disagreements":0,"unmeasured":7,"measured":3,
+    })
     monkeypatch.setattr(research_trials, "recent", lambda _: {
         "available": True, "rejected_proposals": [{"batch":"copy-research","observed_at":"2026-12-07","reason":"invalid_proposal"}],
         "trials": [{"batch":"copy-research","id":"a"*64,"at":"2026-12-07","family":"copy_guard",
@@ -178,6 +183,7 @@ def test_research_ledger_is_private_and_renders_rejections(client, monkeypatch):
     assert client.post("/api/auth/login", data={"token":"research-ledger-test"},follow_redirects=False).status_code==303
     response = client.get("/research/experiments")
     assert response.status_code==200 and "Invalid Proposal" in response.text
+    assert "Copy guard evidence" in response.text and "Verified admissions" in response.text
     assert "quotes unmeasured" in response.text and "<script>blocked</script>" not in response.text
 
 
