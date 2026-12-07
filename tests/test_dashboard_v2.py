@@ -164,6 +164,23 @@ def test_research_distinguishes_late_funding_legacy_and_missing_ledgers(client, 
         assert "Verified funded closes" not in result.text
 
 
+def test_research_ledger_is_private_and_renders_rejections(client, monkeypatch):
+    from src.learning import research_trials
+
+    monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "research-ledger-test")
+    monkeypatch.setattr(research_trials, "recent", lambda _: {
+        "available": True, "rejected_proposals": [{"batch":"copy-research","observed_at":"2026-12-07","reason":"invalid_proposal"}],
+        "trials": [{"batch":"copy-research","id":"a"*64,"at":"2026-12-07","family":"copy_guard",
+                    "hypothesis":"<script>blocked</script>","result":{"state":"blocked","windows":{},
+                    "reasons":[["validation","unmeasured","quotes_unmeasured"]]}}],
+    })
+    assert client.get("/research/experiments", follow_redirects=False).status_code==303
+    assert client.post("/api/auth/login", data={"token":"research-ledger-test"},follow_redirects=False).status_code==303
+    response = client.get("/research/experiments")
+    assert response.status_code==200 and "Invalid Proposal" in response.text
+    assert "quotes unmeasured" in response.text and "<script>blocked</script>" not in response.text
+
+
 def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, monkeypatch):
     from src.learning import promotion_review, strategy_evidence
     from src.ui.v2.routers import pages, traders

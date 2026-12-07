@@ -50,7 +50,7 @@ sudo -n python3 -I -B /opt/hyperliquid-releases/TOOLS_SHA/scripts/intake_paper_i
   prepare FULL_SHA --directory /srv/hyperliquid-bot/rollbacks/INTAKE_DIR --proof-sha256 PROOF_SHA
 ```
 
-The default is read-only. It checks a conservative load budget on the Docker and containerd volumes and keeps the paper operating reserve. Add `--load` only when the plan passes. That prepares only `hyperliquid-bot:paper-FULL_SHA` and does not change the running tag, start a container, or satisfy the independent off-host restore requirement. The separate rollout command still enforces the normal storage, receipt and flat-book checks for activation.
+The default is read-only. It checks a conservative load budget on the Docker and containerd volumes, including 4 GiB left over on the import volume. The installer validates either the attested config digest or the verified single OCI manifest digest with the same configuration and layers. Add `--load` only when the plan passes. That prepares only `hyperliquid-bot:paper-FULL_SHA` and does not change the running tag, start a container, or satisfy the independent off-host restore requirement. The separate rollout command still enforces the normal storage, receipt and flat-book checks for activation.
 
 Measure before each live backup with `scripts/capture_offhost_paper.py --preflight --directory OFF_HOST_DIR --host USER@HOST --key SSH_KEY --max-ledger-gib N`. This transfers no files and reports space needed for the receiver's temporary and final SQLite copies. If the source has outgrown the default 20 GiB cap, use the same explicit `--max-ledger-gib N` for capture and for `scripts/recovery_bundle.py verify`. The restore retains at least 1 GiB of scratch reserve.
 

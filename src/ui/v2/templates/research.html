@@ -4,7 +4,7 @@
 <div class="desk-content">
   <header class="desk-pagehead">
     <div><div class="desk-kicker">{{ icon("activity",15) }} Hyperliquid</div><h1>Research</h1><p class="desk-muted">Separate ledgers &middot; No live approval</p></div>
-    <div class="desk-actions"><a class="text-sm text-sky-300 underline" href="/trades?scope=all">Trade review</a><a class="desk-icon-btn" href="/research" title="Refresh research" aria-label="Refresh research">{{ icon("refresh") }}</a></div>
+    <div class="desk-actions"><a class="desk-table-link" href="/research/experiments">Research ledger</a><a class="desk-icon-btn" href="/research" title="Refresh research" aria-label="Refresh research">{{ icon("refresh") }}</a></div>
   </header>
   {% set learning = forward_shadow.get("btc_short_learning") if forward_shadow else none %}
   {% if learning %}
