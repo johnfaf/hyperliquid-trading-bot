@@ -36,7 +36,8 @@ def probe(revision):
                     headers={"Origin": "https://restore.test"}) as client:
         health = client.get("/api/health")
         if (health.status_code != 200 or health.json()["version"]["commit"] != revision
-                or client.get("/trades", follow_redirects=False).status_code != 303):
+                or any(client.get(page, follow_redirects=False).status_code != 303
+                       for page in ("/trades", "/trade-quality"))):
             raise ValueError("restored dashboard failed revision or private access check")
         authenticated = client.post("/api/auth/login", data={"token": os.environ["DASHBOARD_AUTH_TOKEN"]},
                                     follow_redirects=False)
@@ -48,6 +49,10 @@ def probe(revision):
             raise ValueError("restored trade dashboard failed")
         if last_trade is not None and client.get(f"/trades/{last_trade}").status_code != 200:
             raise ValueError("restored trade detail failed")
+        quality = client.get("/trade-quality")
+        if (quality.status_code != 200 or "BTC scalping audit" not in quality.text
+                or "Paper ledger unavailable." in quality.text):
+            raise ValueError("restored trade quality page could not read its ledger")
     return {"passed": True, "check": "restored_dashboard_smoke", "revision": revision, "trade_rows": rows,
             "worker_started": False, "broker_connectivity_tested": False, "live_approved": False}
 

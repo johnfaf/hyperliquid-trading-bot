@@ -43,6 +43,15 @@ The manual run retains the exact tested image archive and its JSON receipt for s
 
 Do not import into a nearly full Docker filesystem. Building elsewhere also does not move the active paper database or create working space for it. Keep the running and rollback images, confirm Docker and containerd storage capacity, and repeat the independent restore and flat-book checks before planning an outage or switching containers.
 
+Use `python -m scripts.intake_paper_image verify-offhost FULL_SHA --directory ARTIFACT_DIR` to verify both attestations and check that the candidate is an untagged export of a single tested image. Put only the verified archive and receipt into a new root-owned mode-0700 directory immediately under the private backup mount; both files must be mode 0600. Keep the printed proof hash independently of the uploaded files. From an attested tool release on the VPS, run:
+
+```sh
+sudo -n python3 -I -B /opt/hyperliquid-releases/TOOLS_SHA/scripts/intake_paper_image.py \
+  prepare FULL_SHA --directory /srv/hyperliquid-bot/rollbacks/INTAKE_DIR --proof-sha256 PROOF_SHA
+```
+
+The default is read-only. It checks a conservative load budget on the Docker and containerd volumes and keeps the paper operating reserve. Add `--load` only when the plan passes. That prepares only `hyperliquid-bot:paper-FULL_SHA` and does not change the running tag, start a container, or satisfy the independent off-host restore requirement. The separate rollout command still enforces the normal storage, receipt and flat-book checks for activation.
+
 Measure before each live backup with `scripts/capture_offhost_paper.py --preflight --directory OFF_HOST_DIR --host USER@HOST --key SSH_KEY --max-ledger-gib N`. This transfers no files and reports space needed for the receiver's temporary and final SQLite copies. If the source has outgrown the default 20 GiB cap, use the same explicit `--max-ledger-gib N` for capture and for `scripts/recovery_bundle.py verify`. The restore retains at least 1 GiB of scratch reserve.
 
 When the off-host drive cannot hold two complete SQLite copies, use `scripts/capture_vps_staged_paper.py receive RUNNING_SHA --directory OFF_HOST_DIR --host USER@HOST --key SSH_KEY --tools-revision ATTESTED_TOOLS_SHA --max-ledger-gib N --preflight`. This validates the exact running paper revision, the backup mount, and the flat book without making a copy. For a real capture, replace `--preflight` with `--age LOCAL_AGE_EXECUTABLE`. Temporary raw SQLite copies are restricted to a private directory on the backup volume; the stream is protected by SSH and age-encrypted on arrival before it is saved off-host. Keep the existing public age recipient in that directory. No age identity goes to the VPS. The command does not stop a worker, and the resulting archive still needs an independent restore and final locked comparison before rollout.
