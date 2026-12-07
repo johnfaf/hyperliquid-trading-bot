@@ -221,5 +221,9 @@ candidate, both model bundles, and a timestamped prefix. Attach public
 entry and exit quotes separately with `capture_research_quote`.
 `book-score` settles only an original, fresh matched pair with displayed
 depth. Two quotes alone cannot establish the realized intrahour range.
+
+The separate [BTC reclaim study](btc-reclaim-study.md) compares two-hour
+reversal, continuation, and cash on the same public book events. It uses no
+Kronos forecast or execution credentials and keeps its own forward window.
 Neither the forecasts nor any of these CLI commands route orders or
 change runtime settings.
