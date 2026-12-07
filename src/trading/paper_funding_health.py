@@ -1,16 +1,19 @@
 """Read-only funding evidence checks for the paper research page."""
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 import re
 import sqlite3
 
+from src.trading.funding_gap_diagnostics import diagnose_missing, frozen_missing_hours, settlement_rows
 from src.trading.paper_funding import FundingLedger, HOUR, MODEL, hours_between, ledger_path, millis, verified_cost
 from src.trading.paper_reporting import fields, timestamp
 from src.trading.trade_decision_memory import number
 
 LIMIT = 2000
 GRACE_MS = 5 * 60_000
+DIAGNOSE_MAX_HOURS = 6000
 
 
 def close_result(row, meta):
@@ -33,32 +36,59 @@ def _open(path):
     return conn
 
 
-def funding_health(path, now):
+def _diagnose(path, gaps, instant):
+    by_coin = defaultdict(list)
+    for coin, hour, through in gaps:
+        by_coin[coin].append((hour, through))
+    counts = Counter()
+    try:
+        with closing(_open(path)) as db:
+            db.execute("BEGIN")
+            for coin, rows in by_coin.items():
+                first, last = min(row[0] for row in rows), max(row[0] for row in rows)
+                oracle, rates = settlement_rows(db, coin, first, last)
+                for hour, through in rows:
+                    key = diagnose_missing(hour, through, instant, oracle.get(hour), rates.get(hour))
+                    counts[key] += 1
+    except (sqlite3.Error, OSError):
+        return None
+    return dict(counts)
+
+
+def funding_health(path, now, *, days=1, coin=None, strategy_type=None, source=None):
+    if type(days) is not int or not 1 <= days <= 30 or now.utcoffset() is None:
+        raise ValueError("provide an aware clock and a 1-30 day funding window")
+    cutoff = now - timedelta(days=days)
     result = {
-        "state": "Ledger unavailable", "observed_at": now.isoformat(), "last_oracle_hour": None,
+        "state": "Ledger unavailable", "available": False, "observed_at": now.isoformat(),
+        "window_start": cutoff.isoformat(), "window_days": days, "last_oracle_hour": None,
         "active": 0, "open_due": 0, "pending_hours": 0, "overdue_hours": 0, "invalid_open": 0,
         "cross_hour_closes": 0, "verified_closes": 0, "unverified_closes": 0,
-        "by_exit": {},
+        "modeled_closes": 0, "no_settlement_due_closes": 0, "legacy_cross_hour_closes": 0,
+        "close_gap_hours": None, "by_exit": {},
     }
-    cutoff = now - timedelta(days=1)
     instant = millis(now)
     ledger = FundingLedger(ledger_path(path))
     columns = "coin, side, size, leverage, opened_at, closed_at, metadata"
+    coin_where, params = (" AND coin=?", (coin,)) if coin is not None else ("", ())
     try:
         with closing(_open(path)) as conn:
             conn.execute("BEGIN")
             opened = conn.execute(
-                f"SELECT {columns} FROM paper_trades WHERE status='open' LIMIT ?", (LIMIT + 1,)
+                f"SELECT {columns} FROM paper_trades WHERE status='open'{coin_where} LIMIT ?", (*params, LIMIT + 1)
             ).fetchall()
             closed = conn.execute(
-                f"SELECT {columns}, pnl FROM paper_trades WHERE status='closed' AND closed_at>=? AND closed_at<? "
-                "ORDER BY closed_at DESC LIMIT ?", (cutoff.isoformat(), now.isoformat(), LIMIT + 1)
+                f"SELECT {columns}, pnl FROM paper_trades WHERE status='closed'{coin_where} "
+                "AND closed_at>=? AND closed_at<? ORDER BY closed_at DESC LIMIT ?",
+                (*params, cutoff.isoformat(), now.isoformat(), LIMIT + 1)
             ).fetchall()
     except (OSError, sqlite3.Error):
         return result
     if max(len(opened), len(closed)) > LIMIT:
         return {**result, "state": "Report limit reached"}
 
+    result["available"] = True
+    sidecar_unreadable = False
     if ledger.path.exists():
         try:
             with closing(_open(ledger.path)) as conn:
@@ -67,10 +97,16 @@ def funding_health(path, now):
                     ((instant//HOUR+1)*HOUR,),
                 ).fetchone()[0]
         except (OSError, sqlite3.Error):
-            return {**result, "state": "Funding sidecar unreadable"}
+            sidecar_unreadable = True
+
+    def in_scope(meta):
+        return ((strategy_type is None or meta.get("strategy_type") == strategy_type)
+                and (source is None or meta.get("source") == source))
+
     for row in opened:
         trade = dict(row)
-        if fields(trade["metadata"]).get("paper_funding_model") != MODEL:
+        meta = fields(trade["metadata"])
+        if not in_scope(meta) or meta.get("paper_funding_model") != MODEL:
             continue
         result["active"] += 1
         summary = ledger.position(trade, now=now)
@@ -82,15 +118,24 @@ def funding_health(path, now):
         for hour in summary["missing_hours"]:
             key = "overdue_hours" if instant-hour >= GRACE_MS else "pending_hours"
             result[key] += 1
+    gaps, capped = [], False
     for row in closed:
         meta = fields(row["metadata"])
-        if meta.get("paper_funding_model") != MODEL:
+        if not in_scope(meta):
             continue
         ended = timestamp(row["closed_at"])
         if ended is None or not cutoff <= ended < now:
             continue
-        hours = hours_between(millis(row["opened_at"]), millis(ended))
+        began, through = millis(row["opened_at"]), millis(row["closed_at"])
+        hours = hours_between(began, through)
+        if meta.get("paper_funding_model") != MODEL:
+            result["legacy_cross_hour_closes"] += (
+                began is not None and through is not None and began//HOUR < through//HOUR
+            )
+            continue
+        result["modeled_closes"] += 1
         if hours == []:
+            result["no_settlement_due_closes"] += 1
             continue
         result["cross_hour_closes"] += 1
         reason = meta.get("close_reason") or fields(meta.get("exit_decision")).get("reason")
@@ -102,8 +147,18 @@ def funding_health(path, now):
         group[outcome] += 1
         key = "verified_closes" if outcome == "verified" else "unverified_closes"
         result[key] += 1
+        if outcome == "missing_receipt" and not capped:
+            missing = frozen_missing_hours(row, meta)
+            if len(gaps)+len(missing) > DIAGNOSE_MAX_HOURS:
+                capped = True
+            else:
+                gaps.extend((row["coin"], hour, through) for hour in missing)
 
-    if result["overdue_hours"] or result["unverified_closes"] or result["invalid_open"]:
+    if not capped:
+        result["close_gap_hours"] = _diagnose(ledger.path, gaps, instant) if gaps else {}
+    if sidecar_unreadable:
+        state = "Funding sidecar unreadable"
+    elif result["overdue_hours"] or result["unverified_closes"] or result["invalid_open"]:
         state = "Evidence gaps"
     elif result["pending_hours"]:
         state = "Waiting for published rates"

@@ -141,6 +141,29 @@ def test_quote_scorecard_is_private_and_renders_unmeasured_vals(client, monkeypa
     assert "Unmeasured" in page.text and "Awaiting first capture" in page.text
 
 
+@pytest.mark.parametrize("available", [True, False])
+def test_research_distinguishes_late_funding_legacy_and_missing_ledgers(client, monkeypatch, available):
+    from src.learning import strategy_evidence
+    from src.ui.v2.routers import pages
+
+    monkeypatch.setattr(strategy_evidence, "scorecard", lambda *a, **k: {"available": False})
+    host = {"available": available, "state": "Evidence gaps"}
+    if available:
+        host.update(active=0, open_due=0, overdue_hours=0, pending_hours=0, invalid_open=0,
+                    legacy_cross_hour_closes=5, cross_hour_closes=2, verified_closes=1,
+                    unverified_closes=1, close_gap_hours={"rate_arrived_after_close": 1})
+    monkeypatch.setattr(pages, "host_status", lambda *_: {"paper_funding": host})
+    result = client.get("/research")
+    assert result.status_code == 200
+    if available:
+        assert "Cross-hour closes outside the funding recorder: 5" in result.text
+        assert "Rate arrived after close" in result.text
+        assert "1 / 2" in result.text
+    else:
+        assert "Funding outcomes unmeasured" in result.text
+        assert "Verified funded closes" not in result.text
+
+
 def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, monkeypatch):
     from src.learning import promotion_review, strategy_evidence
     from src.ui.v2.routers import pages, traders

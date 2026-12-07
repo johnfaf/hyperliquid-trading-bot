@@ -31,6 +31,27 @@ arithmetic and funding coverage can be cross-checked. No live spread,
 slippage or fees are certified. Missing cost evidence, small cohorts or
 positive P&L concentrated in one day are not promotion evidence.
 
+### Funding coverage
+
+```sh
+python -m scripts.report_paper_funding --paper-db /private/bot.db --days 30 \
+  --coin BTC --strategy-type scalping --source strategy
+```
+
+Unmarked cross-hour trades are reported separately from trades opened
+under the recorder. A modeled trade that closed before any settlement was
+due is counted separately from a cross-hour close. The Research page shows
+the last 24 hours. Its close-gap breakdown distinguishes a missing oracle
+or rate, a conflict, and a rate actually received after the close.
+
+The public collector can retry missing settlements for closes within the
+last two hours when it already has a valid pre-settlement oracle sample.
+It prioritizes open positions and caps extra assets per run. It writes the
+actual receipt time to the public-data sidecar; it never edits the close,
+account balance, or verification outcome. An offline import, an unavailable
+oracle, and a late receipt cannot certify the original paper P&L. This is
+not an account's actual broker funding.
+
 ## Matched BTC replay
 
 One independent opportunity per UTC day. All arms get the first eligible
