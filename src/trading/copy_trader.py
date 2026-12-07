@@ -25,6 +25,8 @@ from src.data import decision_coverage
 from src.data import hyperliquid_client as hl
 from src.discovery.wallet_automation_evidence import COPY_OBSERVATION, copy_wallet_receipt
 from src.analysis.trade_analytics import evaluate_source_policy, evaluate_side_source_policy
+from src.backtest.copy_risk_replay import STAGE as COPY_RISK_SNAPSHOT, code_digest as copy_risk_code
+from src.backtest.research_counterfactual import HOUR, SYMBOLS as COPY_RESEARCH_COINS
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal, signal_from_copy_trade
 from src.signals.decision_firewall import DecisionFirewall
 from src.signals.agent_scoring import AgentScorer
@@ -122,6 +124,8 @@ class CopyTrader:
         self.rotation_manager = PortfolioRotationManager()
         self._closed_events: List[Dict] = []
         self._sizer_fallback_count = 0
+        self._risk_snapshot_hour = None
+        self._risk_snapshot_count = 0
         self.enabled = bool(getattr(config, "COPY_TRADER_ENABLED", True))
         self.max_concurrent_trades = max(
             0, int(getattr(config, "COPY_TRADER_MAX_CONCURRENT_TRADES", 5))
@@ -1084,6 +1088,55 @@ class CopyTrader:
         ):
             decision_journal.record_decision_outcome(decision_id)
 
+    def _capture_research_inputs(self, signal, trade_signal, guard, account, paper_book, risk_book, regime, single):
+        """Record bounded paper-only evidence; no extra policy or broker calls."""
+        observation = signal.get("copy_observation")
+        coin, side = trade_signal.coin, trade_signal.side.value
+        if (signal["type"]!="copy_open" or coin not in COPY_RESEARCH_COINS or not isinstance(observation,dict)
+                or observation.get("recent_poll") is not True
+                or os.getenv("BOT_RUN_MODE","").strip().lower()!="paper"
+                or config.LIVE_TRADING_ENABLED or config.LIGHTER_LIVE_TRADING_ENABLED):
+            return
+        wall = int(clock_provider.utc_now().timestamp())
+        hour, offset = divmod(wall,HOUR)
+        if offset>=600:
+            return
+        if self._risk_snapshot_hour != hour:
+            self._risk_snapshot_hour, self._risk_snapshot_count = hour, 0
+        if self._risk_snapshot_count>=24:
+            return
+        self._risk_snapshot_count += 1
+        source_gate = ("truncated_source" if self._entry_source_issue(signal)
+                       else "source_blocklist" if self._is_source_blocklisted(signal)[0] else "clear")
+        same_coin = [position for position in paper_book if position.get("coin")==coin]
+        opposite = sum(
+            str(getattr(p.get("side"),"value",p.get("side")) or "").strip().lower() not in ("",side)
+            for p in same_coin
+        )
+        metrics = guard.get("metrics") or {}
+        run_regime = (regime or {}).get("overall_regime")
+        labels = {"bullish","bearish","crash","trending_up","trending_down","ranging","neutral","volatile"}
+        decision_journal.record_stage_event(
+            signal["decision_id"], stage=COPY_RISK_SNAPSHOT, status="captured",
+            metadata={
+                "code":copy_risk_code(),"paper_only":True,"status":guard.get("status"),
+                "signal":{"coin":coin,"side":side,"price":number(signal.get("price")),
+                          "confidence":number(trade_signal.confidence),"source_gate":source_gate},
+                "metrics":{key:metrics.get(key) for key in ("count","win_rate","net_pnl","win_rate_pvalue")},
+                "settings":{"min_trades":self.auto_pause_min_closed_trades,
+                            "degrade_win_rate":self.auto_pause_degrade_win_rate,
+                            "block_win_rate":self.auto_pause_block_win_rate,
+                            "block_net_pnl":self.auto_pause_block_net_pnl},
+                "account_balance":number(account.get("balance")),
+                "regime":run_regime if isinstance(run_regime,str) and run_regime in labels else "unclassified",
+                "single_signal":single,"rotation_enabled":bool(config.ROTATION_ENGINE_ENABLED),
+                "book":{"total":len(paper_book),"risk_total":len(risk_book),"coin_count":len(same_coin),
+                        "opposite_count":opposite,"copy_count":self._open_copy_trade_count(paper_book),
+                        "copy_cap":self.max_concurrent_trades,"same_copy":self._has_open_copy_from_source(
+                            paper_book,source_trader=signal.get("source_trader",""),coin=coin,side=side)},
+            },
+        )
+
     def execute_copy_signals(self, signals: List[Dict],
                               regime_data: Optional[Dict] = None,
                               execution_open_positions: Optional[List[Dict]] = None) -> List[Dict]:
@@ -1169,6 +1222,11 @@ class CopyTrader:
                             )
                         except Exception:
                             logger.warning("Copy decision observation could not be journaled", exc_info=True)
+                    try:
+                        self._capture_research_inputs(signal,trade_signal,guardrail,account,open_trades,
+                                                      risk_open_positions,regime_data,len(signals)==1)
+                    except Exception:
+                        logger.warning("Copy research snapshot could not be journaled", exc_info=True)
                     decision_coverage.bind_signal(ref, trade_signal)
 
                     def reject(reason):

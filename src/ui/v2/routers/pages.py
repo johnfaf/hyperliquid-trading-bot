@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from src.data.decision_coverage import read_report as decision_coverage_report
 from src.ui.v2.auth import require_auth, verify_cookie
 from src.ui.v2.cache import get_ttl
+from src.ui.v2.copy_risk_progress import read_progress
 from src.ui.v2.desk import STOCK_LABELS, host_status, snapshot
 from src.ui.v2.events import get_recent_events
 from src.ui.v2.trade_quality import quality
@@ -136,10 +137,12 @@ async def research_experiments(request: Request):
 
     ledger = Path(config.DB_PATH).with_suffix(".research.sqlite3")
     report = {"available":False,"trials":[],"rejected_proposals":[]}
+    copy_risk = {}
     if request.app.state.restored_ledger is None:
         report = await run_in_threadpool(recent, ledger)
+        copy_risk = await run_in_threadpool(read_progress,datetime.now(timezone.utc))
     return get_templates().TemplateResponse(request, "research_experiments.html",
-                                             {"title":"Research Ledger","report":report})
+                                             {"title":"Research Ledger","report":report,"copy_risk":copy_risk})
 
 
 @router.get("/trade-quality", response_class=HTMLResponse)

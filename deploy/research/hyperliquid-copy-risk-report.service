@@ -1,0 +1,20 @@
+[Unit]
+Description=Build copy-risk parity counts from read-only research and paper ledgers
+
+[Service]
+Type=oneshot
+StateDirectory=hyperliquid-copy-risk
+StateDirectoryMode=0755
+ExecStart=/usr/bin/python3 -I -B /opt/hyperliquid-copy-risk/current/scripts/report_copy_risk_replay.py --state-dir /var/lib/hyperliquid-copy-guard-capture --paper-db /srv/hyperliquid-bot/paper/bot.db --publish-dir /var/lib/hyperliquid-copy-risk
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/srv/hyperliquid-bot/paper /var/lib/hyperliquid-copy-guard-capture
+InaccessiblePaths=-/etc/hyperliquid-bot -/etc/hyperliquid-stock-paper -/etc/hyperliquid-stock-drill -/run/docker.sock
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+UMask=0022
+TimeoutStartSec=35

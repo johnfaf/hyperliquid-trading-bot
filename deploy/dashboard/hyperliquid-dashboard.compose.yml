@@ -5,3 +5,8 @@ services:
       DECISION_COVERAGE_ENABLED: "true"
       PAPER_PORTFOLIO_GUARD_ENABLED: "true"
       PAPER_FUNDING_LEDGER_ENABLED: "true"
+    volumes:
+      - type: bind
+        source: /var/lib/hyperliquid-copy-risk
+        target: /research-status
+        read_only: true

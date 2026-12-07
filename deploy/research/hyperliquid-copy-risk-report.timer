@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the private copy-risk progress report
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=20s
+
+[Install]
+WantedBy=timers.target
