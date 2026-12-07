@@ -1,6 +1,6 @@
 """Append-only experiment memory. No worker configuration comes from this ledger."""
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ import re
 import sqlite3
 
 from src.backtest.research_counterfactual import HOUR, PARAMETERS, PROTOCOL, config, evaluate
+from src.core import clock_provider
 
 SHA = re.compile(r"[a-f0-9]{64}")
 BATCH = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -42,7 +43,7 @@ def code_identity():
 
 
 def now():
-    return datetime.now(UTC)
+    return clock_provider.utc_now()
 
 
 def read_pinned(path, expected):
