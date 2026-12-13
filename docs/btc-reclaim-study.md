@@ -67,3 +67,60 @@ removing its largest winner, and positive lower two-day block bands for
 both reversal net and lift over continuation. Historical replays never
 pass this forward gate. No result grants paper or live permission, and
 neither this gate nor the P&L includes infrastructure overhead.
+
+## Evidence monitor and restore
+
+Research > Investment scorecard shows four operational checks (quotes,
+funding, mature pairs and verified archive). These are display-only rows,
+not additional investment gates. The separate monitor uses the original
+registration digest, source pins and read-only SQLite connections. It counts
+the minute and +5 second slots after a 10-second ingestion allowance. It
+never settles a position. A rate gets the full 20-minute publication grace.
+The dashboard publisher flags stale inputs, overdue hours, coverage below
+90%, an archive older than 27 hours or a missing final snapshot. Telegram
+delivery is deduplicated after acknowledgement and reports recovery.
+
+The independent `hyperliquid-btc-evidence@observe.timer` runs every two
+minutes. The `@archive.timer` restores a new checkpoint daily at 00:42 UTC,
+with an extra run at 21:25 UTC on January 11, 2027. Both use the tools release
+at `/opt/hyperliquid-btc-evidence/current`, **not** the trial directory.
+The private state directory `/var/lib/hyperliquid-btc-evidence` must contain
+the attested original release tarball as `paper-source.tar.gz`.
+
+Each ZIP holds the original source archive, registration, exact BTC inputs
+for every rule-readable quote slot including warmup, oracle and settled rate
+tables, and a manifest with source row counts and digests. The archive
+does not contain the trading ledger, API tokens or strategy outcomes.
+The ZIP is checked against source rows, SQLite integrity and recomputed
+coverage before publication. Daily files are retained independently.
+Verification establishes reproducibility, not gap-free data. Keep the
+SHA-256 separately and check the transferred copy on a trusted machine:
+
+```sh
+python -B -m scripts.btc_study_archive /private/btc-final.zip --sha256 "$KNOWN_DIGEST"
+```
+
+Use only verified bundles. To reproduce a final result, unpack in a fresh
+private directory, verify the embedded source attestation for the registered
+release, and use the original forward command there with the bundled
+`quotes.sqlite3`, `funding.sqlite3` and `registration.json`. Daily snapshots
+are for recovery, not interim scoring.
+
+## Historical execution comparison
+
+```sh
+python3 -B -m scripts.replay_paper_execution_cost --paper /private/bot.db \
+  --quotes /private/flow.sqlite3 --funding /private/bot.funding.sqlite3 --out /private/replay.json
+```
+
+This standalone diagnostic takes uniquely linked approved direct-strategy
+BTC and ETH paper opens from November 17, 2026 through December 7 at 21:00
+UTC (exclusive). It never reads the forward funding database or post-cutoff
+quotes. Compare the first book observed after the recorded paper open with
+the first book after a 60-second wait, at a common exit 15 minutes after
+the open. No limit fills or order placement. A maximum of two five-second
+slots is allowed, both venue and receipt must follow the target, and an
+undersized first book is not replaced. Only fully priced pairs contribute
+to the comparison. Reports show missing and shallow books separately, with
+net = midpoint move - spread - slippage - fees - signed funding. Figures
+are independent $75 capped opportunities, not a portfolio or actual fills.

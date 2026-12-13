@@ -1,0 +1,24 @@
+[Unit]
+Description=Read-only BTC reclaim evidence: %i
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/hyperliquid-btc-evidence/current
+StateDirectory=hyperliquid-btc-evidence
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B -m scripts.btc_study_evidence %i
+Environment=PYTHON_DOTENV_DISABLED=1
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+ReadOnlyPaths=/var/lib/hyperliquid-btc-reclaim /var/lib/hyperliquid-absorption/data
+InaccessiblePaths=-/etc/hyperliquid-bot -/srv/hyperliquid-bot -/run/docker.sock
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+UMask=0077
+Nice=10
+MemoryMax=320M
+TimeoutStartSec=120

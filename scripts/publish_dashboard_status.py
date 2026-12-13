@@ -787,6 +787,81 @@ def maybe_alert(snapshot: dict, config: Path, state_path: Path, *, now: datetime
     return "delivery_unavailable"
 
 
+BTC_MONITOR = Path("/var/lib/hyperliquid-btc-evidence")
+BTC_PIN = "e511b512fd971ef31600641916e5d685502765706aff0e564c3c179050d84fbe"
+BTC_WARNINGS = {
+    "monitor": "Coverage report missing, stale or invalid",
+    "quotes": "Quote feed stale or below 90% coverage",
+    "funding": "Hourly BTC funding evidence overdue",
+    "pairs": "Fewer than 90% of mature pairs have complete evidence",
+    "archive": "No recent verified study archive",
+}
+
+
+def btc_checks(data, now):
+    """Only expose operational counts; never copy raw ledger values into the dashboard."""
+    ms = int(now.timestamp() * 1000)
+    unavailable = ([{"check": "BTC reclaim coverage", "status": "Alert", "note": BTC_WARNINGS["monitor"]}], ["monitor"])
+    try:
+        if (data["registration"] != BTC_PIN or type(data["final"]) is not bool
+                or not 0 <= ms - data["published"] <= 360_000
+                or (not data["final"] and not 0 <= ms - data["at"] <= 360_000)
+                or (data["final"] and not data["end"] + 1_200_000 <= data["at"] <= ms)):
+            return unavailable
+        for key in ("minute", "execution", "funding", "pairs"):
+            good, due = data[key], data[key + "_due"]
+            if type(good) is not int or type(due) is not int or not 0 <= good <= due <= 50400:
+                return unavailable
+        if not data["minute_due"] or type(data["depth_missing"]) is not int or not (
+                0 <= data["depth_missing"] <= data["pairs_due"] - data["pairs"]):
+            return unavailable
+        flags = []
+        if (ms < data["end"] and (not data["latest"] or not 0 <= ms - data["latest"] <= 240_000
+                or max(data["minute_lag"], data["execution_lag"]) > 120_000)
+                or any(10 * data[k] < 9 * data[k + "_due"] for k in ("minute", "execution"))):
+            flags.append("quotes")
+        if data["funding"] < data["funding_due"]:
+            flags.append("funding")
+        if 10 * data["pairs"] < 9 * data["pairs_due"]:
+            flags.append("pairs")
+        saved = data["archive_at"]
+        if (not saved or saved > ms or
+                (not data["final"] and (ms - saved > 27 * 3600_000 or ms > data["end"] + 40 * 60_000))):
+            flags.append("archive")
+
+        def stamp(at):
+            return datetime.fromtimestamp(at / 1000, UTC).strftime("%d %b %H:%M UTC")
+
+        def ratio(key):
+            return f"{data[key]:,}/{data[key + '_due']:,}" if data[key + "_due"] else "None due"
+
+        lines = [
+            ("quotes", "BTC reclaim quotes", f"Decisions {ratio('minute')} | Execution {ratio('execution')} | "
+             + (stamp(data["latest"]) if data["latest"] else "No fresh quotes")),
+            ("funding", "BTC reclaim funding", f"{ratio('funding')} hours with both oracle and settled rate"),
+            ("pairs", "BTC reclaim pairs", f"{ratio('pairs')} complete | {data['depth_missing']} short on depth"),
+            ("archive", "BTC study archive", ("Restored and verified " + stamp(saved)) if saved else "No verification"),
+        ]
+        rows = [{"check": title, "note": note + (" | " + BTC_WARNINGS[key] if key in flags else ""),
+                 "status": "Alert" if key in flags else "Final" if data["final"] else "Current"}
+                for key, title, note in lines]
+        return rows, flags
+    except (AttributeError, OSError, KeyError, TypeError, ValueError, OverflowError):
+        return unavailable
+
+
+def notify_btc(flags, config, state):
+    previous = load_object(state, max_bytes=2048).get("flags", [])
+    if flags == previous:
+        return
+    message = "; ".join(BTC_WARNINGS[key] for key in flags) or "Coverage checks recovered"
+    try:
+        if send_telegram(config, "BTC reclaim study: " + message + ". Research only."):
+            publish(state, {"flags": flags}, mode=0o600)
+    except (ValueError, OSError, TimeoutError):
+        print("BTC coverage notification unavailable")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--study", required=True, type=Path)
@@ -887,8 +962,19 @@ def main() -> None:
         forward_shadow = snapshot.get("forward_shadow") or {"legacy_unavailable": True}
         snapshot["forward_shadow"] = {**forward_shadow, "quote_scorecard": slow_trend,
                                       "btc_short_learning": learning, "copy_execution": copy_execution}
+    btc_flags = None
+    if BTC_MONITOR.is_dir() or (args.alert_state and args.alert_state.with_name("btc-coverage-alerts.json").exists()):
+        checks, btc_flags = btc_checks(load_object(BTC_MONITOR / "coverage.json", max_bytes=4096), now)
+        snapshot["btc_coverage"] = checks
+        # Display through the existing Research table on the pinned worker.
+        # Do not mutate an archived investment review or its decision inputs.
+        review = snapshot.get("investment")
+        if review and isinstance(review.get("checks"), list):
+            snapshot["investment"] = {**review, "checks": [*checks, *review["checks"]]}
     publish(args.output, snapshot)
     if args.telegram_env and args.alert_state:
+        if btc_flags is not None:
+            notify_btc(btc_flags, args.telegram_env, args.alert_state.with_name("btc-coverage-alerts.json"))
         delivery = notify_slow_trend(slow_trend, args.telegram_env, args.alert_state.with_name("slow-trend-alerts.json"))
         if delivery in {"sent", "delivery_unavailable"}:
             print("Slow trend research:", delivery)

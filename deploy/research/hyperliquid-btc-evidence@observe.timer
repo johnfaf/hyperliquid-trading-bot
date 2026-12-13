@@ -1,0 +1,10 @@
+[Unit]
+Description=Check BTC reclaim evidence without scoring outcomes
+
+[Timer]
+OnCalendar=*-*-* *:0/2:30 UTC
+AccuracySec=2s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

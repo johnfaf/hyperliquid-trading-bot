@@ -1,0 +1,11 @@
+[Unit]
+Description=Verify the daily BTC evidence checkpoint
+
+[Timer]
+OnCalendar=*-*-* 00:42:00 UTC
+OnCalendar=2027-01-11 21:25:00 UTC
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
