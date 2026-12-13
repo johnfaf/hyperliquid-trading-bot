@@ -1,0 +1,24 @@
+[Unit]
+Description=Independent BTC pressure/passive forward shadow (no orders)
+ConditionPathExists=/var/lib/hyperliquid-pressure-forward/registration.json
+ConditionPathExists=!/var/lib/hyperliquid-pressure-forward/final.json
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/hyperliquid-pressure-forward/current
+ExecStart=/usr/bin/python3 -E -s -B -m scripts.run_pressure_forward tick --state /var/lib/hyperliquid-pressure-forward --quotes /run/pressure-books/flow.sqlite3
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+BindReadOnlyPaths=/var/lib/hyperliquid-absorption/data:/run/pressure-books
+ReadWritePaths=/var/lib/hyperliquid-pressure-forward
+ReadOnlyPaths=/var/lib/hyperliquid-pressure-forward/registration.json
+InaccessiblePaths=-/srv -/etc/hyperliquid-bot -/var/lib/hyperliquid-btc-reclaim -/run/docker.sock
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=45

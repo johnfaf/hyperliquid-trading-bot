@@ -1,0 +1,11 @@
+[Unit]
+Description=Record BTC pressure orders before simulated arrival and resolve after horizon
+
+[Timer]
+OnCalendar=*-*-* *:10,35:58 UTC
+OnCalendar=*-*-* *:25,50:20 UTC
+AccuracySec=100ms
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,7 +1,7 @@
 """Fixed, offline BTC short entry comparisons. No execution or model updates."""
 from collections import Counter
 from dataclasses import dataclass
-from math import fsum, isfinite
+from math import floor, fsum, isfinite
 
 from src.backtest.btc_reclaim import Quote
 from src.backtest.paper_execution_cost import (
@@ -59,13 +59,24 @@ def classify(book, t):
             "failed_bounce": final.spread <= 1 and bounce >= 2 and rejection >= 2}
 
 
-def post(book, target):
+def passive_qty(limit, equity=None):
+    if equity is None:
+        # Reproduce the original fixed-notional discovery study exactly.
+        return BUDGET / (limit * (1 + MAKER_FEE / 1e4))
+    if not isfinite(equity) or equity < 0 or not isfinite(limit) or limit <= 0:
+        raise ValueError("invalid BTC shadow balance or limit")
+    return floor(equity / (limit * (1 + MAKER_FEE / 1e4)) * 100_000) / 100_000
+
+
+def post(book, target, *, equity=None):
     """Quote-through proxy only. No queue credit, chasing, fallback or touch fills."""
     reference = book(available_at(target))
     if not reference or not reference.fresh():
         return "missing_reference", None, None
     limit = reference.ask
-    qty = BUDGET / (limit * (1 + MAKER_FEE / 1e4))
+    qty = passive_qty(limit, equity)
+    if not qty:
+        return "insufficient_equity", None, None
     resting = False
     for at in range((target // SLOT_MS + 1) * SLOT_MS, target + TTL + 1, SLOT_MS):
         q = book(at)
@@ -86,7 +97,7 @@ def post(book, target):
     return ("expired" if resting else "missing_post_path"), None, None
 
 
-def passive_price(order, leave, funds):
+def passive_price(order, leave, funds, *, equity=None):
     state, fill, reference = order
     if state != "filled_proxy":
         return {"state": state}
@@ -95,7 +106,7 @@ def passive_price(order, leave, funds):
     if leave.received_ms // HOUR != leave.at // HOUR:
         return {"state": "ambiguous_funding_boundary"}
     limit = reference.ask
-    qty = BUDGET / (limit * (1 + MAKER_FEE / 1e4))
+    qty = passive_qty(limit, equity)
     if leave.ask_usd < qty * leave.ask:
         return {"state": "unmeasured_exit_depth"}
     hours = range((fill.at // HOUR + 1) * HOUR, leave.at + 1, HOUR)
