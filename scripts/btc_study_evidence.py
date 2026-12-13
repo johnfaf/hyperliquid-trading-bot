@@ -1,8 +1,10 @@
 """Read-only operational checks for the pinned BTC trial. Never call the outcome scorer."""
 from argparse import ArgumentParser
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
 from time import time_ns
 
 from scripts.capital_challenger_sources import funding_values, readonly
@@ -22,6 +24,35 @@ def window(study, now):
     if (study / "registration.sha256").read_text().strip() != REGISTRATION:
         raise ValueError("unexpected registration")
     return check_registration(read_pinned(study / "registration.json", REGISTRATION), now)
+
+
+@contextmanager
+def funding_view(path):
+    """Read a small funding ledger without creating journals on the study mount."""
+    with TemporaryDirectory() as folder:
+        dest = Path(folder) / "funding.sqlite3"
+        wal = path.with_name(path.name + "-wal")
+        if wal.exists():
+            # A hot WAL may contain committed rows absent from the main file.
+            with closing(readonly(path)) as source, closing(sqlite3.connect(dest)) as copy:
+                source.backup(copy)
+        else:
+            # After the hourly writer closes, SQLite drops its WAL and SHM.
+            # On a read-only mount even mode=ro cannot recreate those files.
+            before = path.stat()
+            if before.st_size > 16 * 1024 * 1024:
+                raise ValueError("unexpected funding ledger size")
+            data = path.read_bytes()
+            after = path.stat()
+            if (wal.exists() or not before.st_size == len(data) == after.st_size
+                    or before.st_mtime_ns != after.st_mtime_ns or before.st_ino != after.st_ino
+                    or path.with_name(path.name + "-journal").exists()):
+                raise ValueError("funding source changed during snapshot")
+            dest.write_bytes(data)
+        with closing(readonly(dest)) as db:
+            if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise ValueError("invalid funding snapshot")
+        yield dest
 
 
 def pair_quality(event, books, funds, now):
@@ -53,7 +84,8 @@ def observe(quotes, funding, start, end, now):
         books = {q.at: q for frame in frames if (q := usable(frame)) and q.fresh()}
         latest = db.execute("""SELECT max(at) FROM frames WHERE coin='BTC' AND state='ready'
             AND at>=? AND at<?""", (start, min(now, end))).fetchone()[0]
-    funds = funding_values(funding, start, min(now, end + FINAL_WAIT))
+    with funding_view(funding) as view:
+        funds = funding_values(view, start, min(now, end + FINAL_WAIT))
     due = range(start + HOUR, min(end, now - FINAL_WAIT + 1), HOUR)
     events, _ = candidates((q for q in books.values() if q.at % MINUTE == 0), start, end)
     quality = Counter(pair_quality(e, books, funds, now) for e in events if e.exit < right)

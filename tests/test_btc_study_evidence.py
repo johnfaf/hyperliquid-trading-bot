@@ -65,6 +65,30 @@ def test_depth_is_not_mistaken_for_a_missing_rate(tmp_path):
     assert (status["pairs"], status["pairs_due"], status["depth_missing"]) == (0, 1, 1)
 
 
+def test_read_closed_wal_database_without_creating_source_sidecars(tmp_path):
+    _, path = fixtures(tmp_path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    assert not list(tmp_path.glob("funding.sqlite3-*"))
+    before = path.read_bytes()
+    with monitor.funding_view(path) as view:
+        assert view.parent != path.parent
+        assert len(monitor.funding_values(view, START, NOW)) == 3
+    assert path.read_bytes() == before and not list(tmp_path.glob("funding.sqlite3-*"))
+    assert not view.exists()
+
+
+def test_live_funding_view_preserves_uncheckpointed_commits(tmp_path):
+    _, path = fixtures(tmp_path)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("UPDATE paper_funding_rates SET conflicted=1 WHERE hour_ms=?", (START + HOUR,))
+        db.commit()
+        assert (tmp_path / "funding.sqlite3-wal").stat().st_size > 0
+        with monitor.funding_view(path) as view:
+            assert len(monitor.funding_values(view, START, NOW)) == 2
+
+
 def test_deduplicate_only_after_delivery_and_send_recovery(tmp_path, monkeypatch):
     messages = []
     responses = iter((False, True, True))

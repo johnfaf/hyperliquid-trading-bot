@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from time import time_ns
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from scripts.btc_study_evidence import REGISTRATION, SOURCE, observe
+from scripts.btc_study_evidence import REGISTRATION, SOURCE, funding_view, observe
 from scripts.capital_challenger_sources import readonly
 from scripts.publish_dashboard_status import publish
 from scripts.run_btc_reclaim import FINAL_WAIT, check_registration
@@ -117,8 +117,9 @@ def checkpoint(state, quotes, study, start, end, now):
             folder = Path(scratch)
             left, right = start - WARMUP, min(end, now)
             tables = snapshot(quotes, folder / "quotes.sqlite3", ("frames",), (left, right))
-            tables.update(snapshot(study / "funding.sqlite3", folder / "funding.sqlite3",
-                                   ("paper_oracle_samples", "paper_funding_rates"), (start, right)))
+            with funding_view(study / "funding.sqlite3") as view:
+                tables.update(snapshot(view, folder / "funding.sqlite3",
+                                       ("paper_oracle_samples", "paper_funding_rates"), (start, right)))
             coverage = observe(folder / "quotes.sqlite3", folder / "funding.sqlite3", start, end, now)
             packed = folder / "archive.zip"
             with ZipFile(packed, "x", compression=ZIP_DEFLATED) as archive:
