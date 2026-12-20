@@ -1,0 +1,24 @@
+[Unit]
+Description=Shared crypto portfolio shadow, public observations only
+ConditionPathExists=/var/lib/hyperliquid-portfolio-shadow/registration.json
+ConditionPathExists=!/var/lib/hyperliquid-portfolio-shadow/records/final.json
+
+[Service]
+Type=oneshot
+User=hl-portfolio
+Group=hl-portfolio
+WorkingDirectory=/opt/hyperliquid-portfolio-shadow/current
+ExecStart=/usr/bin/python3 -E -s -B -m scripts.run_portfolio_shadow tick --state /var/lib/hyperliquid-portfolio-shadow
+UMask=0077
+TimeoutStartSec=45
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hyperliquid-portfolio-shadow/records
+InaccessiblePaths=-/srv -/etc/hyperliquid-bot -/var/lib/hyperliquid-btc-reclaim -/var/lib/hyperliquid-pressure-forward -/var/lib/hyperliquid-trailing-shadow -/run/docker.sock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=384M
+Nice=10
