@@ -7,7 +7,7 @@ ConditionPathExists=/etc/hyperliquid-telegram-pilot/config.json
 [Service]
 Type=simple
 EnvironmentFile=/etc/hyperliquid-telegram-pilot/runtime.env
-ExecStart=/usr/bin/docker run --rm --pull never --name hl-telegram-rehearsal --read-only --cap-drop ALL --security-opt no-new-privileges --user ${PILOT_UID} --pids-limit 64 --memory 512m --tmpfs /tmp:rw,noexec,nosuid,size=16m --env OPENBLAS_NUM_THREADS=1 --mount type=bind,source=${RELEASE},target=${RELEASE},readonly --mount type=bind,source=/etc/hyperliquid-telegram-pilot/config.json,target=/config.json,readonly --mount type=bind,source=/var/lib/hyperliquid-telegram-pilot,target=/state --workdir ${RELEASE} --entrypoint python ${IMAGE} -B -E -s -u -m scripts.telegram_pilot --state /state --config /config.json --test-once
+ExecStart=/usr/bin/docker run --rm --pull never --name hl-telegram-rehearsal --health-cmd "find /state/last-poll -mmin -2 -print | grep -q ." --health-interval 30s --health-retries 2 --read-only --cap-drop ALL --security-opt no-new-privileges --user ${PILOT_UID} --pids-limit 64 --memory 512m --tmpfs /tmp:rw,noexec,nosuid,size=16m --env OPENBLAS_NUM_THREADS=1 --mount type=bind,source=${RELEASE},target=${RELEASE},readonly --mount type=bind,source=/etc/hyperliquid-telegram-pilot/config.json,target=/config.json,readonly --mount type=bind,source=/var/lib/hyperliquid-telegram-pilot,target=/state --workdir ${RELEASE} --entrypoint python ${IMAGE} -B -E -s -u -m scripts.telegram_pilot --state /state --config /config.json --test-once
 ExecStop=/usr/bin/docker stop -t 10 hl-telegram-rehearsal
 Restart=on-failure
 RestartSec=20

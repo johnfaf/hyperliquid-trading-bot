@@ -157,6 +157,21 @@ def test_telegram_errors_do_not_leak_url(monkeypatch):
     assert not err.value.__context__
 
 
+def test_health_requires_successful_poll(worker, monkeypatch):
+    marker = worker.state / "last-poll"
+    worker.poll()
+    assert marker.is_file()
+    marker.unlink()
+
+    def unavailable(*a, **kw):
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(worker.tg, "call", unavailable)
+    with pytest.raises(RuntimeError):
+        worker.poll()
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize("side", [1, -1])
 def test_sizing_and_wire(worker, side):
     plan = dict(PLAN, side=side)
