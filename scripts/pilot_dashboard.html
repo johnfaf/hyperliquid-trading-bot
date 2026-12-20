@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Execution desk | Hyperliquid rehearsal</title>
+<style>
+*{box-sizing:border-box;letter-spacing:0}body{margin:0;color:#182720;background:#f8faf9;font:15px/1.5 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#152d29;color:white}header>div,main{max-width:1180px;margin:auto;padding:22px 36px}header>div,.row,.switches{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px}
+header strong{font-size:20px;font-weight:600}header span{color:#98e1c6;font-weight:600}h1,h2,p{margin:0}h1{font-size:26px}h2{font-size:19px;font-weight:600}small,p,.muted{color:#52645f;font-size:14px}
+section{padding:22px 0;border-bottom:1px solid #c8d6d0}.switches{margin:20px 0 10px;justify-content:flex-start}select{font:inherit;color:inherit;max-width:100%;background:white;border:1px solid #a6bcb4;padding:7px 10px;border-radius:5px}select:focus-visible{outline:3px solid #179b78}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;margin:24px 0}.stats b{font-size:23px;display:block;font-weight:600}.positive{color:#007956}.negative{color:#ae353d}
+.results{display:grid;grid-template-columns:1fr 1.9fr;align-items:center;gap:28px;margin:25px 0}.bar{margin:13px 0}.bar div{display:flex;justify-content:space-between;gap:8px;font-size:14px}.bar i{display:block;height:10px;background:#dce7e3;margin-top:5px;border-radius:2px;overflow:hidden}.bar span{height:100%;display:block;background:#198466}.bar:first-child span{background:#4169a0}.bar .red{background:#c94e50}
+.grid{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-size:14px}th,td{padding:11px 10px;border-bottom:1px solid #d9e3df}th{font-weight:600;color:#475b52;background:#ecf1ee}td:first-child,th:first-child{text-align:left;padding-left:9px}td:first-child{font-weight:600}tbody tr:hover{background:#eff6f2}.section-note{margin-top:10px}#historyTitle{font-weight:600;color:#335d50}details{margin:20px 0;font-size:14px}summary{cursor:pointer;font-weight:600}details p{margin:6px 0}footer{padding:18px 0;color:#52645f;font-size:13px}
+@media(max-width:920px){.results{display:block}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.grid{margin:15px 0}}
+@media(max-width:530px){main,header>div{padding:16px}.stats{gap:15px}.stats b{font-size:20px}.switches{gap:8px}h1{font-size:23px}section{padding:16px 0}select{width:100%}th,td{font-size:13px;padding:9px 7px}}
+</style>
+<header><div><strong>Hyperliquid / Execution desk</strong><span>Rehearsal only</span></div></header>
+<main>
+<section>
+<div class="row"><h1>Execution comparison</h1><small>Maker 0.015% &nbsp; / &nbsp; Taker 0.045%</small></div>
+<div class="switches">
+<select id="book" aria-label="Account"><option value="pilot">$100 pilot · $12 cap</option><option value="shared">$10,000 shared · fixed weights</option></select>
+<select id="slice" aria-label="Sample"><option value="all">Full history</option><option value="year_2026">2026 only</option><option value="gated">Fee screen passed</option><option>BTC</option><option>ETH</option><option>SOL</option><option value="depth_1_slip_1">Lower slippage · 1 bp</option><option value="depth_3_slip_4">Stricter fill · 3 bp</option><option value="depth_5_slip_4">Stricter fill · 5 bp</option></select>
+</div>
+<p id="historyTitle"></p>
+<div class="stats" id="key"></div>
+<div class="results"><div id="bars" aria-label="Net result after costs"></div>
+<div class="grid"><table><thead><tr><th>Method</th><th>Fills</th><th>Fees</th><th>Funding</th><th>Net</th><th>vs taker</th></tr></thead><tbody id="methods"></tbody></table></div></div>
+<p id="detail"></p>
+<details><summary>Replay assumptions</summary>
+<p>Binance 5-minute candles, archived directional signals, Hyperliquid fee rates. Fixed weekly allocations, no reinvestment. Trading results after modeled fees, spread, slippage and historical funding; no hosting or taxes.</p>
+<p>The pilot selects one eligible symbol per week and applies its additional emergency stop. The shared book keeps directional weights and archived exits. The two books differ in more than size.</p>
+<p>Maker fills require a through-price move within one bar, not just a touch. Base: 1 bp penetration, 4 bp taker slippage. A missed passive entry is skipped or crossed within a 20 bp guard. Passive exits apply only to planned weekly closes; other exits cross. Actual queue position and latency are unavailable.</p>
+</details>
+</section>
+<section>
+<div class="row"><h2>Forward decisions</h2><small id="asof"></small></div>
+<div id="stats" class="stats"></div>
+<div class="grid"><table><thead><tr><th>Operator decision</th><th>Signals</th><th>Settled</th><th>Taker</th><th>Maker first</th><th>Cost screened</th></tr></thead><tbody id="outcomes"></tbody></table></div>
+<p class="section-note">Matched hypothetical exits, not actual portfolio returns. Practice and unsettled signals excluded from P&amp;L.</p>
+</section>
+<section><h2>Approval timing</h2>
+<div class="grid"><table><thead><tr><th>Source</th><th>Market</th><th>Leg</th><th>Delay</th><th>Displayed</th><th>Accepted</th><th>Net impact</th></tr></thead><tbody id="timing"></tbody></table></div>
+<p class="section-note">Positive impact means a better price after estimated fees. Each leg is measured against its own displayed quote.</p>
+</section>
+<footer>Private snapshot · USD · BTC / ETH / SOL</footer>
+</main>
+<script>
+const {history:archive,snapshot:s}=/*DATA*/null;
+const $=id=>document.getElementById(id);
+const fmt=(v,n=2)=>Number(v).toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:n,maximumFractionDigits:n});
+function cell(parent,tag,txt,cls=''){const x=document.createElement(tag);x.textContent=txt;x.className=cls;parent.appendChild(x);return x}
+function line(parent,values){let tr=cell(parent,'tr','');values.forEach(v=>cell(tr,'td',v));return tr}
+function stats(el,values){el.replaceChildren();values.forEach(([name,value])=>{const x=cell(el,'div','');cell(x,'small',name);cell(x,'b',value)})}
+const names={taker:'Immediate taker',post_skip:'Post or skip',post_cross:'Maker first',post_both:'Maker first + weekly exit'};
+function draw(){
+ const p=$('book').value,b=archive[p],k=$('slice').value,a=b[k]||b.symbols[k]||b.sensitivity[k],t=a.taker,h=a.post_cross,n=p==='pilot'?3:2;
+ $('historyTitle').textContent=(k==='year_2026'?'2026':b.first.slice(0,10))+' to '+b.last.slice(0,10)+' · '+t.signals+' signals · modeled net P&L';
+ stats($('key'),[['Immediate taker',fmt(t.net,n)],['Maker first',fmt(h.net,n)],['Net difference',fmt(h.net-t.net,n)],['Maker first fees saved',fmt(t.fees-h.fees,n)]]);
+ const scale=Math.max(...Object.values(a).map(v=>Math.abs(v.net)),.000001);
+ $('bars').replaceChildren();$('methods').replaceChildren();
+ for(const [id,v] of Object.entries(a)){
+  const bar=cell($('bars'),'div','','bar'),head=cell(bar,'div','');
+  cell(head,'strong',names[id]);cell(head,'strong',fmt(v.net,n));const fill=cell(cell(bar,'i',''),'span','',v.net<0?'red':'');fill.style.width=100*Math.abs(v.net)/scale+'%';
+  const tr=line($('methods'),[names[id],v.filled,fmt(v.fees,n),fmt(v.funding,n),fmt(v.net,n),id==='taker'?'Baseline':fmt(v.net-t.net,n)]);
+  if(id!=='taker')tr.lastChild.className=v.net>=t.net?'positive':'negative'
+ }
+ $('detail').textContent='Maker first: '+h.maker_entries+' passive entries, '+(h.filled-h.maker_entries)+' crossed, '+(t.signals-h.filled)+' skipped. Taker result on the skipped trades: '+fmt(h.missed_taker_net,n)+'.';
+}
+$('book').onchange=$('slice').onchange=draw;draw();
+$('asof').textContent=s.generated;
+stats($('stats'),[['Scans',s.weeks],['Eligible signals',s.rows.length],['One-slot closes',s.selected.n],['Scan gaps',s.gaps]]);
+for(const [k,v] of Object.entries(s.outcomes)){
+ line($('outcomes'),[{simulated_entry:'Approved',rejected:'Rejected',expired:'Expired',blocked:'Blocked',not_offered:'Not offered'}[k],s.rows.filter(r=>r.decision===k).length,v.n,...['taker','post_first','filtered'].map(f=>v.n?fmt(v[f],4):'Pending')]);
+}
+for(const [label,items] of [['Strategy',s.taps],['Practice',s.practice]]){
+ for(const t of items)line($('timing'),[label,t.coin,t.leg,(t.delay_ms/1000).toFixed(2)+' s',fmt(t.quote),fmt(t.price),fmt(t.impact,6)]);
+}
+</script></html>

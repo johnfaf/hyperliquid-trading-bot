@@ -144,6 +144,7 @@ def recheck(ticket, policy, venue, active, live):
             raise Blocked("Entry window closed")
     if not ticket["issued"] <= now() < ticket["expires"] <= ticket["issued"] + TTL:
         raise Blocked("Expired; no order")
+    return ask if ticket["buy"] else bid
 
 
 def wire(t):
