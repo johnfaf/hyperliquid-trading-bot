@@ -155,6 +155,7 @@ class Worker:
                 # Never let one malformed update keep later halts behind it.
                 with self.box.db:
                     self.box.save("offset", key + 1)
+        (self.state / "last-poll").touch(mode=0o600)
 
     def scan(self, week):
         options = [p for p in candidates(week) if self.policy.coin in ("ALL", p["coin"])]
@@ -241,6 +242,7 @@ def main():
     args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (args.state / "worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (args.state / "last-poll").unlink(missing_ok=True)
         cfg = json.loads(args.config.read_bytes())
         tg = Telegram(cfg["token"], cfg["chat"])
         policy = Policy(**cfg["policy"])
