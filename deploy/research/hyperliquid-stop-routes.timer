@@ -1,0 +1,11 @@
+[Unit]
+Description=Freeze before Monday 00:15 UTC and settle last week's paper comparisons
+
+[Timer]
+OnCalendar=Mon *-*-* 00:10,12,13:47 UTC
+OnCalendar=Mon *-*-* 00:22,44:15 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
