@@ -205,6 +205,13 @@ def scorecard(path, *, now):
     return {**report, "available": True, "reason": None, "total_cohorts": len(report["rows"]), "rows": report["rows"][:150]}
 
 
-def live_entry_hold() -> str:
-    """The scorecard is review-only. No operator approval mechanism exists yet."""
+def live_entry_hold(*, pilot_binding: str | None = None) -> str | None:
+    """The scorecard cannot arm trading. Only a reviewed, scoped pilot can qualify."""
+    if pilot_binding is not None:
+        from src.learning.pilot_review import reviewed
+        try:
+            if reviewed(pilot_binding):
+                return None
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     return "strategy_evidence_human_approval_required"
