@@ -46,6 +46,7 @@ from src.trading.live_trader_signing import (
     HAS_KECCAK,  # noqa: F401
     HAS_MSGPACK,  # noqa: F401
     HyperliquidSigner,
+    has_builder_instruction,
     OrderType,
     _hl_format_price,
     _hl_format_size,
@@ -4555,6 +4556,8 @@ class LiveTrader:
         Returns:
             Response dict
         """
+        if has_builder_instruction(action):
+            return {"status": "rejected", "reason": "builder_instruction_blocked"}
         is_dry_run = dry_run_override if dry_run_override is not None else self.dry_run
 
         with self._nonce_lock:

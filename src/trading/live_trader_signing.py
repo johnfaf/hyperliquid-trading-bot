@@ -149,6 +149,14 @@ def _hl_format_size(size: float, sz_decimals: int) -> str:
     return _hl_normalize_decimal(Decimal(repr(rounded)))
 
 
+def has_builder_instruction(value) -> bool:
+    """Also cover nested order envelopes and approval actions, not only top-level orders."""
+    if isinstance(value, dict):
+        return (value.get("type") == "approveBuilderFee" or "builder" in value
+                or any(has_builder_instruction(item) for item in value.values()))
+    return isinstance(value, (list, tuple)) and any(has_builder_instruction(item) for item in value)
+
+
 class HyperliquidSigner:
     """
     Signs L1 actions for the Hyperliquid exchange.
@@ -271,6 +279,8 @@ class HyperliquidSigner:
             ``{"r": "0x…", "s": "0x…", "v": int}`` — zero-padded to 32
             bytes each so signatures with leading zeros remain valid.
         """
+        if has_builder_instruction(action):
+            raise ValueError("builder instructions are not permitted")
         try:
             connection_id = self._action_hash(
                 action, vault_address, nonce, expires_after,
