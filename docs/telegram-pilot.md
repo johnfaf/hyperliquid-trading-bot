@@ -8,6 +8,12 @@ not use this worker, its ledger or its Telegram decisions.
 ## In your existing private bot chat
 
 - `/pilot_status`: current mode, blockers, budget, last weekly scan and tracked position.
+- `/pilot_dashboard`: private forward comparison grouped by operator decision,
+  maker-first vs taker estimates, and approval timing. Only available in rehearsal.
+- `/pilot_position`: current rehearsal or practice quote, estimated P&L after
+  both fees, closing fee, break-even and simulated stop. An open position
+  also gets a separate editable update about once per minute. Practice-only
+  updates stop after ten minutes. This is not exchange inventory.
 - `/pilot_test`: five-minute button test. Both choices are inert, even in a live deployment.
 - `/pilot_drill`: rehearsal-only two-card practice with current BTC quotes.
   `/pilot_drill ETH` and `/pilot_drill SOL` select other examples. This is a
@@ -82,6 +88,50 @@ fees before admitting another strategy entry. Profits cannot expand this
 budget. This is not an exchange stop or a guaranteed maximum loss. A live
 release still requires separate approval of compliant limits; the worker
 does not silently substitute the derived amount in a live authorization.
+
+## Execution comparisons
+
+Only the rehearsal starts the comparison observer. It reads eligible tickets
+through a read-only SQLite connection and stores its own outcomes in
+`execution-study.sqlite`. It neither modifies the existing benchmark nor
+authorizes any exchange actions. Monitor the worker journal for comparison
+errors. Missed observations are classified as gaps, not missed fills.
+
+- Compare the immediate taker quote with posting at the same-side best price.
+  A passive fill needs a sampled opposite quote strictly through the order
+  by more than 1 bp within five minutes. An unfilled order can cross once
+  under the 20 bp guard or remain unfilled. No real limit orders are posted.
+- Evaluate all candidates at the same simulated exit for approved/rejected
+  comparisons. These are hypothetical opportunity totals, not an investable
+  sum. The one-slot total uses only the original benchmark selections.
+  A missed entry earns zero. These estimates include modeled fees, taker
+  impact and a funding approximation on entry notional.
+- The separate fee-screened book only admits trades with at least 20 prior
+  observations and an estimated move greater than twice round-trip cost
+  (spread, two 4 bp impacts and taker fees). Use the last 26 pre-cost moves
+  net of funding, clipped to +/-500 bp. The seed in `scripts/pilot_prior.json`
+  consists of [exit ms, move in bp rounded to 6 decimals] from the last 26
+  taker rows in the pinned pilot replay. New decisions never see later
+  results. This heuristic is not a forecast guarantee or a live gate.
+- Approval timing compares each accepted quote with that leg's original
+  displayed quote, including modeled fee differences. It cannot identify
+  what the market would have done with an earlier exit decision. Practice
+  is displayed separately and never contributes to performance.
+
+Run `python -m scripts.replay_pilot_execution --evidence BASE --out NEW_DIRECTORY`
+against the pinned local studies. The historical proxy uses Binance candles,
+not Hyperliquid queue positions. Sizing uses a fixed weekly reference, not
+compounding. The $100 account takes a single highest-weight eligible signal,
+rounds down to a $12 cap, and adds a 2% emergency stop proxy. The $10,000
+reference holds all directional allocations with their scheduled exits.
+Neither book includes subscriptions, hosting or taxes. Skip and fallback
+are separate alternatives. Maker exits are only attempted on weekly closes.
+
+For a portable offline snapshot pipe the JSON from
+`python -m scripts.render_pilot_dashboard --state /state` inside the
+rehearsal container into `python -m scripts.render_pilot_dashboard --history NEW_DIRECTORY --out FILE.html`
+on a private workstation. The report never embeds Telegram IDs, callback
+data, private wallets or keys. Keep the private report outside the repository.
 
 ## Rehearsal operations
 

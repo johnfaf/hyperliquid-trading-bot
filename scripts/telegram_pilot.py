@@ -4,8 +4,10 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+from threading import Thread
 from time import monotonic, sleep
 
+from scripts import pilot_lab, pilot_report
 from scripts.check_hyperliquid_execution import Venue, address, now, number
 from scripts.mainnet_pilot import halt
 from scripts.pilot_drill import Drill
@@ -116,6 +118,7 @@ class Worker:
     def approved(self, ref, t):
         active = self.box.get("active")
         try:
+            receipt, mark = None, None
             if self.halted or self.box.get("incident"):
                 raise Blocked("Pilot halted")
             if self.live:
@@ -124,11 +127,16 @@ class Worker:
             else:
                 if not active:
                     self.forward.allow(t)
-                recheck(t, self.policy, self.venue, active, False)
+                price = recheck(t, self.policy, self.venue, active, False)
+                receipt = pilot_report.timing(t, price, now())
+                if not active:
+                    mark = dict(ticket=digest(t), price=str(price))
                 status = "simulated_close" if active else "simulated_entry"
-                outcome = "Rehearsal accepted. No order sent."
+                outcome = (f"Simulated at ${price}. Delay {receipt['delay_ms']/1000:.1f}s. "
+                           f"Impact vs quote ${number(receipt['impact']):+.5f}. No order sent.")
             holding = status in ("simulated_entry", "protected")
-            self.box.finish(ref, status, active=t if holding else None, trail={}, last_monitor=0)
+            self.box.finish(ref, status, receipt=receipt, active=t if holding else None, trail={}, last_monitor=0,
+                            entry_mark=mark)
             return outcome
         except Blocked as exc:
             self.box.finish(ref, "blocked")
@@ -169,6 +177,10 @@ class Worker:
                     self.tg.send("Pilot halted. No orders cancelled or positions closed. Check venue directly.")
                 elif command == "/pilot_status":
                     self.tg.send(self.status())
+                elif not self.live and command == "/pilot_dashboard":
+                    self.tg.send(pilot_report.dashboard(pilot_report.report(self.state)))
+                elif not self.live and command == "/pilot_position":
+                    self.tg.send(pilot_report.positions(self))
                 elif command == "/pilot_test":
                     self.test(key)
                 elif command in ("/pilot_drill", "/pilot_drill BTC", "/pilot_drill ETH", "/pilot_drill SOL"):
@@ -267,6 +279,11 @@ class Worker:
         if ((not active or not self.live) and not self.halted and window(instant) and self.box.get("week") != monday(instant)
                 and not (self.broker and self.broker.journal.orders())):
             self.scan(monday(instant))
+        if not self.live and not self.halted:
+            try:
+                pilot_report.monitor(self)
+            except Exception as exc:
+                print("Position update", type(exc).__name__, flush=True)
 
     def run(self):
         retry_at = failures = 0
@@ -318,6 +335,8 @@ def main():
         print("Supervision ready:", "live" if worker.live else "rehearsal", flush=True)
         if args.test_once:
             worker.test("onboarding")
+        if not worker.live:
+            Thread(target=pilot_lab.run, args=(args.state, venue), name="execution-comparison", daemon=True).start()
         worker.run()
 
 
