@@ -1,0 +1,218 @@
+//@version=6
+indicator("HL Trade Map | Dynamic ETH", shorttitle="HL Map", overlay=true, max_labels_count=500, max_lines_count=500)
+string view = input.string("Signals", "Source", options=["Signals", "Paper log", "Dynamic ETH replay"])
+string manual = input.string("", "Asset override", tooltip="Blank uses the chart base currency. Use only on a matching USD, USDT or USDC market.")
+bool paths = input.bool(true, "Connect entry to exit")
+bool marks = input.bool(true, "Show execution prices")
+bool showTrail = input.bool(true, "Show active protection")
+bool signalMode = view == "Signals"
+string asset = str.upper(manual == "" ? syminfo.basecurrency : manual)
+color bull = #008567
+color bear = #C1364B
+color hedge = #276AB7
+color flat = #725595
+int stepMs = 300000
+int weekMs = 604800000
+string snapshot = "No embedded history"
+
+// This block is replaced by the local exporter. Each row describes one event.
+// Entry rows never carry a future outcome. No order, alert or position consumes history.
+archive(string source, string coin) =>
+    string packed = ""
+    // BEGIN PRIVATE EVENTS
+    // END PRIVATE EVENTS
+    packed
+
+price(float p) =>
+    str.tostring(p, format.mintick)
+
+stamp(int t) =>
+    str.format_time(t, "yyyy-MM-dd HH:mm:ss", "UTC") + " UTC"
+
+marker(int x, float y, string caption, bool below, color shade, string tip, float execution) =>
+    label.new(x, y, caption + (marks ? "\n" + price(execution) : ""), xloc=xloc.bar_time, yloc=yloc.price,
+      color=shade, textcolor=color.white, style=below ? label.style_label_up : label.style_label_down,
+      size=size.small, tooltip=tip)
+
+connect(int start, float entry, int finish, float last, color shade) =>
+    if paths and not na(start)
+        line.new(start, entry, finish, last, xloc=xloc.bar_time, color=shade, width=2, style=line.style_dashed)
+
+// Historical trade markers stay inside the candles that contain the recorded timestamps.
+var array<string> events = array.new_string()
+var array<int> entryBars = array.new_int(251, na)
+var int cursor = 0
+var int shown = 0
+var int nextAt = na
+eventTime(string row) =>
+    int(str.tonumber(array.get(str.split(row, "|"), 0)))
+
+if barstate.isfirst and not signalMode
+    string raw = archive(view, asset)
+    if str.length(raw) > 0
+        events := str.split(raw, ";")
+        nextAt := eventTime(array.get(events, 0))
+
+float spacing = math.max(nz(ta.atr(14), high - low), syminfo.mintick * 4)
+if not signalMode and barstate.isconfirmed
+    int aboveCount = 0
+    int belowCount = 0
+    while not na(nextAt) and nextAt < time_close
+        array<string> fields = str.split(array.get(events, cursor), "|")
+        if nextAt >= time
+            string action = array.get(fields, 1)
+            float px = str.tonumber(array.get(fields, 2))
+            int number = int(str.tonumber(array.get(fields, 3)))
+            string tag = " #" + str.tostring(number)
+            string tip = view + tag + "\n" + stamp(nextAt) + "\n" + array.get(fields, 4) + "\nPrice: " + array.get(fields, 2)
+            bool preferBelow = action == "EXIT" ? array.get(fields, 7) != "LONG" : action == "LONG"
+            bool below = aboveCount == belowCount ? preferBelow : belowCount < aboveCount
+            int lane = below ? belowCount : aboveCount
+            float y = lane == 0 ? px : below ? math.min(low, px) - 2 * lane * spacing : math.max(high, px) + 2 * lane * spacing
+            if lane > 0
+                line.new(time, px, time, y, xloc=xloc.bar_time, color=flat, style=line.style_dotted)
+            belowCount += below ? 1 : 0
+            aboveCount += below ? 0 : 1
+            if action == "EXIT"
+                float net = str.tonumber(array.get(fields, 5))
+                color shade = net >= 0 ? bull : bear
+                int start = array.get(entryBars, number)
+                connect(start, str.tonumber(array.get(fields, 6)), time, px, shade)
+                marker(time, y, "EXIT" + tag, below, shade, tip + "\nNet USD: " + array.get(fields, 5), px)
+            else
+                array.set(entryBars, number, time)
+                marker(time, y, action + tag, below, action == "HEDGE" ? hedge : action == "LONG" ? bull : bear, tip, px)
+            shown += 1
+        cursor += 1
+        nextAt := cursor < array.size(events) ? eventTime(array.get(events, cursor)) : na
+
+// All higher-timeframe references are completed bars, including the inputs of each rolling statistic.
+dailyState() =>
+    float c = close[1]
+    float change = math.log(c / close[2])
+    float move = math.log(c / close[31])
+    float travel = math.sum(math.abs(change), 30)
+    float efficiency = travel > 0 ? move / travel : 0.0
+    float fast = ta.sma(c, 10)
+    float slow = ta.sma(c, 30)
+    bool rising = move >= math.log(1.05) and c > close[8] and c > fast and fast > slow and efficiency >= 0.25
+    bool falling = move <= math.log(0.95) and c < close[8] and c < fast and fast < slow and efficiency <= -0.25
+    float vol = math.max(ta.stdev(change, 7, false), ta.stdev(change, 30, false))
+    [rising ? 1 : falling ? -1 : 0, c / close[8] - 1, math.log(c / close[4]), vol, time_close[1]]
+
+vote() =>
+    float c = close[1]
+    [c > math.max(close[8], close[31]) ? 1 : c < math.min(close[8], close[31]) ? -1 : 0, time_close[1], close[31]]
+
+fourHour() =>
+    float distance = math.sum(math.abs(close[1] - close[2]), 6)
+    [distance > 0 ? (close[1] - close[7]) / distance : 0.0, time_close[1]]
+
+var int side = 0
+var int opened = na
+var int expiry = na
+var int due = na
+var float anchor = na
+var float entry = na
+var float unit = na
+var float best = 0.0
+var float floorMove = na
+var string reason = ""
+var string note = "Awaiting Monday"
+var float sizePct = na
+var int numberSignals = 0
+bool openedLong = false
+bool openedShort = false
+bool exited = false
+float activeStop = na
+int breadth = 0
+bool supported = asset == "BTC" or asset == "ETH" or asset == "SOL"
+bool usable = supported and timeframe.isminutes and timeframe.multiplier == 5 and chart.is_standard and syminfo.type == "crypto"
+
+if signalMode
+    [btcSide, btcWeek, btcThree, btcVol, btcAt] = request.security("BINANCE:BTCUSDT.P", "1D", dailyState(), lookahead=barmerge.lookahead_on)
+    [ethSide, ethWeek, ethThree, ethVol, ethAt] = request.security("BINANCE:ETHUSDT.P", "1D", dailyState(), lookahead=barmerge.lookahead_on)
+    [solSide, solWeek, solThree, solVol, solAt] = request.security("BINANCE:SOLUSDT.P", "1D", dailyState(), lookahead=barmerge.lookahead_on)
+    [eff4, blockAt] = request.security(syminfo.tickerid, "240", fourHour(), lookahead=barmerge.lookahead_on)
+    int dayStart = time - time % 86400000
+    bool ready = btcAt == dayStart and ethAt == dayStart and solAt == dayStart and not na(btcVol + ethVol + solVol)
+    int positive = 0
+    int negative = 0
+    for coin in array.from("ADA", "BNB", "DOGE", "LINK", "LTC", "XRP")
+        [v, at, oldest] = request.security("BINANCE:" + coin + "USDT", "1D", vote(), lookahead=barmerge.lookahead_on)
+        ready := ready and at == dayStart and not na(oldest)
+        positive += v == 1 ? 1 : 0
+        negative += v == -1 ? 1 : 0
+    breadth := positive >= 4 ? 1 : negative >= 4 ? -1 : 0
+    int dir = asset == "BTC" ? btcSide : asset == "ETH" ? ethSide : solSide
+    float sigma = asset == "BTC" ? btcVol : asset == "ETH" ? ethVol : solVol
+    float halfSpread = asset == "BTC" ? 0.50 : asset == "ETH" ? 0.05 : 0.005
+    bool mondayEntry = (time - 345600000) % weekMs == stepMs
+    bool hasWidth = blockAt == time - time % 14400000 and not na(eff4)
+    if barstate.isconfirmed and usable
+        if side != 0 and (time != time[1] + stepMs or (asset != "ETH" and not hasWidth))
+            side := 0
+            note := "Gap: position unverified"
+            sizePct := na
+        if mondayEntry and side == 0
+            note := not ready ? "Missing daily inputs" : "No directional trade"
+            if ready and dir != 0 and dir == breadth and sigma > 0 and (asset == "ETH" or hasWidth)
+                bool lead = ethSide * (ethWeek - (btcWeek + solWeek) / 2) > 0
+                float relative = ethThree - (btcThree + solThree) / 2
+                float factor = ethSide * relative > 0 and ethSide * ethThree > 0 ? 1.0 : ethSide * relative < 0 and ethSide * ethThree < 0 ? 0.25 : 0.5
+                sizePct := (lead ? (asset == "ETH" ? 60.0 : 20.0) : 100.0 / 3) * (asset == "ETH" ? factor : 1.0)
+                side := dir
+                opened := time
+                anchor := open
+                entry := (open + side * halfSpread) * (1 + side * 0.0004)
+                unit := sigma * anchor
+                best := 0.0
+                floorMove := na
+                expiry := time + weekMs - 2 * stepMs
+                due := expiry
+                reason := "Weekly"
+                openedLong := side == 1
+                openedShort := side == -1
+                note := side == 1 ? "LONG" : "SHORT"
+                string info = stamp(time) + "\nDirectional model: " + note + "\nWeight: " + str.tostring(sizePct, "#.##") + "%\nBreadth: " + str.tostring(side == 1 ? positive : negative) + "/6\nModel entry: " + price(entry)
+                marker(time, entry, note, openedLong, openedLong ? bull : bear, info, entry)
+                numberSignals += 1
+        if side != 0
+            if time == due
+                float fill = (open - side * halfSpread) * (1 - side * 0.0004)
+                connect(opened, entry, time, fill, flat)
+                marker(time, fill, "EXIT", side == -1, flat, stamp(time) + "\n" + reason + "\nModel exit: " + price(fill), fill)
+                exited := true
+                side := 0
+                note := "Exit: " + reason
+                sizePct := na
+            else if asset != "ETH" and due == expiry and time < expiry - 2 * stepMs
+                activeStop := not na(floorMove) ? anchor + side * floorMove : asset == "SOL" ? anchor - side * unit : na
+                float move = side * (close - anchor)
+                bool tripped = not na(floorMove) and move <= floorMove
+                bool early = asset == "SOL" and na(floorMove) and move <= -unit
+                if tripped or early
+                    due := time + 2 * stepMs
+                    reason := tripped ? "Trail" : "Early"
+                    note := reason + " exit pending"
+                else
+                    best := math.max(best, side * ((side == 1 ? high : low) - anchor))
+                    float width = 0.75 + 0.75 * math.max(0.0, math.min(1.0, side * eff4))
+                    if best >= unit
+                        floorMove := math.max(nz(floorMove, 0.0), best - width * unit)
+
+plot(signalMode and showTrail ? activeStop : na, "Protection in force", color=#E59418, style=plot.style_linebr, linewidth=2)
+plot(signalMode ? sizePct : na, "Directional allocation (%)", display=display.data_window)
+plot(signalMode ? breadth : na, "Breadth direction", display=display.data_window)
+alertcondition(openedLong, "Model long", "HL directional long on {{ticker}} (confirmed model bar, not a fill)")
+alertcondition(openedShort, "Model short", "HL directional short on {{ticker}} (confirmed model bar, not a fill)")
+alertcondition(exited, "Model exit", "HL directional exit on {{ticker}} (confirmed model bar, not a fill)")
+
+var table panel = table.new(position.top_right, 1, 2, bgcolor=#152D32)
+if barstate.islast
+    string header = signalMode ? "Dynamic ETH | Directional model" : view + " | " + asset
+    string status = shown > 0 ? str.tostring(shown) + " markers | " + snapshot : array.size(events) == 0 ? "No records for " + asset : "Outside loaded dates"
+    if signalMode
+        status := not usable ? "BTC, ETH or SOL | Standard 5m" : note + " | " + str.tostring(numberSignals) + " entries"
+    table.cell(panel, 0, 0, header, text_color=color.white, text_size=size.small)
+    table.cell(panel, 0, 1, status, text_color=#ABDAD4, text_size=size.small)
