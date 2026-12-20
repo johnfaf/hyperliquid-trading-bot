@@ -1,0 +1,9 @@
+[Unit]
+Description=Record the independent shared BTC ETH SOL portfolio decisions
+
+[Timer]
+OnCalendar=*-*-* *:*:35 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
