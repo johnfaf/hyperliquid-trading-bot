@@ -1,0 +1,12 @@
+[Unit]
+Description=Check and retry the UUID-pinned Hyperliquid rollback mount
+After=local-fs.target
+ConditionPathIsDirectory=/srv/hyperliquid-bot/rollbacks
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/hyperliquid-rollback-mount/current/scripts/rollback_mount.py
+TimeoutStartSec=100
+NoNewPrivileges=yes
+UMask=0077
+RestrictAddressFamilies=AF_UNIX
