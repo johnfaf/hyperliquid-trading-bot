@@ -1,4 +1,4 @@
-"""Post-hoc sensitivity only: identical ETH decisions, less capital at risk, same monthly bill."""
+"""Post-hoc sensitivity only: identical decisions, less capital at risk, same monthly bill."""
 from argparse import ArgumentParser
 from hashlib import sha256
 from pathlib import Path
@@ -13,20 +13,24 @@ from src.backtest.portfolio_regime import RegimeWeek, WEEK
 from src.backtest.portfolio_selection import Order
 
 PARENT = "e689744b8c8fba88674b27fbaa08cee4302007cac2d12db516d3ab1ad9e355f9"
+INVESTMENT = "c87f1ba4048da51b0ab80e66e1bc4a6d5683d45724363b12a225cf7d21533329"
 SIZES = (100, 75, 50, 25, 20)
 
 
-def run(base, parent, out):
-    old = historical_files(parent, PARENT)
+def run(base, parent, out, investment=False):
+    parent_pin = INVESTMENT if investment else PARENT
+    arm = "asymmetric" if investment else "eth"
+    old = historical_files(parent, parent_pin)
     name = "scripts/score_regime_sizes.py"
     sources = {**old["protocol"]["sources"], name: sha256((ROOT / name).read_bytes()).hexdigest()}
     for path, digest in sources.items():
         pinned(ROOT / path, digest)
     out.mkdir(parents=True, exist_ok=False)
-    policy = {"parent": PARENT, "sources": sources, "exploratory": True, "arm": "eth", "sizes": SIZES}
+    policy = {"parent": parent_pin, "sources": sources,
+              "exploratory": True, "arm": arm, "sizes": SIZES}
     hashes = {"protocol": write(out / "protocol.json", policy)}
     tapes = history(base)
-    legs = {int(w): [Order(*p) for p in row["legs"]["eth"]] for w, row in old["decisions"]["weeks"].items()}
+    legs = {int(w): [Order(*p) for p in row["legs"][arm]] for w, row in old["decisions"]["weeks"].items()}
     for key in ("joined", "after_training", "2026"):
         left, right = WINDOWS[key]
         start, end = month(left), month(right)
@@ -38,10 +42,10 @@ def run(base, parent, out):
                         for w, market in markets.items()]
                 path = replay(rows, mode, start, end, right - left, True)
                 if pct == 100:
-                    ref = old[key]["results"]["eth"][label]
+                    ref = old[key]["results"][arm][label]
                     verify(path, {**ref, "drawdown_pct": ref["dd_pct"]})
                     continue
-                results.setdefault("eth" + str(pct), {})[label] = path
+                results.setdefault(arm + str(pct), {})[label] = path
                 if label == "billed":
                     print(key, pct, *(round(path[k], 2) for k in ("balance", "cagr", "dd_pct")), flush=True)
         hashes[key] = write(out / (key + ".json"), results)
@@ -53,6 +57,7 @@ def run(base, parent, out):
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--investment", action="store_true", help="Score the frozen asymmetric study")
     for arg in ("base", "parent", "out"):
         parser.add_argument(arg, type=Path)
     run(**vars(parser.parse_args()))
