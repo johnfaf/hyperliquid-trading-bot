@@ -10,6 +10,7 @@ import sqlite3
 from scripts import recovery_mainnet as feed
 from scripts.run_portfolio_shadow import FILES as BASE, digest
 from scripts.run_trailing_shadow import MONDAY, WEEKS, encode, now
+from src.backtest import portfolio_regime
 from src.backtest.portfolio_recovery import (
     CAPITAL, FEE, FORWARD, MONTHLY, PRIMARY, STEP, WEEK, new_account, plan, settle, utc,
 )
@@ -28,21 +29,43 @@ CREATE TABLE records(due INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, payload TE
 """
 
 
-def protocol(revision, at):
+REGIME_ID = "regime-mainnet-v1"
+
+
+def protocol(revision, at, *, regime=False):
     if not re.fullmatch("[0-9a-f]{40}", revision) or at <= 0:
         raise ValueError("invalid release or clock")
     start = MONDAY + ((at + STEP - MONDAY) // WEEK + 1) * WEEK
-    return {"id": "recovery-mainnet-v1", "release": revision, "registered": at, "start": start,
+    files = (*FILES, "src/backtest/portfolio_regime.py")
+    return {"id": REGIME_ID if regime else "recovery-mainnet-v1",
+            "release": revision, "registered": at, "start": start,
             "end": start + WEEKS * WEEK, "feed": "Hyperliquid mainnet /info", "capital": CAPITAL,
-            "monthly": MONTHLY, "fee": FEE, "impact": "stress", "arms": list(FORWARD), "primary": PRIMARY,
-            "sources": {n: sha256((ROOT / n).read_bytes()).hexdigest() for n in FILES},
+            "monthly": MONTHLY, "fee": FEE, "impact": "stress",
+            "arms": list(portfolio_regime.ARMS if regime else FORWARD),
+            "primary": portfolio_regime.PRIMARY if regime else PRIMARY,
+            "sources": {n: sha256((ROOT / n).read_bytes()).hexdigest() for n in files},
             "orders_enabled": False, "paper_approved": False, "live_approved": False}
 
 
 def initial(reg):
     dates = bills(reg["start"], 12)
+    accounts = {}
+    for k in reg["arms"]:
+        base = portfolio_regime.CONTROL if reg["id"] == REGIME_ID else k
+        accounts[k] = {**new_account(base, "stress", dates), "policy": k}
     return {"due": reg["start"], "weeks": 0, "chain": digest(reg), "pending": None,
-            "accounts": {k: new_account(k, "stress", dates) for k in FORWARD}}
+            "accounts": accounts}
+
+
+def plans(reg, accounts, warm):
+    w = warm["w"]
+    if reg["id"] == REGIME_ID:
+        state = portfolio_regime.observe(w, *feed.warm(warm), hourly=True)
+        for book in accounts.values():
+            charge(book, w)
+        return {k: portfolio_regime.allocate(k, state) for k in accounts}
+    state = feed.decision(warm)
+    return {k: plan(book, w, state) for k, book in accounts.items()}
 
 
 def transition(cursor, reg, payload):
@@ -56,11 +79,14 @@ def transition(cursor, reg, payload):
     if previous:
         if previous["w"] != t - WEEK:
             raise ValueError("out of sequence")
-        market = feed.complete(previous, payload["elapsed"], FEE)
         # Reconstruct the prior order plan from the committed decision, not from the week's trade data.
-        state = feed.decision(previous)
+        committed = plans(reg, accounts, previous)
+        market = feed.complete(previous, payload["elapsed"], FEE)
+        if reg["id"] == REGIME_ID:
+            market = portfolio_regime.RegimeWeek(previous["w"], market.prices, market.rates,
+                                                 market.spot, hourly=True, fee=FEE)
         for k, book in accounts.items():
-            legs = plan(book, previous["w"], state)
+            legs = committed[k]
             if digest(legs) != cursor["plans"][k]:
                 raise ValueError("order plan changed")
             settle(book, market, legs)
@@ -75,8 +101,7 @@ def transition(cursor, reg, payload):
     else:
         if not warm or warm["w"] != t:
             raise ValueError("incorrect warm-up")
-        state = feed.decision(warm)
-        cursor["plans"] = {k: digest(plan(book, t, state)) for k, book in accounts.items()}
+        cursor["plans"] = {k: digest(legs) for k, legs in plans(reg, accounts, warm).items()}
         cursor["due"] = t + WEEK
     cursor["pending"] = warm
     cursor["chain"] = digest([cursor["chain"], t, payload])
@@ -136,11 +161,11 @@ def report(db, reg, instant, detailed=False):
     return summary
 
 
-def run(state, action):
+def run(state, action, *, regime=False):
     path = state / "records" / "ledger.sqlite"
     registration = state / "registration.json"
     if action == "register":
-        reg = protocol(ROOT.name, now())
+        reg = protocol(ROOT.name, now(), regime=regime)
         state.mkdir(mode=0o700, exist_ok=False)
         path.parent.mkdir(mode=0o700)
         with closing(sqlite3.connect(path)) as db, db:
@@ -150,7 +175,7 @@ def run(state, action):
             f.write(encode(reg).encode())
     raw = registration.read_bytes()
     reg = json.loads(raw)
-    if raw != encode(protocol(ROOT.name, reg["registered"])).encode():
+    if raw != encode(protocol(ROOT.name, reg["registered"], regime=regime)).encode():
         raise ValueError("study lock changed")
     mode = "rw" if action == "tick" else "ro"
     with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
@@ -165,5 +190,6 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("register", "tick", "status", "report"))
     parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--regime", action="store_true", help="Use a separate frozen overlay study")
     args = parser.parse_args()
-    print(encode(run(args.state.resolve(), args.action)))
+    print(encode(run(args.state.resolve(), args.action, regime=args.regime)))
