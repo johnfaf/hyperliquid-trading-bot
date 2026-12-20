@@ -93,7 +93,7 @@ class Worker:
             if self.halted or self.box.get("incident"):
                 raise Blocked("Pilot halted")
             if self.live:
-                status = self.broker.execute(t, active)
+                status = self.broker.execute(ref, t, active)
                 outcome = "Mainnet reconciled: " + status
             else:
                 recheck(t, self.policy, self.venue, active, False)

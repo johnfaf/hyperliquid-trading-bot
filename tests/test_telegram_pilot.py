@@ -248,6 +248,15 @@ def test_recover_by_identity_without_retry(worker, monkeypatch, scenario):
     broker = fake_broker(worker, monkeypatch)
     v = worker.venue
     ticket = orders.quote(v, REVIEWED, PLAN, live=True)
+    worker.box.propose("live-fixture", ticket)
+    tap = worker.tg.tap()
+    ref = tap["data"].split(":")[1]
+    with pytest.raises(orders.Blocked, match="Telegram"):
+        broker.execute(ref, ticket, None)
+    assert not broker.journal.orders()
+    assert worker.box.claim(tap) == (ref, ticket, "claimed")
+    with pytest.raises(orders.Blocked, match="Telegram"):
+        broker.execute(ref, dict(ticket, qty="0.00024"), None)
 
     def post(url, payload):
         v.sent.append(payload)
@@ -271,12 +280,12 @@ def test_recover_by_identity_without_retry(worker, monkeypatch, scenario):
 
     monkeypatch.setattr(orders, "post", post)
     if scenario == "protected":
-        assert broker.execute(ticket, None) == "protected"
+        assert broker.execute(ref, ticket, None) == "protected"
     else:
         with pytest.raises((RuntimeError, KeyError)):
-            broker.execute(ticket, None)
+            broker.execute(ref, ticket, None)
     with pytest.raises(orders.Blocked):
-        broker.execute(ticket, None)
+        broker.execute(ref, ticket, None)
     assert len(v.sent) == 1
 
 

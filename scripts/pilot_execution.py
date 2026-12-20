@@ -4,6 +4,8 @@ from decimal import Decimal, ROUND_DOWN
 from hashlib import sha256
 import json
 from pathlib import Path
+import sqlite3
+from contextlib import closing
 from time import sleep
 
 from scripts.check_hyperliquid_execution import address, now, number, post
@@ -238,9 +240,21 @@ class Mainnet:
         recover_submissions(self.journal, lambda cid: self.venue.account("orderStatus", oid=cid),
                             lambda: self.venue.account("userFills"))
 
-    def execute(self, ticket, active):
-        if not ticket["live"] or ticket.get("test") or ticket["policy"] != asdict(self.policy):
+    def check_claim(self, ref, ticket):
+        if ticket["live"] is not True or ticket.get("test") or ticket["policy"] != asdict(self.policy):
             raise Blocked("Not a live proposal")
+        uri = (self.state / "approvals.sqlite").resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            row = db.execute("""SELECT 1 FROM tickets WHERE ref=? AND status='claimed'
+                AND chat=? AND bot=? AND message>0 AND callback IS NOT NULL
+                AND payload=? AND fingerprint=? AND expires=? AND expires>?""",
+                (ref, self.identity["operator"], self.identity["bot"], encode(ticket),
+                 digest(ticket), ticket["expires"], now())).fetchone()
+        if not row:
+            raise Blocked("No matching Telegram approval")
+
+    def execute(self, ref, ticket, active):
+        self.check_claim(ref, ticket)
         self.preflight(active)
         recheck(ticket, self.policy, self.venue, active, True)
         action = wire(ticket)
@@ -253,6 +267,7 @@ class Mainnet:
                 raise Blocked("Stop already reserved")
         signer = HyperliquidSigner(guarded_file(self.release / "agent.key"))
         agent, coin = self.authorize(bool(active))
+        self.check_claim(ref, ticket)
         if (address(signer.address) != agent or signer.SOURCE != "a" or signer.DOMAIN["chainId"] != 1337
                 or ticket["plan"]["coin"] != coin):
             raise Blocked("Wrong agent or signing domain")
