@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Emergency stops &amp; execution | BTC, ETH, SOL</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#172f2e;background:#fafbf9;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#113b38;color:#fff;border-top:4px solid #82dcc4}
+section,main{max-width:1180px;margin:auto;padding:28px}
+h1{font-size:29px;margin:8px 0}h2{font-size:21px;margin:22px 0 4px}
+header p{color:#c0dfd8;margin:0}header b{color:#a1efcf}
+nav{display:flex;gap:14px;flex-wrap:wrap}label{display:grid;gap:4px;font-size:13px;font-weight:600}
+select{font:inherit;font-size:15px;font-weight:500;background:white;color:inherit;border:1px solid #bacac7;border-radius:5px;padding:10px 22px 10px 10px;max-width:100%}
+#key{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;border-block:1px solid #bfcec9;padding:18px 0;margin-top:24px}
+strong{font-size:23px;display:block}small,footer,p{color:#526967}small{font-size:13px}
+table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap}th,td{padding:9px 10px;border-bottom:1px solid #d8e3df}
+thead{font-size:13px;color:#435956}th:first-child{text-align:left}td:nth-child(2),td:nth-child(3){min-width:120px}
+tbody tr.selected{background:#def2ec}tbody tr:hover{background:#eaf2ee}
+td i{display:block;height:4px;background:#178264;margin-top:3px}td:nth-child(3) i{background:#d08a38}
+.negative{color:#ac4232}.negative i{background:#ac4232}
+#compare{margin-top:4px}footer{border-top:1px solid #bfcec9;margin:24px 0;font-size:14px;padding-top:12px}
+@media(max-width:760px){section,main{padding:18px 14px}h1{font-size:24px}nav{display:grid;grid-template-columns:1fr 1fr;gap:12px}label{min-width:0}select{width:100%;font-size:14px;padding:10px 3px}#key{grid-template-columns:1fr 1fr}strong{font-size:19px}table{white-space:normal;font-size:13px;table-layout:fixed}th,td{padding:9px 3px}td:nth-child(2),td:nth-child(3){min-width:0}tr>:nth-child(n+4){display:none}}
+</style></head>
+<body><header><section><b>Research desk &nbsp; / &nbsp; Historical simulation</b>
+<h1>Emergency stops &amp; execution</h1><p id="range"></p></section></header>
+<main>
+<nav>
+<label>Account<select id="book"><option value="pilot">$100 pilot</option><option value="shared">$10,000 shared</option></select></label>
+<label>Sample<select id="sample"><option value="all">Full period</option><option value="earlier">2022 to 2025</option><option>2026</option><option value="strict">5 bp maker test</option><option value="low_slip">1 bp slippage</option></select></label>
+<label>Emergency stop<select id="stop"></select></label>
+<label>Entry route<select id="route"></select></label>
+</nav>
+<div id="key" aria-live="polite"></div><p id="cost"></p>
+<h2 id="byStop"></h2>
+<div id="stops"></div>
+<h2 id="byRoute"></h2>
+<div id="routes"></div>
+<p id="compare"></p>
+<footer>
+<p id="sizing"></p>
+<p>Model only: strategy exits remain active. Other stops use the buffered order limit, except the fill-based 2%. Volatility uses the larger of the 7- and 30-day daily volatility estimates, bounded at 2% and 6%.</p>
+<p>Asset mix: ETH taker, BTC and SOL maker first. Adaptive: urgency by signed momentum, volatility and estimated spread. Hybrid: adaptive except ETH taker. Unfilled passive orders may cross after five minutes or skip. Exits are taker.</p>
+<p>Historical Binance candles and funding, simulated fills, 0.015% maker and 0.045% taker. Default adverse taker slippage: 4 bp. Default maker penetration: 1 bp. Stress samples change just the named assumption over the full period. Hosting excluded. No queue, mark-price, approval latency or exchange outage simulation.</p>
+<p>Drawdown uses open positions and simultaneous five-minute extremes, favorable first. Actual price order inside a candle is unknown. Date splits restart at the selected capital. These are retrospective comparisons, not live returns.</p>
+</footer>
+</main>
+<script>
+const data=__STUDY__;
+const stops={two:"2% buffered",fill_two:"2% from fill",one:"1%",three:"3%",four:"4%",six:"6%",vol:"Volatility",model:"Model only"};
+const routes={taker:"Taker",maker_first:"Maker first",asset:"Asset mix",adaptive:"Adaptive",hybrid:"Hybrid"};
+const el=id=>document.getElementById(id);
+for(const [id,list] of [["stop",stops],["route",routes]])for(const [v,label] of Object.entries(list))el(id).add(new Option(label,v));
+const money=n=>n.toLocaleString("en-US",{style:"currency",currency:"USD"}), pct=n=>n.toFixed(2)+"%";
+const signed=n=>(n>0?"+":"")+money(n);
+function table(title,values,selected){
+ const most=Math.max(...values.map(([,v])=>Math.abs(v.net)),.01), risk=Math.max(...values.map(([,v])=>v.max_dd),.01);
+ const head=[title,"Net P&L","Max DD","Fees","Funding","Fills","Makers","Skipped","Stops"];
+ return "<table><thead><tr>"+head.map(x=>"<th>"+x+"</th>").join("")+"</tr></thead><tbody>"+
+ values.map(([key,v])=>'<tr class="'+(key===selected?'selected':'')+'"><th scope="row">'+key+'</th><td class="'+(v.net<0?'negative':'')+'">'+signed(v.net)+'<i style="width:'+100*Math.abs(v.net)/most+'%"></i></td><td>'+pct(v.max_dd)+'<i style="width:'+100*v.max_dd/risk+'%"></i></td>'+
+ [money(v.fees),money(v.funding),v.fills,v.makers,v.missed,v.stopped].map(x=>"<td>"+x+"</td>").join("")+"</tr>").join("")+"</tbody></table>";
+}
+function draw(){
+ const [book,sample,s,r]=["book","sample","stop","route"].map(k=>el(k).value);
+ const group=data[book][sample],v=group[s+":"+r],pilot=book==="pilot";
+ el("range").textContent="BTC / ETH / SOL   |   Signal dates: "+data.first.slice(0,10)+" to "+data.last.slice(0,10)+" UTC";
+ el("key").innerHTML=[["Net profit",signed(v.net)],["Ending equity",money(v.cash)],["Max drawdown",pct(v.max_dd)],["Return, cumulative",pct(v.net/v.capital*100)]].map(([k,n])=>"<div><small>"+k+"</small><strong>"+n+"</strong></div>").join("");
+ el("cost").textContent="After spread and slippage: "+signed(v.gross)+"  |  Fees: "+money(v.fees)+"  |  Funding paid: "+money(v.funding)+". "+v.fills+" fills, "+v.makers+" maker entries, "+v.missed+" skipped, "+v.stopped+" emergency exits.";
+ el("byStop").textContent="Stop comparison: "+routes[r];
+ el("byRoute").textContent="Entry comparison: "+stops[s];
+ el("stops").innerHTML=table("Stop",Object.entries(stops).map(([k,label])=>[label,group[k+":"+r]]),stops[s]);
+ el("routes").innerHTML=table("Entry",Object.entries(routes).map(([k,label])=>[label,group[s+":"+k]]),routes[r]);
+ const base=group[pilot?"two:taker":"model:taker"];
+ el("compare").textContent="Net change versus the previous taker baseline ("+(pilot?"2% buffered":"model only")+"): "+signed(v.net-base.net)+".";
+ el("sizing").textContent=pilot?"One eligible trade per signal week, $12 maximum entry, $10 minimum.":"One shared balance across all three coins. Original strategy weights, no leverage or reinvestment.";
+}
+document.querySelectorAll("select").forEach(s=>s.onchange=draw);draw();
+</script></body></html>

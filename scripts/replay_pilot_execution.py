@@ -43,17 +43,22 @@ def signals(base):
             for r in rows if r["reason"] != "basis"]
 
 
-def size(row, tape, pilot):
+def size(row, tape, pilot, *, budget=None, half_spread=None):
     half, scale = COSTS[row["symbol"]]
+    if half_spread is not None:
+        half = half_spread
     mid = tape[row["at"]].open
     cap = min(12, 100 * row["weight"]) if pilot else 10000 * row["weight"]
+    if budget is not None:
+        cap = min(cap, budget)
     qty = floor(scale * cap / ((mid + half) * 1.002)) / scale
     return qty if qty * (mid - half) * .998 >= 10 else 0
 
 
-def trade(row, qty, tape, rates, pilot, arm, depth=1, slip=SLIP_BPS):
+def trade(row, qty, tape, rates, pilot, arm, depth=1, slip=SLIP_BPS, *,
+          stop_fraction=None, from_fill=False, hourly=False, half_spread=None):
     coin, side, at, end = (row[k] for k in ("symbol", "side", "at", "end"))
-    half = COSTS[coin][0]
+    half = COSTS[coin][0] if half_spread is None else half_spread
     start = at
     mid = tape[at].open
     quote = cross(mid, side, half, slip)
@@ -68,16 +73,22 @@ def trade(row, qty, tape, rates, pilot, arm, depth=1, slip=SLIP_BPS):
             return {"miss": posted}
         elif posted == "expired":
             start += STEP
+            if start >= end:
+                return {"miss": "exit_due"}
             entry = cross(tape[start].open, side, half, slip)
             if abs(entry / mid - 1) > .002 or (pilot and not 10 <= qty * entry <= min(12, 100 * row["weight"])):
                 return {"miss": "chase_limit"}
     if not at <= start < end:
         raise ValueError("invalid decision sequence")
     # The pilot has an additional emergency stop. A same-bar breach counts against the order.
-    stop = (mid + side * half) * (1 + side * .002) * (1 - side * .02)
+    distance = (.02 if pilot else 0.) if stop_fraction is None else stop_fraction
+    if not 0 <= distance < 1:
+        raise ValueError("invalid stop distance")
+    anchor = entry if from_fill else (mid + side * half) * (1 + side * .002)
+    stop = anchor * (1 - side * distance)
     reason = row["reason"]
     reference = tape[end].open
-    if pilot:
+    if distance:
         for u in range(start, end + STEP, STEP):
             bar = tape[u]
             adverse = bar.open if u == end else (bar.low if side > 0 else bar.high)
@@ -94,7 +105,9 @@ def trade(row, qty, tape, rates, pilot, arm, depth=1, slip=SLIP_BPS):
             end += STEP
             leave = cross(tape[end].open, -side, half, slip)
     fees = qty * (entry * fee_in + leave * fee_out)
-    funding = qty * side * fsum(tape[u].open * rates[u] for u in settlements(coin, start, end))
+    hour = 3600000
+    dates = range((start // hour + 1) * hour, end + 1, hour) if hourly else settlements(coin, start, end)
+    funding = qty * side * fsum(tape[u].open * rates[u] for u in dates)
     gross = qty * side * (leave - entry)
     before_cost = (side * (reference - mid) - funding / qty) / mid * 10000
     return dict(entry=entry, exit=leave, start=start, end=end, reason=reason, qty=qty, posted=posted,
