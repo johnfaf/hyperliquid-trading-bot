@@ -1,0 +1,9 @@
+[Unit]
+Description=Record mainnet decisions before the Monday 00:05 UTC modeled entry
+
+[Timer]
+OnCalendar=Mon *-*-* 00:00,01,03:12 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
