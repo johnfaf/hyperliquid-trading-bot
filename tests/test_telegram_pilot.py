@@ -68,6 +68,11 @@ def worker(tmp_path, monkeypatch):
     clock = SimpleNamespace(at=T)
     for module in (orders, inbox, pilot):
         monkeypatch.setattr(module, "now", lambda: clock.at)
+    # A clock jump for ticket expiry can also make a forward checkpoint due.
+    # Feed that independent observer a fixed bar state, never the public API.
+    monkeypatch.setattr(forward, "follow", lambda plan, prior, at: prior)
+    monkeypatch.setattr(inbox.requests.Session, "request", lambda *a, **kw: pytest.fail("unexpected HTTP request"))
+    monkeypatch.setattr("scripts.run_portfolio_shadow.urlopen", lambda *a, **kw: pytest.fail("unexpected candle request"))
     monkeypatch.setattr(orders, "post", lambda *_: pytest.fail("unexpected exchange call"))
     monkeypatch.setattr(pilot, "candidates", lambda w: [PLAN])
     service = pilot.Worker(tmp_path, Chat(), Market(), POLICY)
