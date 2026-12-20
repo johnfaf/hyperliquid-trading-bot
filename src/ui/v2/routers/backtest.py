@@ -1,6 +1,9 @@
 """Read research reports without launching jobs from the trading process."""
 from __future__ import annotations
 
+from hashlib import sha256
+import json
+from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import APIRouter, Request
@@ -10,6 +13,33 @@ from src.ui.replay_dashboard import get_replay_status
 from src.ui.v2.auth import require_auth
 
 router = APIRouter()
+INVESTMENT_REPORT = Path("/research-status/investment.json")
+INVESTMENT_DIGEST = "a1a3fe7e2a7d6b0e425b6fd5bf8426aff74250168404dfef8d23cb566da5a86e"
+
+
+def investment_report():
+    """Only serve the aggregate snapshot reviewed with this release."""
+    try:
+        if INVESTMENT_REPORT.is_symlink() or not INVESTMENT_REPORT.is_file():
+            return None
+        with INVESTMENT_REPORT.open("rb") as stream:
+            raw = stream.read(1_000_001)
+        if len(raw) > 1_000_000 or sha256(raw).hexdigest() != INVESTMENT_DIGEST:
+            return None
+        return json.loads(raw)
+    except (OSError, ValueError):
+        return None
+
+
+@router.get("/investment", response_class=HTMLResponse)
+async def investment_page(request: Request):
+    redirect = require_auth(request)
+    if redirect is not None:
+        return redirect
+    from src.ui.v2.app import get_templates
+    return get_templates().TemplateResponse(
+        request, "investment.html", {"report": investment_report(), "standalone": False},
+    )
 
 
 def _status_payload() -> Dict[str, Any]:

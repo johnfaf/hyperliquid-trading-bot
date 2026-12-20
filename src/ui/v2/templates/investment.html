@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Investment readiness | HL Trading</title>
+<style>
+*{box-sizing:border-box;letter-spacing:0}
+body{margin:0;color:#142725;background:#f7f9f9;font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1200px;margin:auto;padding:0 32px 36px}
+header,.line,.legend,.status{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;padding:18px 0;border-bottom:2px solid #194238;font-size:14px}
+header b{color:#065f50}header a{color:inherit}
+h1,h2,h3,p{margin:0}h1{font-size:29px;line-height:1.18}h2{font-size:19px;margin-bottom:10px}h3{font-size:14px}
+p,small,label,.legend{color:#4b5e5a}p{margin:6px 0 14px}small{font-size:13px;display:block;margin-top:10px}
+.line{margin:26px 0 8px;justify-content:space-between}.status{color:#a43523;font-weight:700;font-size:15px}
+.controls,.stats,.workspace{display:grid;gap:22px}.controls{grid-template-columns:repeat(3,1fr);margin:18px 0}
+select{width:100%;display:block;background:white;color:#172d27;border:1px solid #94a9a3;padding:8px;font:inherit;border-radius:5px;margin-top:5px;height:42px}
+select:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #207768;outline-offset:2px}
+.stats{grid-template-columns:repeat(4,1fr);padding:16px 0;border-block:1px solid #bed0cb;font-size:14px;color:#4b5e5a}
+.stats strong{display:block;font-size:25px;color:#142725}
+.workspace{grid-template-columns:minmax(0,1.85fr) minmax(300px,1fr);padding-top:22px}
+section{margin-top:23px;border-top:1px solid #bed0cb;padding-top:17px}
+aside{border-left:1px solid #bed0cb;padding-left:22px}aside h2{margin-bottom:2px}
+#checks{margin:8px 0 0;padding:0;list-style:none;font-size:14px}
+#checks li{display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid #dce5e2;min-height:36px;padding:5px 0}
+#checks li strong{white-space:nowrap}.pass{color:#00674f}.fail{color:#ab3121}.pending{color:#88510d}
+.legend{font-size:13px;gap:17px;margin-bottom:8px}.legend span:before{content:"";display:inline-block;width:18px;border-top:3px solid var(--tone);margin-right:6px;vertical-align:middle}
+canvas{display:block;width:100%;background:#fff;height:207px}#risk{height:120px}#readout{font-size:13px;min-height:22px;margin-top:5px}
+.scroller{overflow:auto}table{width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap}
+th,td{text-align:right;padding:10px 12px;border-bottom:1px solid #d9e3df}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:#f7f9f9}
+th,th:first-child{font-size:13px;background:#eaf0ee;color:#334f47}
+.chosen td,.chosen td:first-child{background:#dcf2e9;font-weight:700}
+button{border:none;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:0;text-decoration:underline;text-decoration-color:#a2b8b0;text-underline-offset:4px}
+tr:hover td{background:#edf6f2}footer{border-top:1px solid #bed0cb;margin-top:25px}
+@media(max-width:850px){main{padding:0 16px 30px}.workspace{grid-template-columns:minmax(0,1fr)}aside{padding:0;border:0}.controls{gap:10px}.stats{grid-template-columns:1fr 1fr;gap:12px}h1{font-size:24px}}
+@media(max-width:650px){.controls{grid-template-columns:1fr}.controls label{display:grid;grid-template-columns:73px minmax(0,1fr);align-items:center}select{margin:0}.stats strong{font-size:21px}th,td{padding:9px 8px}table{font-size:13px}header{font-size:13px}.legend{gap:8px}}
+</style></head><body>
+<main>
+<header><b>HL Trading &nbsp; / &nbsp; BTC &middot; ETH &middot; SOL</b>
+{% if not standalone %}<a href="/backtest">Backtest</a>{% endif %}<span>Research snapshot &middot; 20 Dec 2026</span></header>
+<div class="line"><h1>Investment readiness</h1><span class="status">Live trading blocked</span></div>
+{% if not report %}
+<p>Verified portfolio evidence unavailable. No live approval.</p>
+</main>
+{% else %}
+<p>One $10,000 account per strategy, shared across all three assets. Target: at least 20% annual growth with less than 10% drawdown.</p>
+<div class="controls">
+<label>Strategy<select id="arm"></select></label>
+<label>Window<select id="window"><option value="joined">Jan 2022 to Nov 2026</option><option value="earlier">2022 to 2023</option><option value="after_training">Jan 2023 to Nov 2026</option><option value="continuous">Jan 2024 to Nov 2026</option><option value="2026">Jan to Nov 2026</option></select></label>
+<label>Costs<select id="mode"><option value="billed">Stressed + hosting</option><option value="normal_net">Normal + hosting</option><option value="high_fee">Higher fees + hosting</option></select></label>
+</div>
+<div id="metrics" class="stats" aria-live="polite"></div>
+<div class="workspace"><div>
+<h2>Portfolio value</h2>
+<div class="legend"><span id="selected" style="--tone:#05735b"></span><span id="benchmark" style="--tone:#9d5c2a"></span></div>
+<canvas id="equity" aria-label="Weekly balances compared with benchmark"></canvas>
+<div id="readout"></div>
+<h3>Worst drawdown to date</h3>
+<canvas id="risk" aria-label="Maximum drawdown against a 10 percent threshold"></canvas>
+<small>Weekly balances. Drawdown includes open positions and conservative five-minute extremes. The dashed line marks 10%.</small>
+</div><aside><h2>Readiness checks</h2><small id="gateTitle"></small><ul id="checks"></ul>
+<small id="stress"></small></aside></div>
+<section><h2>Strategy comparison</h2>
+<div class="scroller"><table><thead><tr><th>Strategy</th><th>Balance</th><th>Net profit</th><th>Annual growth</th><th>Max drawdown</th><th>Positions</th><th>Win rate</th></tr></thead><tbody id="comparison"></tbody></table></div>
+<small id="costs"></small>
+<small>Annual growth is compounded over the selected months. January to November 2026 is less than a year. A spot hedge counts as one matched position.</small>
+</section>
+<section><h2>Asymmetric sizing</h2><p>Exploratory allocations across all three assets. The strategy keeps the original short exposure and reduces long exposure when confirmation is weak.</p>
+<div class="scroller"><table><thead><tr><th>Exposure</th><th>Window</th><th>Balance</th><th>Annual growth</th><th>Max drawdown</th></tr></thead><tbody id="sizes"></tbody></table></div></section>
+<section><h2>Weekly drawdown forecast</h2>
+<p id="alert"></p><small>The risk model estimates the next week's drawdown on the original dynamic ETH book, before hosting. It uses prior completed weeks only. A warning starts above 4%.</small></section>
+<section><h2>Hyperliquid execution rehearsal</h2><p>Public perpetual order books on 20 December 2026. The quantity stays fixed between quotes. Quoted costs include modeled fees. No orders or wallet access.</p>
+<div class="scroller"><table><thead><tr><th>Market</th><th>Budget</th><th>Within model</th><th>Median delay</th><th>Mean round trip</th><th>Worst delayed side</th></tr></thead><tbody id="depth"></tbody></table></div>
+<small>The snapshots cover separate moments. They do not verify simultaneous execution, spot hedges, partial fills or exchange-side protection.</small></section>
+<section><h2>Mainnet replay</h2><p>7 to 13 December 2026. Simulated, no hosting or annualization. The risk model starts without prior mainnet training samples.</p>
+<div class="scroller"><table><thead><tr><th>Strategy</th><th>Net profit</th><th>Drawdown</th><th>Positions</th></tr></thead><tbody id="native"></tbody></table></div></section>
+<footer><small>Historical proxy: Binance USD-M and spot candles. Spreads, funding, 4.50 bp perpetual and 7 bp spot taker fees, 1 or 4 bp impact per side, $20 monthly hosting. Higher fees replace the perpetual rate with 11.17 bp. Historical data has been reused. Stress samples preserve simultaneous positions in four-week blocks; they are not forecasts. Evidence {{ report.source[:16] }}.</small></footer>
+</main><script>
+const data={{ report|tojson }};
+const names={combined_off:'Original combined',eth:'Dynamic ETH',asymmetric:'Asymmetric',forecast:'Forecast sizing',relative:'Relative value',reversion:'Mean reversion',diversified:'Idle-week allocation',blend:'Combined rules',cautious:'Cautious rules'};
+const id=k=>document.getElementById(k),put=(k,v)=>id(k).textContent=v;
+const money=x=>x.toLocaleString('en-US',{style:'currency',currency:'USD'}),pct=x=>x.toFixed(2)+'%';
+function row(key,cells,arm){
+ const tr=id(key).insertRow();
+ if(arm===id('arm').value)tr.className='chosen';
+ cells.forEach((v,i)=>{
+  const td=tr.insertCell();
+  if(i===0&&arm){
+   const b=document.createElement('button');b.textContent=v;b.onclick=()=>{id('arm').value=arm;draw()};td.append(b);
+  }else td.textContent=v;
+ });
+}
+function drawChart(el,cur,ref,dates,dd){
+ const w=el.clientWidth,h=el.clientHeight,ratio=window.devicePixelRatio||1;
+ el.width=w*ratio;el.height=h*ratio;
+ const c=el.getContext('2d');c.scale(ratio,ratio);
+ const L=50,R=w-13,T=13,B=h-25,n=cur.path.length;
+ const vals=cur.path.concat(ref.path).map(a=>a[0]).concat(10000);
+ const lo=dd?0:Math.floor(Math.min(...vals)/1000)*1000;
+ const hi=dd?Math.ceil(Math.max(11,cur.dd_pct)/5)*5:Math.ceil(Math.max(...vals)/1000)*1000;
+ const x=i=>L+(R-L)*i/n,y=v=>B-(B-T)*(v-lo)/(hi-lo);
+ function line(x1,y1,x2,y2,color){c.strokeStyle=color;c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.stroke()}
+ c.font='12px system-ui';c.fillStyle='#415b55';
+ for(let i=0;i<=4;i++){
+  const v=lo+(hi-lo)*i/4;c.textAlign='right';
+  c.fillText(dd?Number(v.toFixed(2))+'%':'$'+Number((v/1000).toFixed(2))+'k',L-5,y(v)+4);
+  line(L,y(v),R,y(v),'#dde5e2');
+ }
+ const marks=w<470?2:4;
+ for(let i=0;i<=marks;i++){
+  const index=Math.round(i*(n-1)/marks);c.textAlign=i===0?'left':i===marks?'right':'center';
+  c.fillText(dates[index].slice(0,7),x(index+1),B+17);
+ }
+ if(dd){c.setLineDash([5,4]);line(L,y(10),R,y(10),'#b02c20');c.setLineDash([])}
+ for(const [p,color] of dd?[[cur,'#05735b']]:[[ref,'#9d5c2a'],[cur,'#05735b']]){
+  c.beginPath();let last=dd?0:10000;c.moveTo(L,y(last));
+  p.path.forEach((a,i)=>{c.lineTo(x(i+1),y(last));last=a[dd?1:0];c.lineTo(x(i+1),y(last))});
+  c.strokeStyle=color;c.lineWidth=2;c.stroke();
+ }
+ el.onpointermove=e=>{const index=Math.max(0,Math.min(n-1,Math.round((e.offsetX-L)*n/(R-L))-1));
+ put('readout',dates[index]+'  |  '+money(cur.path[index][0])+'  |  Drawdown '+pct(cur.path[index][1]))};
+}
+function draw(){
+ const k=id('arm').value,m=id('mode').value,period=data.windows[id('window').value],s=period.series;
+ const a=s[k][m],other=k==='eth'?'combined_off':'eth',ref=s[other][m];
+ for(const v of ['metrics','comparison','native','checks','sizes','depth'])id(v).replaceChildren();
+ for(const [label,v] of [['Balance',money(a.balance)],['Total return',pct(a.balance/100-100)],['Annual growth',pct(a.cagr)],['Max drawdown',pct(a.dd_pct)]]){
+  const d=document.createElement('div'),val=document.createElement('strong');d.textContent=label;val.textContent=v;d.append(val);id('metrics').append(d)
+ }
+ put('selected',names[k]);put('benchmark',names[other]);
+ put('readout','Final difference: '+money(a.balance-ref.balance));
+ drawChart(id('equity'),a,ref,period.dates,false);drawChart(id('risk'),a,ref,period.dates,true);
+ put('gateTitle',names[k]+' | Full 59 months, stressed costs');
+ const labels={annual:'Annual growth of at least 20%',drawdown:'Drawdown below 10%',fees:'Profitable at higher fees',stress:'95th percentile drawdown < 10%',depth:'Sampled order-book depth',forward:'Independent forward results',execution:'Real fill reconciliation',shutdown:'Emergency closure drill',authorization:'Live authorization'};
+ for(const [key,value] of Object.entries(data.gates[k])){
+  const li=document.createElement('li'),tag=document.createElement('strong');li.textContent=labels[key];
+  tag.className=value===null?'pending':value?'pass':'fail';
+  tag.textContent=value===null?'Pending':value?'Pass':key==='authorization'?'Blocked':'Fail';li.append(tag);id('checks').append(li)
+ }
+ put('stress',pct(data.stress[k].dd_breach_pct)+' of 10,000 resampled histories reached 10% drawdown. The 95th percentile drawdown was '+pct(data.stress[k].dd_p95)+'.');
+ for(const [key,name] of Object.entries(names)){
+  const b=s[key][m],h=data.windows.mainnet.series[key][m];
+  row('comparison',[name,money(b.balance),money(b.balance-10000),pct(b.cagr),pct(b.dd_pct),b.trades,b.trades?pct(100*b.wins/b.trades):'-'],key);
+  row('native',[name,money(h.balance-10000),pct(h.dd_pct),h.trades],key)
+ }
+ put('costs',names[k]+': trading costs '+money(a.expenses)+', net funding '+money(a.funding)+', hosting '+money(a.hosting)+'.');
+ for(const [key,windowName] of [['joined','2022 to Nov 2026'],['after_training','2023 to Nov 2026'],['2026','Jan to Nov 2026']]){
+  for(const pctSize of [75,50,25,20]){
+   const [b,g,d]=data.sizes[key]['asymmetric'+pctSize][m];
+   row('sizes',[pctSize+'%',windowName,money(b),pct(g),pct(d)])
+  }
+ }
+ const f=data.forecast;put('alert',f.weeks+' active weeks after warm-up. '+f.caught+' large drawdowns flagged, '+f.missed+' missed, '+f.false_alarms+' false alarms and '+f.clear+' correct all-clears.');
+ for(const [name,b] of Object.entries(data.depth.instruments)){
+  row('depth',[name,money(b.budget),b.inside_model+' / '+b.pairs,b.median_delay_ms+' ms',b.round_trip_bp.toFixed(2)+' bp',b.worst_side_bp.toFixed(2)+' bp'])
+ }
+}
+for(const [key,label] of Object.entries(names))id('arm').add(new Option(label,key));
+id('arm').value='asymmetric';for(const key of ['arm','window','mode'])id(key).onchange=draw;
+window.addEventListener('resize',draw);draw();
+</script>
+{% endif %}
+</body></html>

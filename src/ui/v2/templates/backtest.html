@@ -1,5 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
+<div class="flex items-center justify-between gap-3 mb-6">
+  <h1 class="text-lg font-semibold">Portfolio research</h1>
+  <a href="/investment" class="font-semibold underline">Investment readiness</a>
+</div>
 <section class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-6">
   <div class="bg-slate-900 border border-slate-800 rounded p-4 md:col-span-2"
        hx-get="/api/backtest/status"
