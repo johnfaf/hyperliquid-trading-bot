@@ -1,0 +1,24 @@
+[Unit]
+Description=BTC trailing exit shadow, public observations only
+ConditionPathExists=/var/lib/hyperliquid-trailing-shadow/registration.json
+ConditionPathExists=!/var/lib/hyperliquid-trailing-shadow/records/final.json
+
+[Service]
+Type=oneshot
+User=hl-trail
+Group=hl-trail
+WorkingDirectory=/opt/hyperliquid-trailing-shadow/current
+ExecStart=/usr/bin/python3 -E -s -B -m scripts.run_trailing_shadow tick --state /var/lib/hyperliquid-trailing-shadow
+UMask=0077
+TimeoutStartSec=45
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hyperliquid-trailing-shadow/records
+InaccessiblePaths=-/srv -/etc/hyperliquid-bot -/var/lib/hyperliquid-btc-reclaim -/var/lib/hyperliquid-pressure-forward -/run/docker.sock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=384M
+Nice=10

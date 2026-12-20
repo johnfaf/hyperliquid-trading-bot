@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify rollback disk after boot and late device attachment
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=3min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

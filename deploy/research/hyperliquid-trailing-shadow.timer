@@ -1,0 +1,9 @@
+[Unit]
+Description=Capture BTC shadow decisions before next five-minute open
+
+[Timer]
+OnCalendar=*-*-* *:*:25 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
