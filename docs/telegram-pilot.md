@@ -9,6 +9,17 @@ not use this worker, its ledger or its Telegram decisions.
 
 - `/pilot_status`: current mode, blockers, budget, last weekly scan and tracked position.
 - `/pilot_test`: five-minute button test. Both choices are inert, even in a live deployment.
+- `/pilot_drill`: rehearsal-only two-card practice with current BTC quotes.
+  `/pilot_drill ETH` and `/pilot_drill SOL` select other examples. This is a
+  manual long example, never a signal. **Simulate entry** checks the latest
+  ask and book depth. Only after acceptance does the bot obtain a new bid
+  and offer **Simulate exit**. Each card lasts at most ten minutes. Stale
+  books, wide spreads, insufficient depth or a move over 20 bp invalidate
+  the simulated fill. The displayed result uses ask-to-bid prices and an
+  estimated 0.045% fee each way, not actual account fills, funding or latency.
+  An expired or rejected exit leaves the practice record open: repeat
+  `/pilot_drill` to quote the same exit again. No stop or real position is
+  created. Neither leg enters the forward or strategy ledger.
 - On a proposal, **Test approve** simulates acceptance. **Reject** consumes
   the proposal. No reply means no order. In a separately reviewed live
   deployment only, **Approve** covers one displayed IOC and, on entry,
@@ -50,6 +61,28 @@ Check the exchange even if Telegram is unavailable. See
 [Hyperliquid TP/SL](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/take-profit-and-stop-loss-orders-tp-sl)
 and [order errors](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/error-responses).
 
+## Independent forward checks
+
+The rehearsal records eligible weekly quotes independently of the buttons.
+For one simulated slot, the largest eligible model weight wins, breaking
+ties by ascending symbol. The entry estimate uses the displayed IOC limit,
+not a claim of execution. Follow the same exit schedule and check a book
+stop proxy every 30 seconds. Mark the simulated exit at the observed bid or
+ask, subtract modeled taker fees, and use published hourly funding rates
+on approximate entry notional. Missing funding leaves the original exit
+quote awaiting pricing. A missed scan or a monitoring gap longer than five
+minutes pauses the benchmark for review. No hindsight fills or automatic
+promotion. The existing preregistered studies remain separate.
+
+The requested account loss budget and the forward pilot guard are distinct.
+The latter uses the lower of the request and the greatest cent amount strictly
+below both one entry and 10% of capital. For $100/$12/$20 this is $9.99. The
+rehearsal checks closed benchmark losses plus the proposed stop and modeled
+fees before admitting another strategy entry. Profits cannot expand this
+budget. This is not an exchange stop or a guaranteed maximum loss. A live
+release still requires separate approval of compliant limits; the worker
+does not silently substitute the derived amount in a live authorization.
+
 ## Rehearsal operations
 
 Use one polling consumer only, with no Telegram webhook. A send-only notifier
@@ -75,6 +108,16 @@ before any send. An interrupted claim latches HALT on restart; review the
 ledger and reconcile directly with the exchange before manual recovery.
 Callbacks are not accepted via free text or forward. See
 [Telegram callback queries](https://core.telegram.org/bots/api#callbackquery).
+
+Only polling can retry a failed Telegram request. The client reuses its TLS
+connection, retries transient read failures once at the same offset and
+backs off on persistent failures. HTTP 429 cooldowns apply to all requests;
+409 may indicate a competing poller. Logs include fixed categories, never
+raw response bodies, bot URLs or tokens. Check the time of the last successful
+poll and the service journal if Docker reports unhealthy. A local operator
+can request one BTC practice round by touching `REQUEST_DRILL` in the rehearsal
+state directory. The worker consumes this marker and sends only the entry
+proposal. It cannot act as approval.
 
 ## Separate future live release (not supplied by the service)
 

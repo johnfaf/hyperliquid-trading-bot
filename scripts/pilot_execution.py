@@ -1,6 +1,6 @@
 """Bounded, single-attempt order adapter. No credentials or exchange calls in rehearsal."""
 from dataclasses import asdict, dataclass
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_CEILING, ROUND_DOWN
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -54,10 +54,17 @@ class Policy:
         del raw["account"]
         return limits(raw)
 
+    @property
+    def rehearsal_cutoff(self):
+        # Both existing pilot bounds are strict. Keep the requested outer limit too.
+        cent = Decimal(".01")
+        bound = min(number(self.entry_usd), number(self.capital_usd) / 10)
+        return min(number(self.total_loss_usd), bound.quantize(cent, rounding=ROUND_CEILING) - cent)
+
     def conflicts(self):
         reasons = []
         if number(self.total_loss_usd) >= min(number(self.entry_usd), number(self.capital_usd) / 10):
-            reasons.append("loss cutoff must be below entry size and 10% of capital")
+            reasons.append(f"loss cutoff needs separate pilot approval (max ${self.rehearsal_cutoff})")
         if self.coin == "ALL":
             reasons.append("one live instrument required")
         if not self.agent:
@@ -141,6 +148,8 @@ def recheck(ticket, policy, venue, active, live):
 
 def wire(t):
     """Only reconstruct an IOC and its explicitly approved reduce-only child."""
+    if t.get("drill") or t.get("test"):
+        raise Blocked("Practice cannot create an order")
     identity = digest(t)
     order = dict(a=t["asset"], b=t["buy"], p=t["limit"], s=t["qty"], r=bool(t["parent"]),
                  t={"limit": {"tif": "Ioc"}}, c="0x" + client_id(identity, "ioc"))
@@ -241,7 +250,7 @@ class Mainnet:
                             lambda: self.venue.account("userFills"))
 
     def check_claim(self, ref, ticket):
-        if ticket["live"] is not True or ticket.get("test") or ticket["policy"] != asdict(self.policy):
+        if ticket["live"] is not True or ticket.get("test") or ticket.get("drill") or ticket["policy"] != asdict(self.policy):
             raise Blocked("Not a live proposal")
         uri = (self.state / "approvals.sqlite").resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:

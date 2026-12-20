@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import pilot_execution as orders
+from scripts import pilot_forward as forward
 from scripts import pilot_signals as signals
 from scripts import pilot_telegram as inbox
 from scripts import telegram_pilot as pilot
@@ -57,12 +58,21 @@ class Market:
     def book(self, _):
         return self.prices
 
+    def info(self, kind, coin):
+        assert kind == "l2Book"
+        return dict(coin=coin, time=orders.now(), levels=[[dict(px=str(px), sz="10")] for px in self.prices])
+
 
 @pytest.fixture
 def worker(tmp_path, monkeypatch):
     clock = SimpleNamespace(at=T)
     for module in (orders, inbox, pilot):
         monkeypatch.setattr(module, "now", lambda: clock.at)
+    # A clock jump for ticket expiry can also make a forward checkpoint due.
+    # Feed that independent observer a fixed bar state, never the public API.
+    monkeypatch.setattr(forward, "follow", lambda plan, prior, at: prior)
+    monkeypatch.setattr(inbox.requests.Session, "request", lambda *a, **kw: pytest.fail("unexpected HTTP request"))
+    monkeypatch.setattr("scripts.run_portfolio_shadow.urlopen", lambda *a, **kw: pytest.fail("unexpected candle request"))
     monkeypatch.setattr(orders, "post", lambda *_: pytest.fail("unexpected exchange call"))
     monkeypatch.setattr(pilot, "candidates", lambda w: [PLAN])
     service = pilot.Worker(tmp_path, Chat(), Market(), POLICY)
@@ -170,6 +180,142 @@ def test_health_requires_successful_poll(worker, monkeypatch):
     with pytest.raises(RuntimeError):
         worker.poll()
     assert not marker.exists()
+
+
+def transport(monkeypatch, replies):
+    calls = []
+    tg = inbox.Telegram.__new__(inbox.Telegram)
+    tg._url = "secret"
+    tg.blocked_until = 0
+
+    def post(url, **kw):
+        calls.append(kw["json"])
+        response = replies.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return SimpleNamespace(status_code=response[0], json=lambda: response[1])
+
+    tg.client = SimpleNamespace(post=post, close=lambda: None)
+    monkeypatch.setattr(inbox, "sleep", lambda _: None)
+    return tg, calls
+
+
+@pytest.mark.parametrize("failure", [inbox.requests.Timeout("secret"), inbox.requests.ConnectionError("secret"),
+                                     (502, {}), (503, {})])
+def test_only_poll_can_retry_with_same_offset(monkeypatch, failure, capsys):
+    tg, calls = transport(monkeypatch, [failure, (200, {"ok": True, "result": []}), failure])
+    assert tg.call("getUpdates", offset=123) == []
+    assert calls == [dict(offset=123), dict(offset=123)]
+    with pytest.raises(inbox.TelegramFailure) as exc:
+        tg.call("sendMessage", text="secret")
+    assert len(calls) == 3 and not exc.value.__context__
+    assert "secret" not in str(exc.value) + capsys.readouterr().out
+
+
+@pytest.mark.parametrize("code,delay", [(429, 37), (409, 60), (401, 60), (403, 60)])
+def test_poll_respects_backoff(monkeypatch, code, delay):
+    tg, calls = transport(monkeypatch, [(code, {"parameters": {"retry_after": 37}})])
+    with pytest.raises(inbox.TelegramFailure) as exc:
+        tg.call("getUpdates", offset=4)
+    assert exc.value.retry_after == delay
+    if code == 429:
+        with pytest.raises(inbox.TelegramFailure, match="rate_limited"):
+            tg.call("sendMessage", text="no request")
+    assert len(calls) == 1
+
+
+def test_practice_callback_and_separate_fresh_exit_after_restart(worker):
+    worker.clock.at -= signals.DAY
+    (worker.state / "REQUEST_DRILL").touch()
+    worker.tick()
+    assert not (worker.state / "REQUEST_DRILL").exists()
+    assert "1/2 BUY BTC" in worker.tg.sent[0]["text"]
+    assert not worker.box.get("practice")
+    worker.venue.prices = (D("50002"), D("50003"))
+    worker.callback(worker.tg.tap())
+    worker.callback(worker.tg.tap())
+    assert worker.box.get("practice")["price"] == "50003"
+    assert len(worker.tg.sent) == 2
+    assert "2/2 SELL BTC" in worker.tg.sent[1]["text"] and "50002" in worker.tg.sent[1]["text"]
+    again = pilot.Worker(worker.state, worker.tg, worker.venue, POLICY)
+    worker.venue.prices = (D("50010"), D("50011"))
+    again.callback(worker.tg.tap(1))
+    again.callback(worker.tg.tap(1))
+    receipt = again.box.get("last_practice")
+    assert receipt["exit"]["price"] == "50010"
+    assert D(receipt["net"]) == D(".00023") * (7 - 100013 * orders.FEE)
+    assert again.box.get("practice") is None and not again.box.get("active")
+    assert not again.box.get("week") and again.forward.totals() == (0, 0)
+    assert not (worker.state / "orders.sqlite").exists()
+    assert len(worker.tg.edits) == 2
+    again.box.db.close()
+
+
+@pytest.mark.parametrize("case", ["reject", "expired", "stale", "halted", "moved", "live"])
+def test_practice_blocks_unsafe_entry(worker, case):
+    worker.practice(1)
+    with pytest.raises(orders.Blocked):
+        orders.wire(dict(drill=True, live=True))
+    if case == "expired":
+        worker.clock.at += 600_000
+    if case == "stale":
+        worker.venue.info = lambda *a, **kw: {}
+    if case == "moved":
+        worker.venue.prices = (D(52000), D(52001))
+    if case == "halted":
+        pilot.halt(worker.state)
+    if case == "live":
+        worker.live = True
+    worker.callback(worker.tg.tap(button=int(case == "reject")))
+    assert not worker.box.get("practice") and len(worker.tg.sent) == 1
+
+
+def test_practice_rejected_exit_refreshes_only_same_size(worker):
+    worker.tg.batch = [dict(update_id=3, **worker.tg.command("/pilot_drill"))]
+    worker.poll()
+    worker.callback(worker.tg.tap())
+    worker.callback(worker.tg.tap(1, 1))
+    assert worker.box.get("practice")
+    worker.practice(4, "SOL")
+    assert "2/2 SELL BTC" in worker.tg.sent[2]["text"]
+    worker.callback(worker.tg.tap(2))
+    assert worker.box.get("last_practice")["exit"]["qty"] == "0.00023"
+
+
+def test_unapproved_forward_pick_settles_and_separates_costs(worker, monkeypatch):
+    worker.tick()
+    worker.callback(worker.tg.tap(button=1))
+    assert not worker.box.get("active")
+    monkeypatch.setattr(forward, "follow", lambda *args: dict(due=T, reason="trail"))
+    worker.clock.at += 30_000
+    worker.tick()
+    assert worker.forward.totals()[0] == 1
+    assert worker.forward.totals()[1] < 0
+    assert not worker.box.get("forward_open")
+    assert "Forward model only" in worker.tg.sent[-1]["text"]
+    t = orders.quote(worker.venue, POLICY, PLAN)
+    stamp = W + forward.HOUR
+    with pytest.raises(ValueError):
+        forward.settle(t, D("50100"), stamp + 10, {})
+    result = forward.settle(t, D("50100"), stamp + 10, {stamp: (stamp, ".001")})
+    assert D(result["funding"]) == D(t["qty"]) * D(t["limit"]) * D(".001")
+
+
+def test_two_loss_bounds_and_forward_failure_closed(worker):
+    assert POLICY.rehearsal_cutoff == D("9.99") and POLICY.total_loss_usd == "20"
+    assert REVIEWED.rehearsal_cutoff == 3
+    ticket = orders.quote(worker.venue, POLICY, PLAN)
+    worker.forward.allow(ticket)
+    with worker.box.db as db:
+        db.execute("INSERT INTO forward_weeks(week,status,outcome) VALUES (?,'closed',?)",
+                   (W - signals.WEEK, json.dumps({"net": "-9.90"})))
+    with pytest.raises(orders.Blocked, match="Cumulative"):
+        worker.forward.allow(ticket)
+    worker.clock.at += 120_000
+    worker.tick()
+    assert "1 gaps" in worker.forward.status()
+    with pytest.raises(orders.Blocked, match="incomplete"):
+        worker.forward.allow(ticket)
 
 
 @pytest.mark.parametrize("side", [1, -1])

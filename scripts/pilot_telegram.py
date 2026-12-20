@@ -4,6 +4,7 @@ import json
 import re
 import secrets
 import sqlite3
+from time import monotonic, sleep
 
 import requests
 
@@ -15,6 +16,17 @@ def utc(ms):
 
 
 def card(t):
+    if t.get("drill"):
+        leg = "1/2 BUY" if t["buy"] else "2/2 SELL"
+        constraint = "maximum buy" if t["buy"] else "minimum sell"
+        prior = f"Simulated entry: ${t['entry_px']}\n" if t.get("parent") else ""
+        return (f"PRACTICE ONLY | {leg} {t['coin']}\n"
+                "Real Hyperliquid quotes. No orders or strategy signal.\n"
+                f"Bid ${t['bid']} / ask ${t['ask']} at {utc(t['book_at'])}\n"
+                f"{prior}{t['qty']} {t['coin']} | {constraint} ${t['limit']}\n"
+                f"Notional at limit ${number(t['qty']) * number(t['limit']):.4f}\n"
+                "Price rechecked on tap. Estimated fee 0.045% per side.\n"
+                f"Expires {utc(t['expires'])}\nRef {digest(t)[:10]}")
     if t.get("test"):
         return ("BUTTON TEST | No orders\nCheck your approval buttons. This cannot place a trade."
                 f"\nExpires {utc(t['expires'])}\nRef {digest(t)[:10]}")
@@ -36,11 +48,23 @@ def card(t):
             f"Expires {utc(t['expires'])}\nRef {digest(t)[:10]}")
 
 
+class TelegramFailure(RuntimeError):
+    """Only fixed labels and numeric codes may reach the service log."""
+
+    def __init__(self, method, reason, retry_after=0):
+        super().__init__(f"Telegram operation failed: {method} {reason}")
+        self.reason = reason
+        self.retry_after = retry_after
+
+
 class Telegram:
     def __init__(self, token, chat):
         if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or type(chat) is not int or chat <= 0:
             raise ValueError("private Telegram settings required")
         self._url = "https://api.telegram.org/bot" + token + "/"
+        self.client = requests.Session()
+        self.client.trust_env = False
+        self.blocked_until = 0
         self.chat = chat
         bot = self.call("getMe")
         peer = self.call("getChat", chat_id=chat)
@@ -50,18 +74,49 @@ class Telegram:
         self.bot = bot["id"]
 
     def call(self, method, **params):
-        # Never propagate a requests exception containing the bot token or a payload.
-        try:
-            with requests.Session() as client:
-                client.trust_env = False
-                res = client.post(self._url + method, json=params, timeout=(4, 12), allow_redirects=False)
-                if res.status_code == 200:
+        # Repeating a poll at the same committed offset is safe. Never retry a send.
+        polling = method == "getUpdates"
+        remaining = self.blocked_until - monotonic()
+        if remaining > 0:
+            raise TelegramFailure(method, "rate_limited", int(remaining) + 1)
+        for attempt in range(2):
+            delay = 0
+            retryable = False
+            try:
+                res = self.client.post(self._url + method, json=params,
+                                       timeout=(4, 14 if polling else 8), allow_redirects=False)
+                code = res.status_code
+                if code == 200 or code == 429:
                     data = res.json()
-                    if data.get("ok") is True:
-                        return data["result"]
-        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
-            pass
-        raise RuntimeError("Telegram operation failed")
+                    if code == 200 and data.get("ok") is True:
+                        result = data["result"]
+                        if not polling or isinstance(result, list):
+                            return result
+                        raise ValueError("bad batch")
+                    if code == 429:
+                        seconds = data.get("parameters", {}).get("retry_after")
+                        delay = seconds if type(seconds) is int and seconds > 0 else 60
+                        self.blocked_until = monotonic() + delay
+                reason = f"http_{int(code)}"
+                retryable = code == 408 or 500 <= code < 600
+                if code in (401, 403, 409):
+                    delay = 60
+            except requests.exceptions.SSLError:
+                reason = "tls"
+            except requests.Timeout:
+                reason, retryable = "timeout", True
+            except requests.ConnectionError:
+                reason, retryable = "connection", True
+            except requests.RequestException:
+                reason = "transport"
+            except (ValueError, TypeError, KeyError, AttributeError):
+                reason = "malformed_response"
+            self.client.close()
+            if not polling or attempt or not retryable:
+                # Raise outside the handler: requests exceptions contain the secret URL.
+                raise TelegramFailure(method, reason, delay)
+            print("getUpdates", reason, "retrying same offset", flush=True)
+            sleep(1)
 
     def send(self, text, **kwargs):
         return self.call("sendMessage", chat_id=self.chat, text=text, protect_content=True, **kwargs)
@@ -116,6 +171,8 @@ class Inbox:
                 return False
             self.event(ref, "sending")
         label = "Approve" if ticket["live"] else "Test approve"
+        if ticket.get("drill"):
+            label = "Simulate entry" if ticket["buy"] else "Simulate exit"
         buttons = [[{"text": label, "callback_data": "hl:" + ref + ":yes"},
                     {"text": "Reject", "callback_data": "hl:" + ref + ":no"}]]
         body = card(ticket)
@@ -153,7 +210,7 @@ class Inbox:
             self.event(ref, status)
             return ref, ticket, status
 
-    def finish(self, ref, status, **changes):
+    def finish(self, ref, status, *, receipt=None, **changes):
         with self.db as db:
             if db.execute("UPDATE tickets SET status=?,updated=? WHERE ref=? AND status='claimed'",
                           (status, now(), ref)).rowcount != 1:
@@ -161,6 +218,8 @@ class Inbox:
             for name, value in changes.items():
                 self.save(name, value)
             self.event(ref, status)
+            if receipt is not None:
+                self.event(ref, encode(receipt))
 
     def edit(self, message, body):
         try:
@@ -180,4 +239,6 @@ class Inbox:
             if row["chat"] == self.tg.chat and row["bot"] == self.tg.bot:
                 t = json.loads(row["payload"])
                 warning = " Position may still be open. Check venue." if t.get("parent") else ""
+                if t.get("drill"):
+                    warning = " Use /pilot_drill for a fresh practice card."
                 self.edit(row["message"], card(t) + "\nExpired. No order sent." + warning)
