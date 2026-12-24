@@ -1647,6 +1647,7 @@ def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
         proposed_size = min(proposed_size, signal.size)
     try:
         size, budget = size_for_planned_stop(
+            coin=signal.coin,
             balance=balance, side=side, entry=price, stop=sl,
             size=proposed_size, leverage=signal.leverage, execution_role="taker",
         )

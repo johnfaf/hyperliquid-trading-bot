@@ -1,0 +1,19 @@
+# Overlay for the paper bot only; the original image and research workers stay pinned.
+services:
+  bot:
+    environment:
+      PAPER_WATCH_ENABLED: "true"
+      PAPER_PORTFOLIO_GUARD_ENABLED: "true"
+      LIVE_TRADING_ENABLED: "false"
+      BOT_BUILD_REVISION: "${PAPER_WATCH_REV:?attested revision required}"
+    volumes:
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/config.py:/app/config.py:ro
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/main.py:/app/main.py:ro
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/src/core/cycles/trading_cycle.py:/app/src/core/cycles/trading_cycle.py:ro
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/src/data/database.py:/app/src/data/database.py:ro
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/src/trading/paper_trader.py:/app/src/trading/paper_trader.py:ro
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/src/trading/copy_trader.py:/app/src/trading/copy_trader.py:ro
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/src/trading/paper_risk.py:/app/src/trading/paper_risk.py:ro
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/src/trading/paper_watch.py:/app/src/trading/paper_watch.py:ro
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/src/notifications/telegram_bot.py:/app/src/notifications/telegram_bot.py:ro
+      - /opt/hyperliquid-releases/${PAPER_WATCH_REV:?}/src/notifications/paper_decisions.py:/app/src/notifications/paper_decisions.py:ro
