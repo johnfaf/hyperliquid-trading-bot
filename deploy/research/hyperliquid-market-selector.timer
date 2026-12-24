@@ -1,0 +1,11 @@
+[Unit]
+Description=Freeze hourly selector decisions before minute five and settle complete days
+
+[Timer]
+OnCalendar=*-*-* *:00,02:51 UTC
+OnCalendar=*-*-* *:15:47 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
