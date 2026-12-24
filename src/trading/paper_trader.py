@@ -32,7 +32,8 @@ from src.analysis.features import FeatureEngine
 from src.signals.kelly_sizing import KellySizer
 from src.trading.trade_memory import TradeMemory
 from src.trading.portfolio_rotation import PortfolioRotationManager
-from src.trading.paper_risk import size_for_planned_stop
+from src.trading.paper_risk import PaperEntryBlocked, size_for_planned_stop
+from threading import Lock
 from src.trading.trade_decision_memory import entry_memory
 from src.signals.calibration import (
     CalibrationTracker,
@@ -48,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 class PaperTrader:
     """Simulates trading based on identified strategies."""
+
+    _events_lock = Lock()
 
     def __init__(self, firewall: Optional[DecisionFirewall] = None,
                  agent_scorer: Optional[AgentScorer] = None,
@@ -1392,6 +1395,10 @@ class PaperTrader:
                 logger.error(f"Error in V2 pipeline for {sig.get('coin', '?')}: {e}")
 
         replacements_used = 0
+        conflicts = set()
+        if config.PAPER_WATCH_ENABLED:
+            from src.trading import paper_watch
+            conflicts = paper_watch.conflicts(rotation_candidates)
         rotation_enabled = bool(config.ROTATION_ENGINE_ENABLED)
         rotation_dry_run = bool(config.ROTATION_DRY_RUN_TELEMETRY)
         shadow_mode = rotation_enabled and rotation_dry_run
@@ -1414,6 +1421,10 @@ class PaperTrader:
                 continue
             trade_signal = candidate["trade_signal"]
             sig = candidate["signal"]
+            if sig["coin"] in conflicts:
+                self._journal_signal_final(trade_signal, sig, final_status="risk_rejected",
+                                           stage="direction_check", reason="Conflicting long and short strategies")
+                continue
             victim = None
             closed_victim_event = None
             candidate_open_positions = open_trades
@@ -1628,6 +1639,12 @@ class PaperTrader:
             if not decision_coverage.entry_allowed():
                 continue
 
+            if victim and config.PAPER_WATCH_ENABLED:
+                # Never liquidate a holding for a replacement that can still be vetoed.
+                self._journal_signal_final(trade_signal, sig, final_status="risk_rejected",
+                                           stage="rotation", reason="watch_rotation_deferred")
+                continue
+
             # CRIT-FIX CRIT-6: close victim BEFORE opening replacement.
             # Original order (open → close) left both positions alive simultaneously
             # during the window between calls, allowing a double-exposure window and
@@ -1694,9 +1711,9 @@ class PaperTrader:
                 self._journal_signal_final(
                     trade_signal,
                     sig,
-                    final_status="paper_open_failed",
+                    final_status="risk_rejected" if sig.get("risk_rejection") else "paper_open_failed",
                     stage="paper_execution",
-                    reason="open_paper_trade_failed",
+                    reason=sig.get("risk_rejection", "open_paper_trade_failed"),
                 )
 
         if executed:
@@ -2045,6 +2062,7 @@ class PaperTrader:
             idem_key = f"paper:{signal_id}" if signal_id else None
             role = signal.get("execution_role", config.PAPER_TRADING_DEFAULT_EXECUTION_ROLE)
             size, sizing = size_for_planned_stop(
+                coin=signal["coin"],
                 balance=account["balance"], side=signal["side"], entry=slipped_price,
                 stop=signal["stop_loss"], size=signal["size"], leverage=signal["leverage"],
                 execution_role=role,
@@ -2141,6 +2159,10 @@ class PaperTrader:
                     "volume_confirmed": signal.get("volume_confirmed"),
                 },
             }
+        except PaperEntryBlocked as exc:
+            signal["risk_rejection"] = str(exc)
+            logger.info("Paper entry blocked: %s", exc.code)
+            return None
         except Exception as e:
             logger.error(f"Error opening paper trade: {e}")
             return None
@@ -2426,7 +2448,8 @@ class PaperTrader:
                 self.rotation_manager.record_trade_close(closed_event)
         except Exception:
             pass
-        self._closed_events.append(closed_event)
+        with self._events_lock:
+            self._closed_events.append(closed_event)
         decision_id = str(trade_meta.get("decision_id") or trade.get("decision_id") or "").strip()
         if not decision_id:
             # Silent skip here is the most likely root cause of an empty
@@ -2490,8 +2513,9 @@ class PaperTrader:
 
     def drain_closed_events(self) -> List[Dict]:
         """Drain closed-trade events produced during this cycle."""
-        events = list(self._closed_events)
-        self._closed_events.clear()
+        with self._events_lock:
+            events = list(self._closed_events)
+            self._closed_events.clear()
         return events
 
     def check_open_positions(self, *, mids: Optional[Dict] = None) -> List[Dict]:
@@ -2503,6 +2527,9 @@ class PaperTrader:
 
         Estimates funding on hourly boundaries for open positions.
         """
+        if config.PAPER_WATCH_ENABLED and mids is None:
+            # Only the independent price worker manages this paper book.
+            return []
         open_trades = db.get_open_paper_trades()
         if not open_trades:
             try:
@@ -2787,6 +2814,8 @@ class PaperTrader:
                 )
                 if closed_trade:
                     closed.append(closed_trade)
+                elif config.PAPER_WATCH_ENABLED:
+                    raise RuntimeError("paper close not confirmed")
 
         return closed
 

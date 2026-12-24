@@ -1747,6 +1747,7 @@ class CopyTrader:
             )
             execution_role = signal.get("execution_role", config.PAPER_TRADING_DEFAULT_EXECUTION_ROLE)
             size, sizing = size_for_planned_stop(
+                coin=signal["coin"],
                 balance=account["balance"], side=side_norm, entry=price, stop=stop_loss,
                 size=size, leverage=leverage, execution_role=execution_role,
             )

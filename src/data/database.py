@@ -1466,6 +1466,9 @@ def open_paper_trade(strategy_id, coin, side, entry_price, size, leverage=1,
 
         from src.data.decision_coverage import prepare_entry
 
+        if config.PAPER_WATCH_ENABLED:
+            from src.trading.paper_watch import admit
+            admit(conn, normalized_coin, normalized_side, size, metadata)
         prepare_entry(metadata, symbol=coin, side=normalized_side, price=entry_price)
         try:
             return _insert_and_get_id(conn, """

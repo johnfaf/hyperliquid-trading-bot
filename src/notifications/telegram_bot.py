@@ -172,6 +172,12 @@ def notify_trade_opened(trade: Dict, source: str = "strategy"):
     if confidence:
         text += f"<b>Confidence:</b> {confidence:.0%}\n"
 
+    if isinstance(trade.get("metadata"), dict):
+        from src.notifications.paper_decisions import explain
+        rationale = explain(trade["metadata"])
+        if rationale:
+            text += f"<b>Paper only:</b> {rationale}\n"
+
     if source == "copy":
         text += f"<b>Source:</b> Copy trade from {trade.get('source_trader', '?')}\n"
     elif source == "strategy":

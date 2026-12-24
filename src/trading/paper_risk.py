@@ -14,8 +14,8 @@ class PaperEntryBlocked(ValueError):
 
 def size_for_planned_stop(
     *, balance: float, side: str, entry: float, stop: float, size: float,
-    leverage: float, execution_role: str,
-) -> tuple[float, dict[str, float]]:
+    leverage: float, execution_role: str, coin: str = "",
+) -> tuple[float, dict]:
     """Cap size using planned stop distance, modeled exit slippage and fees."""
     if not all(math.isfinite(v) and v > 0 for v in (balance, entry, stop, size, leverage)):
         raise PaperEntryBlocked("invalid_position_or_stop", "invalid paper position or stop")
@@ -29,7 +29,14 @@ def size_for_planned_stop(
     loss_per_unit = leverage * (abs(entry - stop_fill) + entry * entry_fee + stop_fill * exit_fee)
     budget = balance * config.PAPER_MAX_PLANNED_STOP_LOSS_PCT
     capped_size = min(size, budget / loss_per_unit) if budget > 0 else size
+    extra = {}
+    if config.PAPER_WATCH_ENABLED:
+        from src.trading.paper_watch import context
+        check = context(coin)
+        capped_size *= check["factor"]
+        extra["hourly_check"] = dict(check, coin=coin, quantity=capped_size)
     return capped_size, {
+        **extra,
         "proposed_notional_usd": entry * size * leverage,
         "entry_notional_usd": entry * capped_size * leverage,
         "planned_stop_loss_usd": loss_per_unit * capped_size,

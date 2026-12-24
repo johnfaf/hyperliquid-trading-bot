@@ -924,6 +924,10 @@ class HyperliquidResearchBot:
                 watchdog_interval_s = 1.0
             start_kill_switch_watchdog(self.container, interval_s=watchdog_interval_s)
 
+        if config.PAPER_WATCH_ENABLED:
+            from src.trading.paper_watch import start as start_paper_watch
+            start_paper_watch(self.container.paper_trader, lambda: self.running)
+
         # ── Main loop ──
         while self.running:
             now = time.time()
