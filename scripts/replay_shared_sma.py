@@ -37,42 +37,47 @@ def opportunities(prices, start, end):
 
 def trigger(position, bar, at):
     stop, target = position["stop"], position["target"]
-    if bar.open <= stop:
+    side = position.get("side", 1)
+    if side * (bar.open - stop) <= 0:
         return bar.open, "stop_gap"
-    if bar.open >= target:
+    if side * (bar.open - target) >= 0:
         return bar.open, "target_gap"
     if at >= position["at"] + 24 * HOUR:
         return bar.open, "time"
-    if bar.low <= stop:
-        return stop, "both_stop_first" if bar.high >= target else "stop"
-    if bar.high >= target:
+    bad, good = (bar.low, bar.high) if side == 1 else (bar.high, bar.low)
+    hit = side * (good - target) >= 0
+    if side * (bad - stop) <= 0:
+        return stop, "both_stop_first" if hit else "stop"
+    if hit:
         return target, "target"
     return None, None
 
 
 def net(p, exit_price):
-    return (p["qty"] * (exit_price - p["price"]) -
+    return (p.get("side", 1) * p["qty"] * (exit_price - p["price"]) -
             p["qty"] * (exit_price + p["price"]) * FEE - p["funding"])
 
 
-def simulate(prices, rates, signals, start, end, arm, slip=SLIP):
+def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False):
+    """A negative signal factor denotes a short. Reserve full notional on both sides."""
     cash = peak = CAPITAL
     max_dd = high_used = 0.
     positions, trades = {}, []
     missed = 0
     dd_at = None
 
-    def sell(c, raw):
-        return (raw - COSTS[c][0]) * (1 - slip)
+    def liquidate(c, raw):
+        side = positions[c].get("side", 1)
+        return (raw - side * COSTS[c][0]) * (1 - side * slip)
 
     def close(c, at, price, reason):
         nonlocal cash
+        value = liquidate(c, price)
         p = positions.pop(c)
-        value = sell(c, price)
         pnl = net(p, value)
         trades.append(dict(**p, coin=c, exit=value, end=at, reason=reason, net=pnl,
                            fees=p["qty"] * (value + p["price"]) * FEE,
-                           gross=p["qty"] * (value - p["price"])))
+                           gross=p.get("side", 1) * p["qty"] * (value - p["price"])))
         cash += pnl
 
     for t in range(start, end, STEP):
@@ -82,28 +87,36 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP):
         # and expiries. Never recycle a later intrabar exit into the opening auction.
         for c, p in list(positions.items()):
             bar = prices[c][t]
-            if t % HOUR == 0 and t in settlements(c, t - STEP, t):
-                p["funding"] += p["qty"] * bar.open * rates[c][t]
-            if bar.open <= p["stop"] or bar.open >= p["target"] or t >= p["at"] + 24 * HOUR:
+            side = p.get("side", 1)
+            if t % HOUR == 0 and (hourly or t in settlements(c, t - STEP, t)):
+                p["funding"] += side * p["qty"] * bar.open * rates[c][t]
+            if (side * (bar.open - p["stop"]) <= 0 or side * (bar.open - p["target"]) >= 0
+                    or t >= p["at"] + 24 * HOUR):
                 raw, why = trigger(p, bar, t)
                 close(c, t, raw, why)
 
         if t in signals:
+            if (len({c for c, _ in signals[t]}) != len(signals[t])
+                    or any(not 0 < abs(f) <= 1 for _, f in signals[t])):
+                raise ValueError("duplicate or invalid signal")
             requested = [(c, f) for c, f in signals[t] if c not in positions]
             used = fsum(p["qty"] * p["price"] * (1 + FEE) for p in positions.values())
-            equity = cash + fsum(net(p, sell(c, prices[c][t].open)) for c, p in positions.items())
+            equity = cash + fsum(net(p, liquidate(c, prices[c][t].open)) for c, p in positions.items())
             available = max(0., min(equity, cash, CAPITAL) - used)
             budget = min(ARMS[arm], available / max(1, len(requested)) / (1 + FEE))
             for c, factor in requested:
                 half, scale = COSTS[c]
-                entry = (prices[c][t].open + half) * (1 + slip)
-                allocation = budget * (factor if arm == "volatility" else 1.)
+                side = 1 if factor > 0 else -1
+                entry = (prices[c][t].open + side * half) * (1 + side * slip)
+                allocation = budget * (abs(factor) if arm == "volatility" else 1.)
                 qty = floor(scale * allocation / entry) / scale
                 if qty * entry < 10:
                     missed += 1
                     continue
                 positions[c] = dict(price=entry, at=t, qty=qty, funding=0.,
-                                    stop=entry * (1 - STOP), target=entry * (1 + TAKE_PROFIT))
+                                    stop=entry * (1 - side * STOP), target=entry * (1 + side * TAKE_PROFIT))
+                if side < 0:
+                    positions[c]["side"] = side
                 used += qty * entry * (1 + FEE)
             if requested and used > min(CAPITAL, cash) + 1e-5:
                 raise ValueError("unfunded entry")
@@ -113,8 +126,12 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP):
         for c, p in list(positions.items()):
             bar = prices[c][t]
             raw, why = trigger(p, bar, t)
-            upper += net(p, sell(c, min(bar.high, p["target"])))
-            lower += net(p, sell(c, max(bar.low, p["stop"])))
+            if p.get("side", 1) > 0:
+                good, bad = min(bar.high, p["target"]), max(bar.low, p["stop"])
+            else:
+                good, bad = max(bar.low, p["target"]), min(bar.high, p["stop"])
+            upper += net(p, liquidate(c, good))
+            lower += net(p, liquidate(c, bad))
             if raw is not None:
                 close(c, t, raw, why)
             elif t + STEP == end:
