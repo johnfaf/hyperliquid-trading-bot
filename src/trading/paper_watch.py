@@ -1,6 +1,6 @@
 """Paper only. A slow research or alert cycle must not delay the next risk check."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime
 import logging
 import math
 from statistics import stdev
@@ -9,6 +9,7 @@ import time
 
 import requests
 
+from src.core import clock_provider
 from src.trading.paper_risk import PaperEntryBlocked
 
 LOG = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ class PaperWatch:
                     mids[coin] = future.result()
                 except Exception as exc:
                     LOG.warning("Paper watch: %s quote unavailable (%s)", coin, type(exc).__name__)
-            stamp = time.time() * 1000
+            stamp = clock_provider.unix_ms()
             valid = {s: px for s, (px, t) in mids.items() if -1000 <= stamp - t <= 5000}
             # Still manage the visible legs if another symbol's feed is down.
             if positions or self.last_flat is None or started - self.last_flat >= 60:
@@ -102,7 +103,7 @@ class PaperWatch:
                     if start >= next_log:
                         try:
                             db.set_bot_state("paper_watch_status", {
-                                "at": datetime.now(timezone.utc).isoformat(), "ok": self.last is not None,
+                                "at": clock_provider.iso_now(), "ok": self.last is not None,
                                 "checks": self.checks, "failures": self.failures,
                                 "max_gap_seconds": round(self.longest_gap, 2), "positions": len(self.covered),
                             })
@@ -162,7 +163,7 @@ def conflicts(candidates):
 
 def context(coin):
     WATCH.require()
-    boundary = int(time.time() * 1000) // HOUR * HOUR
+    boundary = clock_provider.unix_ms() // HOUR * HOUR
     try:
         rows = public({"type": "candleSnapshot", "req": {"coin": coin, "interval": "1h",
                        "startTime": boundary - 49 * HOUR, "endTime": boundary - 1}})
@@ -176,7 +177,7 @@ def admit(conn, coin, side, size, metadata):
     WATCH.require(conn.execute("SELECT id FROM paper_trades WHERE status='open'").fetchall())
     budget = metadata.get("planned_stop") or metadata
     state = budget.get("hourly_check") or {}
-    if (state.get("boundary") != int(time.time() * 1000) // HOUR * HOUR
+    if (state.get("boundary") != clock_provider.unix_ms() // HOUR * HOUR
             or state.get("coin") != coin or state.get("quantity") != size):
         raise PaperEntryBlocked("watch_sizing", "Missing or stale volatility sizing")
     if side != "short":
@@ -186,7 +187,7 @@ def admit(conn, coin, side, size, metadata):
         "AND pnl<0 ORDER BY closed_at DESC LIMIT 1", (coin,)).fetchone()
     if row:
         at = datetime.fromisoformat(str(row["closed_at"]))
-        if at.tzinfo is None or time.time() - at.timestamp() < COOLDOWN:
+        if at.tzinfo is None or clock_provider.unix_now() - at.timestamp() < COOLDOWN:
             raise PaperEntryBlocked("watch_cooldown", f"{coin} short paused for six hours after a loss")
     if state["long_signal"]:
         raise PaperEntryBlocked("watch_conflict", f"{coin} short conflicts with recent bullish SMA24 crossover")
