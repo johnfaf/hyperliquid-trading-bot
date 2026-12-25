@@ -21,16 +21,16 @@ def protocol(at):
     return reg
 
 
-def freeze(t, model, _fixed=None):
+def freeze(t, model, _fixed=None, *, selector=select):
     choices = {}
     for coin in COINS:
         closed = ledger.capture(coin, t)
         row = observe(closed, t)
-        choices[coin] = dict(closed=closed, state=row, actions=select(row, coin, model))
+        choices[coin] = dict(closed=closed, state=row, actions=selector(row, coin, model))
     return choices
 
 
-def evaluate(db, start, end):
+def rebuild(db, start, end, selector):
     prices, rates = ({c: {} for c in COINS} for _ in range(2))
     for t in range(start, end, ledger.DAY):
         ledger.unpack(ledger.get(db, "market", t), t, prices, rates)
@@ -48,20 +48,31 @@ def evaluate(db, start, end):
             continue
         for c in COINS:
             row = observe(choice[c]["closed"], t)
-            pick = select(row, c, models[month(t)])
+            pick = selector(row, c, models[month(t)])
             if row != choice[c]["state"] or pick != choice[c]["actions"]:
                 raise ValueError("nonreproducible decision")
             decisions[t, c] = row, pick
             obs[t+STEP, c] = row
-    books, records = {}, []
-    for arm, spec in ARMS.items():
-        books[arm], _ = book(prices, rates, decisions, start, end, spec, hourly=True, delay=STEP)
+    return prices, rates, decisions, obs, missed
+
+
+def reference_records(prices, rates, decisions, obs, start, end):
+    records = []
     # Training labels always come from taker reference books, not selected trades.
     for source in ("sma", "momentum"):
         _, trace = book(prices, rates, decisions, start, end, (source, "scaled", None, SLIP),
                         hourly=True, delay=STEP)
         actions = {(o["at"], o["coin"]): o["action"] for o in trace}
         records.extend(outcomes(trace, obs, actions, by_coin=True))
+    return records
+
+
+def evaluate(db, start, end):
+    prices, rates, decisions, obs, missed = rebuild(db, start, end, select)
+    books = {}
+    for arm, spec in ARMS.items():
+        books[arm], _ = book(prices, rates, decisions, start, end, spec, hourly=True, delay=STEP)
+    records = reference_records(prices, rates, decisions, obs, start, end)
     return dict(books=books, records=records, missed=missed, clean=not missed)
 
 
