@@ -33,6 +33,8 @@ import logging
 from typing import Dict, List, Optional
 from dataclasses import dataclass, asdict
 
+from src.data import signal_log
+
 logger = logging.getLogger(__name__)
 
 
@@ -277,7 +279,7 @@ class LiquidationStrategy:
 
         self.signals_generated += 1
 
-        return {
+        signal = {
             "coin": coin,
             "side": setup.side,
             "price": current_price,
@@ -298,6 +300,10 @@ class LiquidationStrategy:
             },
             "source": "liquidation_strategy",
         }
+        signal_log.record("liquidation", [
+            {k: signal[k] for k in ("coin", "side", "price", "confidence", "stop_loss", "take_profit", "leverage", "features")}
+        ])
+        return signal
 
     def scan_multiple(self, coins: List[str], features_map: Dict[str, Dict],
                        prices: Dict[str, float]) -> List[Dict]:

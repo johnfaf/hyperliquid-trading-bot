@@ -123,6 +123,7 @@ data, rollbacks = map(Path, sys.argv[1:3])
 revision = sys.argv[3]
 for kind, filename in (("bot", "bot.db"), ("decisions", "bot.decisions.sqlite3"), ("orders", "bot.orders.sqlite3"),
                        ("risk", "bot.risk.sqlite3"), ("funding", "bot.funding.sqlite3"),
+                       ("signals", "bot.signals.sqlite3"),
                        ("stock", "/var/lib/hyperliquid-stock-paper/orders.sqlite3")):
     source = data / filename
     dest = rollbacks / f"{kind}-pre-{revision}.db"

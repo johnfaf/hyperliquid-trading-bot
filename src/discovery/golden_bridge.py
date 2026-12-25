@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
 from src.data import database as db
 from src.data import hyperliquid_client as hl
+from src.data import signal_log
 
 logger = logging.getLogger("golden_bridge")
 
@@ -151,12 +152,22 @@ def disconnect_wallet(address: str):
         logger.info(f"Disconnected golden wallet {address[:10]} from live execution")
 
 
+def _golden_roster() -> List[Dict]:
+    """Every wallet evaluated as a golden candidate, including the ones that failed."""
+    from src.discovery.golden_wallet import get_all_wallet_reports
+
+    fields = ("address", "is_golden", "connected_to_live", "penalised_pnl", "sharpe_ratio", "win_rate",
+              "penalised_max_drawdown_pct", "total_fills", "evaluated_at")
+    return [{k: wallet.get(k) for k in fields} for wallet in get_all_wallet_reports()]
+
+
 def get_golden_copy_signals(mids: Optional[Dict] = None) -> List[Dict]:
     """
     Generate copy-trade signals from golden wallets' current positions.
     These signals get a confidence boost because the wallet has proven
     profitability after fee/slippage penalties.
     """
+    signal_log.daily_roster("golden_copy", _golden_roster)
     golden = get_live_golden_wallets()
     if not golden:
         return []
@@ -173,6 +184,8 @@ def get_golden_copy_signals(mids: Optional[Dict] = None) -> List[Dict]:
             state = hl.get_user_state(address)
             if not state:
                 continue
+            signal_log.observe_wallet(
+                "golden_copy", address, {pos["coin"]: pos for pos in state.get("positions", [])}, prices=mids)
 
             for pos in state.get("positions", []):
                 if pos["size"] <= 0:

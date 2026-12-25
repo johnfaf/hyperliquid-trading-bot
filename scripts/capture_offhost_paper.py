@@ -40,6 +40,7 @@ ORIGINS = {
     "orders.db": f"{PAPER_DIR}/bot.orders.sqlite3",
     "risk.db": f"{PAPER_DIR}/bot.risk.sqlite3",
     "funding.db": f"{PAPER_DIR}/bot.funding.sqlite3",
+    "signals.db": f"{PAPER_DIR}/bot.signals.sqlite3",
     "stock.db": "/var/lib/hyperliquid-stock-paper/orders.sqlite3",
 }
 

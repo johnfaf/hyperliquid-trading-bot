@@ -33,6 +33,8 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
 from src.data import hyperliquid_client as hl
+from src.data import signal_log
+from src.core import clock_provider
 
 logger = logging.getLogger(__name__)
 
@@ -934,6 +936,8 @@ class PositionMonitor:
                 logger.debug(f"Error parsing position for {coin}: {e}")
                 continue
 
+        signal_log.observe_wallet("copy_trade", user, current_positions)
+
         # Get cached positions for this user
         with self._lock:
             cached = self._position_cache.get(user, {})
@@ -1187,6 +1191,7 @@ class PositionMonitor:
         if not self._is_valid_tracked_address(normalized):
             self._quarantine_address(normalized or str(address), "malformed_trader_address")
             return {}
+        looked_ms = clock_provider.unix_ms()
         state = hl.get_user_state(address)
         if not state:
             return {}
@@ -1201,6 +1206,7 @@ class PositionMonitor:
                     "leverage": pos["leverage"],
                     "unrealized_pnl": pos.get("unrealized_pnl", 0),
                 }
+        signal_log.observe_wallet("copy_trade", normalized, positions, looked_ms=looked_ms)
         return positions
 
     def _bootstrap_positions(self, address: str) -> Dict[str, Dict]:

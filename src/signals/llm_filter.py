@@ -32,6 +32,8 @@ import json
 import time
 from typing import Dict, Optional, Tuple
 
+from src.data import signal_log
+
 try:
     import config as _config
 except Exception:  # pragma: no cover - config always importable in app
@@ -181,6 +183,16 @@ class LLMFilter:
         Returns:
             (approved: bool, adjusted_confidence: float, reason: str)
         """
+        approved, confidence, reason = self._decide(signal, context)
+        # Two sources, so what the filter let through can be compared with what it stopped.
+        signal_log.record("llm_approved" if approved else "llm_rejected", [{
+            "coin": signal.get("coin"), "side": signal.get("side"), "price": signal.get("price"),
+            "confidence": signal.get("confidence"), "adjusted_confidence": confidence, "reason": reason,
+            "actor": signal.get("strategy_type"), "asked_llm": bool(self._llm_enabled and self._client),
+        }])
+        return approved, confidence, reason
+
+    def _decide(self, signal: Dict, context: Dict) -> Tuple[bool, float, str]:
         self.stats["total_filtered"] += 1
 
         # ─── Phase 1: Rule-based fast pre-filter ─────────────────

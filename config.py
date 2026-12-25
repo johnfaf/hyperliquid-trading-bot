@@ -576,6 +576,11 @@ PAPER_MAX_PLANNED_STOP_LOSS_PCT = _safe_env_float(
 )
 PAPER_PORTFOLIO_GUARD_ENABLED = _safe_env_bool("PAPER_PORTFOLIO_GUARD_ENABLED", False)
 PAPER_WATCH_ENABLED = _safe_env_bool("PAPER_WATCH_ENABLED", False)
+
+# Append-only record of what copy, options, Polymarket, whale, liquidation and LLM
+# sources said, so they can be tested later. Observes only. See docs/signal-recorder.md.
+SIGNAL_LOG_ENABLED = _safe_env_bool("SIGNAL_LOG_ENABLED", True)
+SIGNAL_LOG_MIN_FREE_MB = _safe_env_float("SIGNAL_LOG_MIN_FREE_MB", 1024.0, lo=0.0, hi=1_000_000.0)
 PAPER_FUNDING_LEDGER_ENABLED = _safe_env_bool("PAPER_FUNDING_LEDGER_ENABLED", False)
 PAPER_DAILY_EQUITY_LOSS_PCT = _safe_env_float("PAPER_DAILY_EQUITY_LOSS_PCT", .03, lo=.001, hi=.25)
 PAPER_MAX_EQUITY_DRAWDOWN_PCT = _safe_env_float("PAPER_MAX_EQUITY_DRAWDOWN_PCT", .10, lo=.001, hi=.50)

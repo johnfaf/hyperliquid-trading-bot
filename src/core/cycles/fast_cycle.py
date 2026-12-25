@@ -19,6 +19,8 @@ from src.core.live_execution import (
     sync_shadow_book_to_live,
 )
 
+from src.data import signal_log
+
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
@@ -375,6 +377,7 @@ def run_fast_cycle(container, cycle_count: int) -> None:
     kill-switch threshold and no new trades are opened on a broken cycle.
     """
     failures = []
+    signal_log.beat()
 
     def attempt(label, step):
         try:
@@ -445,6 +448,7 @@ def run_fast_cycle(container, cycle_count: int) -> None:
 
         if container.copy_trader:
             copy_signals = container.copy_trader.scan_top_traders(top_n=10)
+            _record_copy_wallets(container.copy_trader)
             if copy_signals:
                 copy_executed = container.copy_trader.execute_copy_signals(
                     copy_signals,
@@ -472,6 +476,27 @@ def run_fast_cycle(container, cycle_count: int) -> None:
     except Exception as exc:
         logger.error("Error in fast cycle: %s", exc)
         _record_fast_cycle_failure(container, exc)
+
+
+def _record_copy_wallets(copy_trader) -> None:
+    """Keep what the latest copy scan saw.  Reads the scan's own cache, so it adds no requests.
+
+    The cache keeps an old entry, with its old time, for a wallet that could not be fetched.
+    """
+    seen_at = getattr(copy_trader, "_position_cache_ts", {})
+    for address, positions in list(getattr(copy_trader, "_position_cache", {}).items()):
+        if address in seen_at:
+            signal_log.observe_wallet("copy_trade", address, positions, looked_ms=int(seen_at[address] * 1000))
+
+    def roster():
+        from src.data import database as db
+
+        fields = ("address", "total_pnl", "roi_pct", "win_rate", "trade_count", "account_value")
+        return [
+            {"rank": rank, "watched": trader["address"] in seen_at, **{k: trader.get(k) for k in fields}}
+            for rank, trader in enumerate(db.get_copyable_traders(valid_only=True), 1)
+        ]
+    signal_log.daily_roster("copy_trade", roster)
 
 
 def _scan_whale_trades(container) -> None:

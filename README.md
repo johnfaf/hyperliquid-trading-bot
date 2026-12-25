@@ -172,6 +172,7 @@ python -m src.backtest.backtester --show-experiment <id>         # View past run
 # Does a strategy or arena agent have an edge? See docs/strategy-check.md
 python -m scripts.strategy_check download --from 2024-01 --to 2026-11
 python -m scripts.strategy_check run --strategies all,agents --holdout 2025-12-24
+python -m scripts.strategy_check recorded    # What copy, options and Polymarket signals have been kept. See docs/signal-recorder.md
 
 # Diagnostic tools
 python scripts/seed_and_replay.py              # Seed sample data + backtest
@@ -414,6 +415,8 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `REGIME_REVERSAL_REVERSE_CONFIDENCE` | `0.82` | Higher confidence gate required for reverse entries |
 | `LIVE_EXTERNAL_KILL_SWITCH_FILE` | _(none)_ | Optional file path for external kill switch; fast cycle also defaults to `/data/KILL_SWITCH` |
 | `LIVE_KILL_SWITCH_STATE_FILE` | `/data/live_kill_switch_state.json` | Sticky kill-switch state restored on restart |
+| `SIGNAL_LOG_ENABLED` | `true` | Record copy, options, Polymarket, whale, liquidation and LLM signals for later testing |
+| `SIGNAL_LOG_MIN_FREE_MB` | `1024` | Stop recording signals below this much free disk |
 | `DASHBOARD_AUTH_TOKEN` | _(none)_ | Required for dashboard write actions and public dashboard deployments |
 | `DASHBOARD_MAX_REQUEST_BODY_BYTES` | `65536` | Max dashboard POST body size before `413 Payload Too Large` |
 | `DASHBOARD_ALLOWED_ORIGINS` | localhost | Optional comma-separated CORS allowlist; wildcard origins are ignored |

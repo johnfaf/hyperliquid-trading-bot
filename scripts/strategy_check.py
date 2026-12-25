@@ -13,6 +13,11 @@ at while choosing the strategy; once you have used it to choose, it is spent.
 
 Names are the candle strategies ("all" for every one) and arena agents as
 "agent:breakout" ("agents" for every one).  Agents use their own sizing and exits.
+
+Sources that cannot be rebuilt from prices are judged from what the bot recorded, as
+"recorded:copy_trade".  See what there is, and whether it is enough yet:
+
+    python -m scripts.strategy_check recorded --signals /data/bot.signals.sqlite3
 """
 from __future__ import annotations
 
@@ -30,12 +35,14 @@ if str(ROOT) not in sys.path:
 
 import config  # noqa: E402
 from src.backtest import history as archive  # noqa: E402
+from src.backtest import recorded  # noqa: E402
 from src.backtest.candle_backtester import (  # noqa: E402
     STRATEGY_MAP, TIMEFRAME_MS, CandleBacktestConfig, signal_orders, strategy_signals,
 )
 from src.backtest.research_suite import DEFAULT_10_COIN_UNIVERSE  # noqa: E402
-from src.backtest.simulator import Costs, Limits  # noqa: E402
-from src.backtest.strategy_check import check, runs_needed  # noqa: E402
+from src.backtest.simulator import HOUR_MS, Costs, Exits, Limits  # noqa: E402
+from src.backtest.strategy_check import MIN_TRADES, check, runs_needed  # noqa: E402
+from src.data import signal_log  # noqa: E402
 
 DEFAULT_FOLDER = ROOT / "data" / "history"
 
@@ -55,7 +62,7 @@ def expand(names: str) -> list[str]:
     out: list[str] = []
     for name in filter(None, (n.strip() for n in names.split(","))):
         group = {"all": list(STRATEGY_MAP), "agents": agents}.get(name, [name])
-        unknown = set(group) - set(STRATEGY_MAP) - set(agents)
+        unknown = {n for n in group if not n.startswith("recorded:")} - set(STRATEGY_MAP) - set(agents)
         if unknown:
             raise SystemExit(f"unknown strategy {', '.join(unknown)}; choose from "
                              f"{', '.join([*STRATEGY_MAP, *agents])}, all, agents")
@@ -90,11 +97,23 @@ def agent_orders(name: str, histories: dict, interval: int) -> list:
     return orders
 
 
+def recorded_orders(name: str, coins: list[str], args) -> tuple[list, dict]:
+    signals = signal_log.read(args.signals, name.removeprefix("recorded:"))
+    exits = Exits(stop_pct=args.stop, target_pct=args.target, trail_pct=args.trail, trail_after_pct=args.trail)
+    return recorded.signal_orders(signals, coins, exits, fraction=args.fraction,
+                                  max_hold_ms=int(args.max_hold_hours * HOUR_MS))
+
+
 def judge(name: str, args, coins: list[str], window: tuple[int, int, int], together: int) -> dict:
     histories = {coin: archive.load(coin, args.folder) for coin in coins}
-    interval = TIMEFRAME_MS[args.timeframe]
-    orders = (agent_orders(name.removeprefix("agent:"), histories, interval) if name.startswith("agent:")
-              else candle_orders(name, histories, interval, args))
+    interval, skipped = TIMEFRAME_MS[args.timeframe], {}
+    if name.startswith("recorded:"):
+        interval = archive.BAR_MS   # These signals do not wait for a candle to close.
+        orders, skipped = recorded_orders(name, coins, args)
+    elif name.startswith("agent:"):
+        orders = agent_orders(name.removeprefix("agent:"), histories, interval)
+    else:
+        orders = candle_orders(name, histories, interval, args)
     start, holdout, end = window
     report = check(
         {coin: h.market() for coin, h in histories.items()}, orders, start=start, holdout=holdout, end=end,
@@ -102,7 +121,7 @@ def judge(name: str, args, coins: list[str], window: tuple[int, int, int], toget
         limits=Limits(max_positions=args.max_positions, max_exposure=args.max_exposure, cooldown_ms=interval),
         runs=runs_needed(together, args.runs), checked_together=together, seed=args.seed,
     )
-    return {"strategy": name, **report}
+    return {"strategy": name, "signals": len(orders), "skipped": skipped, **report}
 
 
 def show(reports: list[dict], coins: list[str], window: tuple[int, int, int], args) -> None:
@@ -111,7 +130,8 @@ def show(reports: list[dict], coins: list[str], window: tuple[int, int, int], ar
         return f"{copies['beaten'] / copies['runs']:.1%}"
 
     start, holdout, end = map(_date, window)
-    print(f"\n${args.capital:,.0f} shared account, {len(coins)} coins, {args.timeframe} signals, 5m exits, "
+    kind = "recorded" if reports[0]["strategy"].startswith("recorded:") else args.timeframe
+    print(f"\n${args.capital:,.0f} shared account, {len(coins)} coins, {kind} signals, 5m exits, "
           f"{args.fee_bps} bp fee + {args.slippage_bps} bp slippage per side, signed funding")
     print(f"Selection {start} to {holdout}; holdout {holdout} to {end}. Binance futures prices, not Hyperliquid's.\n")
     print(f"{'Strategy':<24}{'Selection':>11}{'Holdout':>10}{'2x costs':>10}{'Net/trade':>11}{'Trades':>8}"
@@ -126,6 +146,8 @@ def show(reports: list[dict], coins: list[str], window: tuple[int, int, int], ar
         if not r["passed"] and len(reports) <= 5:
             print(f"\n{r['strategy']} failed:")
             print("\n".join(f"  - {reason}" for reason in r["failures"]))
+        if r["skipped"]:
+            print(f"\n{r['strategy']} signals left out: " + ", ".join(f"{n} ({why})" for why, n in r["skipped"].items()))
     passed = [r["strategy"] for r in reports if r["passed"]]
     print(f"\nTo pass, a strategy must beat about {1 - reports[0]['chance_allowed']:.1%} of random copies "
           f"(checked together: {reports[0]['checked_together']}).")
@@ -141,14 +163,42 @@ def download(args) -> int:
     return 0
 
 
+def show_recorded(args) -> int:
+    if not args.signals.exists():
+        raise SystemExit(f"no signal log at {args.signals}; the bot creates it when it runs")
+    state = signal_log.summary(args.signals)
+    if not state["days"]:
+        raise SystemExit("the signal log is empty")
+    print(f"Recorded on {state['days']} day(s) from {_date(state['first_ms'])} to {_date(state['last_ms'])}, "
+          f"{state['cycles']:,} bot cycles, {state['rosters']} wallet lists, {state['bytes'] / 1e6:.1f} MB\n")
+    print(f"{'Source':<16}{'Entries':>9}{'Exits':>8}{'Coins':>7}{'Actors':>8}{'Last 24h':>10}  First seen   Enough to check?")
+    for s in state["sources"]:
+        enough = "worth trying" if s["entries"] >= 4 * MIN_TRADES else f"no, needs about {4 * MIN_TRADES} entries"
+        print(f"{s['source']:<16}{s['entries']:>9,}{s['exits']:>8,}{s['coins']:>7}{s['actors']:>8,}{s['last_day'] or 0:>10,}"
+              f"  {_date(s['first_ms'])}   {enough}")
+    return 0
+
+
 def run(args) -> int:
     names = expand(args.strategies)
+    from_log = [n.startswith("recorded:") for n in names]
+    if any(from_log) and not all(from_log):
+        raise SystemExit("check recorded sources separately from candle strategies and agents: they cover different dates")
     coins = args.coins or sorted(p.stem for p in args.folder.glob("*.npz"))
     if not coins:
         raise SystemExit(f"no history in {args.folder}; run the download command first")
     spans = [archive.load(coin, args.folder).time[[0, -1]] for coin in coins]
-    start = _day(args.start) if args.start else int(min(s[0] for s in spans))
+    first = int(min(s[0] for s in spans))
+    if all(from_log):
+        state = signal_log.summary(args.signals)
+        if not state["days"]:
+            raise SystemExit("the signal log is empty")
+        first = max(first, state["first_ms"])
+    start = _day(args.start) if args.start else first
     end = min(_day(args.end) if args.end else 1 << 62, int(min(s[1] for s in spans)) + archive.BAR_MS)
+    if start >= end:
+        raise SystemExit(f"nothing to check: signals or --start begin {_date(start)}, but price history ends {_date(end)}. "
+                         "Download newer months; the archive only has complete ones.")
     holdout = _day(args.holdout) if args.holdout else (start + end) // 2
     window = (start, holdout, end)
     together = max(args.checked_together, len(names))
@@ -195,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
     test.add_argument("--stop", type=float, default=defaults.stop_loss_pct)
     test.add_argument("--target", type=float, default=defaults.take_profit_pct)
     test.add_argument("--trail", type=float, default=defaults.trailing_stop_pct)
+    test.add_argument("--max-hold-hours", type=float, default=24.0, help="for recorded signals")
+    test.add_argument("--signals", type=Path, default=signal_log.path_for(), help="the bot's signal log")
     test.add_argument("--fee-bps", type=float, default=float(config.PAPER_TRADING_TAKER_FEE_BPS))
     test.add_argument("--slippage-bps", type=float, default=3.0)
     test.add_argument("--max-positions", type=int, default=10)
@@ -204,6 +256,10 @@ def main(argv: list[str] | None = None) -> int:
     test.add_argument("--workers", type=int)
     test.add_argument("--json", type=Path)
     test.set_defaults(action=run)
+
+    look = commands.add_parser("recorded", help="show what the bot has recorded so far")
+    look.add_argument("--signals", type=Path, default=signal_log.path_for())
+    look.set_defaults(action=show_recorded)
 
     args = parser.parse_args(argv)
     return args.action(args)

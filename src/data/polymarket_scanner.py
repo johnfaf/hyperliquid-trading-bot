@@ -33,6 +33,8 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from src.data import signal_log
+
 logger = logging.getLogger(__name__)
 
 
@@ -1075,6 +1077,12 @@ class PolymarketScanner:
         final_signals = self.correlate_with_hyperliquid(raw_signals, hl_regime)
 
         self._signals_generated = len(final_signals)
+        signal_log.record("polymarket", [
+            {**{k: s.get(k) for k in ("coin", "side", "confidence", "reason", "correlation_with_hl")},
+             "actor": s.get("polymarket_market"), "probability": s.get("polymarket_probability"),
+             "volume_24h": s.get("polymarket_volume_24h")}
+            for s in final_signals
+        ])
         logger.info(f"Generated {len(final_signals)} Polymarket signals")
 
         return final_signals

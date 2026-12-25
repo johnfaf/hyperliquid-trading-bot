@@ -18,6 +18,8 @@ import threading
 from typing import Dict, List, Optional
 from datetime import datetime, timezone
 
+from src.data import signal_log
+
 logger = logging.getLogger(__name__)
 
 
@@ -142,6 +144,11 @@ class WhaleScanner:
             except Exception as e:
                 logger.debug(f"Error scanning whales for {coin}: {e}")
 
+        signal_log.record("whale_trade", [
+            {**whale, "actor": whale["exchange"],
+             "event_key": f"{whale['coin']}:{whale['side']}:{whale['timestamp']}:{whale['price']}:{whale['qty']}"}
+            for whale in whales
+        ])
         if whales:
             logger.info(f"[whale] Detected {len(whales)} whale trades across {self._coins}")
 
