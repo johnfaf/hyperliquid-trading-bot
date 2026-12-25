@@ -368,6 +368,21 @@ class HyperliquidResearchBot:
             except Exception as exc:
                 self.logger.warning("Auto-backtest loop not registered: %s", exc)
 
+        if config.CRASH_BUYER_ENABLED:
+            try:
+                from src.trading.crash_buyer import CrashBuyer, path_for
+
+                self.task_runner.register(
+                    "bg-crash-buyer",
+                    CrashBuyer(path_for(), config.CRASH_BUYER_BALANCE).tick,
+                    interval_seconds=5,
+                    max_retries=10,
+                )
+                health_registry.register("bg-crash-buyer", affects_trading=False)
+                self._startup_background_task_names.append("bg-crash-buyer")
+            except Exception as exc:
+                self.logger.warning("Crash buyer not started: %s", exc)
+
         if not self._deferred_background_task_names:
             self._deferred_background_tasks_started = True
 

@@ -19,7 +19,8 @@ python -m scripts.strategy_check run --strategies volume_breakout --timeframe 4h
 
 `--strategies` takes candle strategy names, `all`, arena agents as `agent:breakout`, or
 `agents`. Agents use their own sizing, exits and risk policy; run them on `1h`, the
-timeframe the bot uses. `--json report.json` saves the full numbers.
+timeframe the bot uses. `crash_buyer` has its own rule and size too. `--json report.json`
+saves the full numbers.
 
 ## What it takes to pass
 
@@ -55,8 +56,8 @@ assumes 1 bp per 8 hours against both longs and shorts.
 
 ## First results (25 December 2026)
 
-Nothing passed. Ten coins, selection from December 2023, holdout 24 December 2025 to
-30 November 2026.
+The [crash buyer](crash-buyer.md) passed; its page has the numbers. Everything the bot already
+had failed. Ten coins, selection from December 2023, holdout 24 December 2025 to 30 November 2026.
 
 | Checked together | Passed | Best in the holdout | Worst in the holdout |
 |---|---|---|---|

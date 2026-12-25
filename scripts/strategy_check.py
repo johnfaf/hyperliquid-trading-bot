@@ -12,7 +12,8 @@ at while choosing the strategy; once you have used it to choose, it is spent.
         --stop 0.04 --target 0.08 --trail 0.03 --holdout 2025-12-24
 
 Names are the candle strategies ("all" for every one) and arena agents as
-"agent:breakout" ("agents" for every one).  Agents use their own sizing and exits.
+"agent:breakout" ("agents" for every one).  Agents use their own sizing and exits, and
+so does "crash_buyer" (docs/crash-buyer.md), which needs BTC and as many coins as you can get.
 
 Sources that cannot be rebuilt from prices are judged from what the bot recorded, as
 "recorded:copy_trade".  See what there is, and whether it is enough yet:
@@ -25,6 +26,7 @@ import argparse
 import json
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -43,6 +45,7 @@ from src.backtest.research_suite import DEFAULT_10_COIN_UNIVERSE  # noqa: E402
 from src.backtest.simulator import HOUR_MS, Costs, Exits, Limits  # noqa: E402
 from src.backtest.strategy_check import MIN_TRADES, check, runs_needed  # noqa: E402
 from src.data import signal_log  # noqa: E402
+from src.signals import crash_dips  # noqa: E402
 
 DEFAULT_FOLDER = ROOT / "data" / "history"
 
@@ -62,10 +65,10 @@ def expand(names: str) -> list[str]:
     out: list[str] = []
     for name in filter(None, (n.strip() for n in names.split(","))):
         group = {"all": list(STRATEGY_MAP), "agents": agents}.get(name, [name])
-        unknown = {n for n in group if not n.startswith("recorded:")} - set(STRATEGY_MAP) - set(agents)
+        unknown = {n for n in group if not n.startswith("recorded:")} - {*STRATEGY_MAP, *agents, "crash_buyer"}
         if unknown:
             raise SystemExit(f"unknown strategy {', '.join(unknown)}; choose from "
-                             f"{', '.join([*STRATEGY_MAP, *agents])}, all, agents")
+                             f"{', '.join([*STRATEGY_MAP, *agents])}, crash_buyer, all, agents")
         out += [n for n in group if n not in out]
     return out
 
@@ -107,8 +110,13 @@ def recorded_orders(name: str, coins: list[str], args) -> tuple[list, dict]:
 def judge(name: str, args, coins: list[str], window: tuple[int, int, int], together: int) -> dict:
     histories = {coin: archive.load(coin, args.folder) for coin in coins}
     interval, skipped = TIMEFRAME_MS[args.timeframe], {}
-    if name.startswith("recorded:"):
-        interval = archive.BAR_MS   # These signals do not wait for a candle to close.
+    limits = Limits(max_positions=args.max_positions, max_exposure=args.max_exposure, cooldown_ms=interval)
+    if name == "crash_buyer":
+        rule = crash_dips.Rule()
+        orders = crash_dips.orders(histories, rule)
+        limits = Limits(max_positions=rule.coins, max_exposure=rule.coins * rule.fraction * 1.01)
+    elif name.startswith("recorded:"):
+        limits = replace(limits, cooldown_ms=archive.BAR_MS)   # These signals do not wait for a candle to close.
         orders, skipped = recorded_orders(name, coins, args)
     elif name.startswith("agent:"):
         orders = agent_orders(name.removeprefix("agent:"), histories, interval)
@@ -118,8 +126,7 @@ def judge(name: str, args, coins: list[str], window: tuple[int, int, int], toget
     report = check(
         {coin: h.market() for coin, h in histories.items()}, orders, start=start, holdout=holdout, end=end,
         capital=args.capital, costs=Costs(fee_bps=args.fee_bps, slippage_bps=args.slippage_bps),
-        limits=Limits(max_positions=args.max_positions, max_exposure=args.max_exposure, cooldown_ms=interval),
-        runs=runs_needed(together, args.runs), checked_together=together, seed=args.seed,
+        limits=limits, runs=runs_needed(together, args.runs), checked_together=together, seed=args.seed,
     )
     return {"strategy": name, "signals": len(orders), "skipped": skipped, **report}
 
@@ -130,7 +137,8 @@ def show(reports: list[dict], coins: list[str], window: tuple[int, int, int], ar
         return f"{copies['beaten'] / copies['runs']:.1%}"
 
     start, holdout, end = map(_date, window)
-    kind = "recorded" if reports[0]["strategy"].startswith("recorded:") else args.timeframe
+    first = reports[0]["strategy"]
+    kind = "recorded" if first.startswith("recorded:") else "5m" if first == "crash_buyer" else args.timeframe
     print(f"\n${args.capital:,.0f} shared account, {len(coins)} coins, {kind} signals, 5m exits, "
           f"{args.fee_bps} bp fee + {args.slippage_bps} bp slippage per side, signed funding")
     print(f"Selection {start} to {holdout}; holdout {holdout} to {end}. Binance futures prices, not Hyperliquid's.\n")
