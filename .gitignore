@@ -15,6 +15,7 @@ data/*.db-shm
 
 # Bulk imported / regeneratable data
 data/*.csv
+data/history/
 
 # Replay artifacts (per-run; regenerate from cache + code)
 data/replay_*/

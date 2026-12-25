@@ -194,59 +194,96 @@ def test_alpha_arena_uses_lstm_agent_for_lstm_direction(monkeypatch):
     assert lstm.train_calls == 1
 
 
-def test_alpha_arena_backtester_uses_dynamic_risk_policy_across_future_bars(monkeypatch):
-    from src.signals.alpha_arena import AlphaArena, ArenaAgent, AgentStatus
+def _arena_with_signal(monkeypatch, signal_at, risk_policy_engine=None):
+    """An arena whose agent is long on the given bar times only."""
+    from src.signals.alpha_arena import AlphaArena
+
+    monkeypatch.setattr(AlphaArena, "_init_db", lambda self: None)
+    monkeypatch.setattr(AlphaArena, "_load_agents", lambda self: None)
+    monkeypatch.setattr(AlphaArena, "_save_agents", lambda self: None)
+    arena = AlphaArena(risk_policy_engine=risk_policy_engine)
+
+    def _generate(agent, visible, current_bar, coin="BTC"):
+        assert visible[-1] is current_bar
+        if current_bar["timestamp"] in signal_at:
+            return {"coin": coin, "side": "long", "confidence": 0.8, "price": current_bar["close"], "atr_pct": 0.02}
+        return None
+
+    monkeypatch.setattr(arena.backtester, "_agent_generate_signal", _generate)
+    return arena
+
+
+def _arena_agent():
+    from src.signals.alpha_arena import AgentStatus, ArenaAgent
+
+    return ArenaAgent(
+        agent_id="seed_momentum_long", name="Seed_momentum_long", strategy_type="momentum_long",
+        status=AgentStatus.ACTIVE, capital_allocated=1_000.0,
+        params={"position_pct": 0.05, "max_leverage": 2.0, "stop_loss_pct": 0.20, "take_profit_pct": 0.40},
+    )
+
+
+def _hourly_bars(closes):
+    opens = [closes[0], *closes[:-1]]
+    return [
+        {"open": o, "high": max(o, c) + 0.2, "low": min(o, c) - 0.2, "close": c, "volume": 1_000.0,
+         "timestamp": 1_700_000_000_000 + i * 3_600_000}
+        for i, (o, c) in enumerate(zip(opens, closes))
+    ]
+
+
+def test_alpha_arena_backtest_uses_risk_policy_exits_and_charges_costs(monkeypatch):
     from src.signals.signal_schema import RiskParams
 
     class _FakeRiskEngine:
         def apply(self, signal, regime_data=None, source_policy=None):
             signal.risk = RiskParams(
-                stop_loss_pct=0.02,
-                take_profit_pct=0.04,
-                time_limit_hours=3.0,
-                trailing_stop=False,
-                risk_basis="price",
-                enforce_reward_to_risk=False,
+                stop_loss_pct=0.02, take_profit_pct=0.04, time_limit_hours=3.0,
+                trailing_stop=False, risk_basis="price", enforce_reward_to_risk=False,
             )
             return signal
 
-    monkeypatch.setattr(AlphaArena, "_init_db", lambda self: None)
-    monkeypatch.setattr(AlphaArena, "_load_agents", lambda self: None)
-    monkeypatch.setattr(AlphaArena, "_save_agents", lambda self: None)
+    bars = _hourly_bars([100.0] * 45 + [101.0, 105.0] + [105.0] * 13)
+    arena = _arena_with_signal(monkeypatch, {bars[44]["timestamp"]}, _FakeRiskEngine())
+    agent = _arena_agent()
 
-    arena = AlphaArena(risk_policy_engine=_FakeRiskEngine())
-    agent = ArenaAgent(
-        agent_id="seed_momentum_long",
-        name="Seed_momentum_long",
-        strategy_type="momentum_long",
-        status=AgentStatus.ACTIVE,
-        params={
-            "confidence_threshold": 0.5,
-            "stop_loss_pct": 0.20,
-            "take_profit_pct": 0.40,
-            "position_pct": 0.05,
-            "max_leverage": 2.0,
-        },
-    )
-    signal = {"side": "long", "confidence": 0.8, "atr_pct": 0.02}
-    entry_bar = {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 1_000.0}
-    future_bars = [
-        {"open": 100.0, "high": 101.0, "low": 99.5, "close": 100.8, "volume": 1_000.0},
-        {"open": 100.8, "high": 105.5, "low": 100.6, "close": 104.8, "volume": 1_050.0},
-    ]
+    result = arena.backtester.backtest_agent(agent, {"BTC": bars})
 
-    result = arena.backtester._simulate_trade(
-        agent,
-        signal,
-        entry_bar,
-        future_bars[0],
-        [entry_bar],
-        future_bars,
-    )
+    # $100 notional. The +4% target is measured from the fill, which already includes entry
+    # slippage, so $4 loses only exit slippage (5.2c) and fees (4.5c + 4.7c).
+    assert result["total_trades"] == 1 and result["win_rate"] == 1
+    assert result["total_pnl"] == pytest.approx(4 - 0.144, abs=0.01)
+    assert result["costs"] == pytest.approx(0.19, abs=0.02)
+    assert agent.backtest_pnl == result["total_pnl"]
 
-    assert result is not None
-    assert result["exit_price"] == pytest.approx(104.0)
-    assert result["won"] is True
+
+def test_alpha_arena_backtest_loses_the_costs_when_price_goes_nowhere(monkeypatch):
+    bars = _hourly_bars([100.0] * 120)
+    arena = _arena_with_signal(monkeypatch, {bar["timestamp"] for bar in bars})
+
+    result = arena.backtester.backtest_agent(_arena_agent(), {"BTC": bars})
+
+    # A signal on every bar used to open overlapping, free trades. Now one position runs at a time.
+    assert 0 < result["total_trades"] <= 5
+    assert result["win_rate"] == 0
+    assert result["total_pnl"] == pytest.approx(-result["costs"], abs=0.02)
+
+
+def test_alpha_arena_backtest_skips_only_the_coin_with_bad_candles(monkeypatch):
+    good, bad = _hourly_bars([100.0] * 60), _hourly_bars([100.0] * 60)
+    bad[30]["open"] = 0.0
+    arena = _arena_with_signal(monkeypatch, {bar["timestamp"] for bar in good})
+
+    result = arena.backtester.backtest_agent(_arena_agent(), {"BTC": good, "ETH": bad})
+
+    assert result["coins_tested"] == 1 and set(result["coin_results"]) == {"BTC"}
+
+
+def test_alpha_arena_backtest_scores_only_the_unseen_part(monkeypatch):
+    bars = _hourly_bars([100.0] * 100)
+    arena = _arena_with_signal(monkeypatch, {bar["timestamp"] for bar in bars[:60]})
+
+    assert arena.backtester.backtest_agent(_arena_agent(), {"BTC": bars})["total_trades"] == 0
 
 
 def test_alpha_arena_get_champion_signals_selects_best_coin(monkeypatch):
@@ -361,29 +398,7 @@ def test_alpha_arena_backtest_agent_aggregates_multi_coin_histories(monkeypatch)
             "atr_pct": 0.02,
         }
 
-    def _fake_simulate(
-        agent_obj,
-        signal,
-        entry_bar,
-        exit_bar,
-        history,
-        future_bars,
-        coin="BTC",
-        sort_key=None,
-    ):
-        return {
-            "coin": coin,
-            "side": signal["side"],
-            "entry_price": exit_bar["open"],
-            "exit_price": exit_bar["close"],
-            "pnl": 1.0,
-            "return_pct": 0.01,
-            "won": True,
-            "_sort_key": sort_key or (0, coin),
-        }
-
     monkeypatch.setattr(arena.backtester, "_agent_generate_signal", _fake_generate)
-    monkeypatch.setattr(arena.backtester, "_simulate_trade", _fake_simulate)
 
     result = arena.backtester.backtest_agent(
         agent,

@@ -1,15 +1,12 @@
 """
 Candle-Based Backtester
 =======================
-Fast, vectorized backtester that runs strategies against historical candle data
-instead of replaying wallet fills. Supports any strategy that can produce
-signals from OHLCV data.
+Runs strategies against historical candle data instead of replaying wallet
+fills. Supports any strategy that can produce signals from OHLCV data.
 
-Speed optimisations:
-  - Numpy arrays for price data and equity curves (no Python loops for math)
-  - Pre-computed indicator arrays (SMA, EMA, RSI, ATR, Bollinger)
-  - Vectorized PnL calculation
-  - Parallel multi-coin backtesting via ProcessPoolExecutor
+This module owns the indicators, the signal rules and the reported metrics.
+Fills, exits, fees and funding all come from ``src.backtest.simulator``, the
+same simulator that scores the arena agents and ``scripts.strategy_check``.
 
 Usage:
     from src.backtest.candle_backtester import CandleBacktester, CandleBacktestConfig
@@ -25,7 +22,9 @@ import logging
 import time
 import numpy as np
 from dataclasses import dataclass, field, asdict
-from typing import List, Dict, Tuple
+from typing import List, Dict, Optional, Tuple
+
+from src.backtest.simulator import Costs, Exits, Limits, Market, Order, simulate
 
 logger = logging.getLogger("candle_backtester")
 
@@ -48,8 +47,7 @@ class CandleBacktestConfig:
     initial_balance: float = 10_000.0
 
     # Position sizing
-    position_size_pct: float = 0.05       # 5% of balance per trade
-    max_positions: int = 5
+    position_size_pct: float = 0.05       # 5% of balance per trade, before leverage
     max_leverage: float = 3.0
 
     # Risk management
@@ -57,12 +55,11 @@ class CandleBacktestConfig:
     take_profit_pct: float = 0.04         # 4% take-profit
     trailing_stop_pct: float = 0.015      # 1.5% trailing
 
-    # Execution costs
-    slippage_bps: float = 3.0             # 3 bps per trade
-    maker_fee_bps: float = 0.2            # 0.02% maker
-    taker_fee_bps: float = 3.5            # 0.035% taker
+    # Execution costs, per side. Every fill is charged as a taker fill.
+    slippage_bps: float = 3.0
+    taker_fee_bps: float = 4.5            # Hyperliquid base taker fee
 
-    # Funding
+    # Funding assumed where no history is supplied; charged to longs and shorts alike
     funding_rate_8h: float = 0.0001
     funding_enabled: bool = True
 
@@ -111,10 +108,6 @@ class CandleBacktestConfig:
     # Multi-timeframe
     ema_trend_period: int = 200          # Long EMA for trend filter
     atr_period: int = 14
-
-    # Speed
-    parallel: bool = True                 # Use multiprocessing for multi-coin
-    chunk_size: int = 50_000              # Process candles in chunks for memory
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -258,14 +251,6 @@ def _infer_interval_ms(timestamps: np.ndarray, tf: str = "") -> float:
 def _bars_per_year(timestamps: np.ndarray, tf: str = "") -> float:
     interval_ms = max(_infer_interval_ms(timestamps, tf), 1.0)
     return MS_PER_YEAR / interval_ms
-
-
-def _holding_hours(timestamps: np.ndarray, entry_idx: int, exit_idx: int, fallback_candles: int) -> float:
-    if 0 <= entry_idx < len(timestamps) and 0 <= exit_idx < len(timestamps):
-        delta_ms = int(timestamps[exit_idx]) - int(timestamps[entry_idx])
-        if delta_ms > 0:
-            return delta_ms / 3_600_000.0
-    return max(float(fallback_candles), 0.0)
 
 
 # ─── Strategy Signal Generators ──────────────────────────────────
@@ -738,25 +723,57 @@ class CandleBacktestResult:
         }
 
 
+# ─── Signals to orders ───────────────────────────────────────────
+
+_NEEDS_HLV = {"vwap_reversion", "volume_breakout"}
+_NEEDS_HL = {"breakout", "stochastic", "adx_trend", "supertrend", "ichimoku"}
+
+
+def strategy_signals(strategy: str, high: np.ndarray, low: np.ndarray, close: np.ndarray,
+                     volume: np.ndarray, cfg: CandleBacktestConfig) -> np.ndarray:
+    """+1 / -1 / 0 per candle, each known only at that candle's close."""
+    fn = STRATEGY_MAP.get(strategy)
+    if fn is None:
+        raise ValueError(f"Unknown strategy: {strategy}. Available: {list(STRATEGY_MAP.keys())}")
+    if strategy in _NEEDS_HLV:
+        return fn(close, high, low, volume, cfg)
+    if strategy in _NEEDS_HL:
+        return fn(close, high, low, cfg)
+    return fn(close, cfg)
+
+
+def signal_orders(coin: str, timestamps: np.ndarray, signals: np.ndarray, interval_ms: int,
+                  cfg: CandleBacktestConfig, tag: str = "") -> List[Order]:
+    """Turn candle signals into orders stamped with each candle's close time."""
+    exits = Exits(stop_pct=cfg.stop_loss_pct, target_pct=cfg.take_profit_pct,
+                  trail_pct=cfg.trailing_stop_pct, trail_after_pct=cfg.trailing_stop_pct)
+    leverage = float(cfg.max_leverage)
+    return [
+        Order(coin, int(signals[i]), int(timestamps[i]) + interval_ms, cfg.position_size_pct * leverage,
+              exits, leverage=leverage, tag=tag)
+        for i in np.flatnonzero(signals)
+    ]
+
+
 # ─── Core Engine ─────────────────────────────────────────────────
 
 class CandleBacktester:
     """
-    Fast candle-based backtester with vectorized indicators.
+    Candle-based backtester for one coin.
 
     Workflow:
       1. Convert candle list to numpy arrays (one-time cost)
-      2. Compute all indicators vectorized
-      3. Generate signal array
-      4. Simulate trades sequentially (unavoidable — state-dependent)
-      5. Compute metrics vectorized from equity curve
+      2. Generate the signal array
+      3. Send the signals to the shared simulator as orders
+      4. Compute metrics from its trades and equity curve
     """
 
     def __init__(self, cfg: CandleBacktestConfig = None):
         self.cfg = cfg or CandleBacktestConfig()
 
     def run(self, candles, strategy: str = None,
-            coin: str = None, experiment_id: str = None) -> CandleBacktestResult:
+            coin: str = None, experiment_id: str = None,
+            market: Optional[Market] = None) -> CandleBacktestResult:
         """
         Run backtest on candle data.
 
@@ -765,6 +782,8 @@ class CandleBacktester:
             strategy: Override strategy name
             coin: Coin label
             experiment_id: Optional experiment ID
+            market: Finer bars and funding to execute on, e.g. ``History.market()``.
+                Without it, orders execute on the signal candles themselves.
         """
         t0 = time.time()
 
@@ -775,6 +794,7 @@ class CandleBacktester:
         # Convert to numpy arrays
         if isinstance(candles, dict):
             ts = candles["timestamp_ms"]
+            open_ = candles["open"]
             high = candles["high"]
             low = candles["low"]
             close = candles["close"]
@@ -791,6 +811,7 @@ class CandleBacktester:
             coin = coin or candles[0].coin
             tf = candles[0].timeframe
             ts = np.array([c.timestamp_ms for c in candles], dtype=np.int64)
+            open_ = np.array([c.open for c in candles], dtype=np.float64)
             high = np.array([c.high for c in candles], dtype=np.float64)
             low = np.array([c.low for c in candles], dtype=np.float64)
             close = np.array([c.close for c in candles], dtype=np.float64)
@@ -799,24 +820,8 @@ class CandleBacktester:
         n = len(close)
         logger.info(f"Running {strat} backtest on {coin} {tf}: {n:,} candles")
 
-        # Generate signals
-        sig_fn = STRATEGY_MAP.get(strat)
-        if sig_fn is None:
-            raise ValueError(f"Unknown strategy: {strat}. Available: {list(STRATEGY_MAP.keys())}")
-
-        # Strategies that need extra arrays (high, low, volume)
-        NEEDS_HLV = {"vwap_reversion", "volume_breakout"}
-        NEEDS_HL = {"breakout", "stochastic", "adx_trend", "supertrend", "ichimoku"}
-
-        if strat in NEEDS_HLV:
-            signals = sig_fn(close, high, low, volume, self.cfg)
-        elif strat in NEEDS_HL:
-            signals = sig_fn(close, high, low, self.cfg)
-        else:
-            signals = sig_fn(close, self.cfg)
-
-        # Simulate trades
-        trades, equity = self._simulate(close, high, low, ts, signals)
+        signals = strategy_signals(strat, high, low, close, volume, self.cfg)
+        trades, equity = self._simulate(open_, high, low, close, ts, signals, market=market)
 
         # Compute metrics from equity curve
         equity_arr = np.array(equity)
@@ -835,212 +840,52 @@ class CandleBacktester:
 
         return result
 
-    def _simulate(self, close: np.ndarray, high: np.ndarray, low: np.ndarray,
-                  timestamps: np.ndarray, signals: np.ndarray
+    def _simulate(self, open_: np.ndarray, high: np.ndarray, low: np.ndarray, close: np.ndarray,
+                  timestamps: np.ndarray, signals: np.ndarray, market: Optional[Market] = None,
                   ) -> Tuple[List[Dict], List[float]]:
-        """
-        Sequential trade simulation (must be sequential — positions are state-dependent).
-        Returns (trade_list, equity_curve).
-        """
+        """Run the signals through the shared simulator. Returns (trades, equity per candle)."""
         cfg = self.cfg
-        balance = cfg.initial_balance
-        equity = [balance]
+        timestamps = np.asarray(timestamps, dtype=np.int64)
+        interval = int(_infer_interval_ms(timestamps))
+        leverage = float(cfg.max_leverage)
+        result = simulate(
+            {"coin": market or Market(timestamps, open_, high, low, close)},
+            signal_orders("coin", timestamps, signals, interval, cfg),
+            capital=cfg.initial_balance,
+            costs=Costs(fee_bps=cfg.taker_fee_bps, slippage_bps=cfg.slippage_bps,
+                        assumed_funding_bps_8h=cfg.funding_rate_8h * 1e4 if cfg.funding_enabled else 0.0),
+            # A position closed during a candle does not re-enter on that candle's signal.
+            limits=Limits(max_positions=1, max_exposure=float("inf"), cooldown_ms=interval, max_delay_ms=interval),
+            start=int(timestamps[0]), end=int(timestamps[-1]) + interval,
+            curve_time=timestamps + interval,
+        )
         trades = []
-
-        # Active position state
-        pos_side = 0       # 0=flat, 1=long, -1=short
-        pos_entry = 0.0
-        pos_size = 0.0
-        pos_entry_idx = 0
-        pos_entry_fee = 0.0
-        pos_entry_notional = 0.0
-        pos_trail_high = 0.0
-        pos_trail_low = float("inf")
-
-        fee_rate = cfg.taker_fee_bps / 10_000
-        slip_rate = cfg.slippage_bps / 10_000
-        leverage = max(float(cfg.max_leverage or 0.0), 0.0)
-
-        for i in range(len(close)):
-            price = close[i]
-            exited_this_bar = False
-
-            # Check exits on existing position
-            if pos_side != 0:
-                # Update trailing
-                if pos_side == 1:
-                    pos_trail_high = max(pos_trail_high, high[i])
-                else:
-                    pos_trail_low = min(pos_trail_low, low[i])
-
-                # Check TP/SL/trailing
-                exit_reason = None
-                exit_price = price
-                intrabar_ambiguous = False
-
-                if pos_side == 1:  # Long
-                    pnl_pct = (price - pos_entry) / pos_entry
-                    stop_price = pos_entry * (1 - cfg.stop_loss_pct)
-                    take_profit_price = pos_entry * (1 + cfg.take_profit_pct)
-                    hit_stop = low[i] <= stop_price
-                    hit_take_profit = high[i] >= take_profit_price
-                    intrabar_ambiguous = hit_stop and hit_take_profit
-                    if hit_stop:
-                        exit_reason = "stop_loss"
-                        exit_price = stop_price
-                    elif hit_take_profit:
-                        exit_reason = "take_profit"
-                        exit_price = take_profit_price
-                    elif cfg.trailing_stop_pct > 0 and pos_trail_high > 0:
-                        trail_trigger = pos_trail_high * (1 - cfg.trailing_stop_pct)
-                        if low[i] <= trail_trigger and pnl_pct > cfg.trailing_stop_pct:
-                            exit_reason = "trailing_stop"
-                            exit_price = trail_trigger
-                else:  # Short
-                    pnl_pct = (pos_entry - price) / pos_entry
-                    stop_price = pos_entry * (1 + cfg.stop_loss_pct)
-                    take_profit_price = pos_entry * (1 - cfg.take_profit_pct)
-                    hit_stop = high[i] >= stop_price
-                    hit_take_profit = low[i] <= take_profit_price
-                    intrabar_ambiguous = hit_stop and hit_take_profit
-                    if hit_stop:
-                        exit_reason = "stop_loss"
-                        exit_price = stop_price
-                    elif hit_take_profit:
-                        exit_reason = "take_profit"
-                        exit_price = take_profit_price
-                    elif cfg.trailing_stop_pct > 0 and pos_trail_low < float("inf"):
-                        trail_trigger = pos_trail_low * (1 + cfg.trailing_stop_pct)
-                        if high[i] >= trail_trigger and pnl_pct > cfg.trailing_stop_pct:
-                            exit_reason = "trailing_stop"
-                            exit_price = trail_trigger
-
-                # Signal-based exit (reverse signal)
-                if exit_reason is None and signals[i] != 0 and signals[i] != pos_side:
-                    exit_reason = "signal_reverse"
-                    exit_price = price
-
-                if exit_reason:
-                    # Apply slippage on exit
-                    if pos_side == 1:
-                        exit_price *= (1 - slip_rate)
-                        gross_pnl = (exit_price - pos_entry) * pos_size * leverage
-                    else:
-                        exit_price *= (1 + slip_rate)
-                        gross_pnl = (pos_entry - exit_price) * pos_size * leverage
-
-                    exit_notional = abs(pos_size * exit_price * leverage)
-                    fee = exit_notional * fee_rate
-
-                    # Funding charges
-                    funding = 0.0
-                    if cfg.funding_enabled:
-                        hold_candles = i - pos_entry_idx
-                        hold_hours = _holding_hours(timestamps, pos_entry_idx, i, hold_candles)
-                        funding = pos_entry_notional * cfg.funding_rate_8h * (hold_hours / 8.0)
-
-                    exit_cash_pnl = gross_pnl - fee - funding
-                    trade_net_pnl = exit_cash_pnl - pos_entry_fee
-                    balance += exit_cash_pnl
-                    trades.append({
-                        "entry_idx": pos_entry_idx,
-                        "exit_idx": i,
-                        "side": "long" if pos_side == 1 else "short",
-                        "entry_price": pos_entry,
-                        "exit_price": exit_price,
-                        "size": pos_size,
-                        "notional_entry": pos_entry_notional,
-                        "notional_exit": exit_notional,
-                        "entry_fee": pos_entry_fee,
-                        "exit_fee": fee,
-                        "funding": funding,
-                        "pnl": trade_net_pnl,
-                        "pnl_pct": trade_net_pnl / (pos_entry * pos_size) * 100 if pos_size > 0 else 0,
-                        "exit_reason": exit_reason,
-                        "intrabar_ambiguous": intrabar_ambiguous,
-                        "hold_candles": i - pos_entry_idx,
-                        "entry_ts": int(timestamps[pos_entry_idx]) if pos_entry_idx < len(timestamps) else 0,
-                        "exit_ts": int(timestamps[i]),
-                    })
-
-                    pos_side = 0
-                    pos_entry = 0
-                    pos_size = 0
-                    pos_entry_fee = 0
-                    pos_entry_notional = 0
-                    exited_this_bar = True
-
-            # Open new position on signal (if flat)
-            if pos_side == 0 and not exited_this_bar and signals[i] != 0:
-                pos_side = int(signals[i])
-                # Apply slippage on entry
-                if pos_side == 1:
-                    pos_entry = price * (1 + slip_rate)
-                else:
-                    pos_entry = price * (1 - slip_rate)
-
-                pos_size = (balance * cfg.position_size_pct) / pos_entry
-                pos_entry_idx = i
-                pos_trail_high = high[i]
-                pos_trail_low = low[i]
-
-                pos_entry_notional = abs(pos_size * pos_entry * leverage)
-                pos_entry_fee = pos_entry_notional * fee_rate
-                balance -= pos_entry_fee
-
-            # Track equity
-            unrealized = 0.0
-            if pos_side == 1:
-                unrealized = (price - pos_entry) * pos_size * leverage
-            elif pos_side == -1:
-                unrealized = (pos_entry - price) * pos_size * leverage
-            equity.append(balance + unrealized)
-
-        # Force close if still in position
-        if pos_side != 0:
-            final_price = close[-1]
-            if pos_side == 1:
-                final_price *= (1 - slip_rate)
-                gross_pnl = (final_price - pos_entry) * pos_size * leverage
-            else:
-                final_price *= (1 + slip_rate)
-                gross_pnl = (pos_entry - final_price) * pos_size * leverage
-            exit_notional = abs(pos_size * final_price * leverage)
-            fee = exit_notional * fee_rate
-            hold_candles = len(close) - 1 - pos_entry_idx
-            hold_hours = _holding_hours(timestamps, pos_entry_idx, len(close) - 1, hold_candles)
-            funding = (
-                pos_entry_notional * cfg.funding_rate_8h * (hold_hours / 8.0)
-                if cfg.funding_enabled
-                else 0.0
-            )
-            exit_cash_pnl = gross_pnl - fee - funding
-            trade_net_pnl = exit_cash_pnl - pos_entry_fee
-            balance += exit_cash_pnl
-            if equity:
-                equity[-1] = balance
+        for t in result.trades:
+            size = t["quantity"] / leverage
+            entry_idx, exit_idx = (int(np.searchsorted(timestamps, t[k], side="right")) - 1
+                                   for k in ("entry_time", "exit_time"))
+            exit_notional = t["quantity"] * t["exit_price"]
             trades.append({
-                "entry_idx": pos_entry_idx,
-                "exit_idx": len(close) - 1,
-                "side": "long" if pos_side == 1 else "short",
-                "entry_price": pos_entry,
-                "exit_price": final_price,
-                "size": pos_size,
-                "notional_entry": pos_entry_notional,
+                "entry_idx": entry_idx,
+                "exit_idx": exit_idx,
+                "side": t["side"],
+                "entry_price": t["entry_price"],
+                "exit_price": t["exit_price"],
+                "size": size,
+                "notional_entry": t["notional"],
                 "notional_exit": exit_notional,
-                "entry_fee": pos_entry_fee,
-                "exit_fee": fee,
-                "funding": funding,
-                "pnl": trade_net_pnl,
-                "pnl_pct": trade_net_pnl / (pos_entry * pos_size) * 100 if pos_size > 0 else 0,
-                "exit_reason": "end_of_data",
-                "intrabar_ambiguous": False,
-                "hold_candles": len(close) - 1 - pos_entry_idx,
-                "entry_ts": int(timestamps[pos_entry_idx]) if pos_entry_idx < len(timestamps) else 0,
-                "exit_ts": int(timestamps[-1]),
+                "entry_fee": t["notional"] * cfg.taker_fee_bps / 10_000,
+                "exit_fee": exit_notional * cfg.taker_fee_bps / 10_000,
+                "funding": t["funding"],
+                "pnl": t["net"],
+                "pnl_pct": t["net"] / (t["entry_price"] * size) * 100,
+                "exit_reason": t["reason"],
+                "intrabar_ambiguous": t["ambiguous"],
+                "hold_candles": exit_idx - entry_idx,
+                "entry_ts": t["entry_time"],
+                "exit_ts": t["exit_time"],
             })
-
-        return trades, equity
+        return trades, [cfg.initial_balance, *result.curve.tolist()]
 
     def _compute_metrics(self, trades: List[Dict], equity: np.ndarray,
                          timestamps: np.ndarray, n_candles: int,
@@ -1110,9 +955,7 @@ class CandleBacktester:
 
         # Total fees
         total_fees = sum(
-            float(t.get("entry_fee", abs(t["size"] * t["entry_price"] * cfg.max_leverage * cfg.taker_fee_bps / 10_000))) +
-            float(t.get("exit_fee", abs(t["size"] * t["exit_price"] * cfg.max_leverage * cfg.taker_fee_bps / 10_000)))
-            for t in trades
+            t["entry_fee"] + t["exit_fee"] for t in trades
         )
 
         return CandleBacktestResult(
@@ -1147,7 +990,8 @@ class CandleBacktester:
     def run_multi_coin(self, candle_sets: Dict[str, list],
                        strategy: str = None) -> Dict[str, CandleBacktestResult]:
         """
-        Run backtests on multiple coins in parallel.
+        Run the strategy on several coins, each with its own separate account.
+        For one shared account use ``simulator.simulate`` or ``scripts.strategy_check``.
 
         Args:
             candle_sets: {coin: [Candle, ...]}
@@ -1159,7 +1003,6 @@ class CandleBacktester:
         results = {}
         strat = strategy or self.cfg.strategy
 
-        # Sequential fallback (ProcessPoolExecutor can't pickle lambdas)
         for coin, candles in candle_sets.items():
             try:
                 r = self.run(candles, strategy=strat, coin=coin)

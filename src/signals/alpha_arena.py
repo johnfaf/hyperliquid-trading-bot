@@ -32,6 +32,7 @@ import config
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from src.backtest.simulator import HOUR_MS, Costs, Exits, Limits, Market, Order, simulate
 from src.data import database as db
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal
 
@@ -52,6 +53,32 @@ def _normalize_candle_universe(candles: Optional[Any]) -> Dict[str, List[Dict]]:
     if isinstance(candles, list) and candles:
         return {"BTC": candles}
     return {}
+
+
+def candle_market(candles: List[Dict]) -> Market:
+    """Execution bars for an arena candle series.  Bars without timestamps are taken as hourly."""
+    times = [int(c.get("timestamp") or 0) for c in candles]
+    if any(b - a < 60_000 for a, b in zip(times, times[1:])):
+        times = [i * HOUR_MS for i in range(len(candles))]
+    return Market(times, *([c[k] for c in candles] for k in ("open", "high", "low", "close")))
+
+
+def seed_params(strategy_type: str) -> Dict[str, float]:
+    """Default balanced parameters for a seed agent."""
+    return {
+        "confidence_threshold": 0.50,
+        "position_pct": 0.05,
+        "stop_loss_pct": 0.05,
+        "take_profit_pct": 0.10,
+        "max_leverage": 2.0,
+        "trailing_stop_pct": 0.025,
+        "regime_sensitivity": 0.5,
+        "momentum_weight": 0.5 if "momentum" in strategy_type else 0.3,
+        "mean_reversion_weight": 0.5 if "mean_reversion" in strategy_type else 0.3,
+        "volume_confirmation_required": 0.5,
+        "options_flow_weight": 0.3,
+        "entry_patience": 0.3,
+    }
 
 
 def _select_primary_coin(candle_universe: Dict[str, List[Dict]]) -> Optional[str]:
@@ -767,6 +794,9 @@ class Backtester:
     - No look-ahead in feature computation
     - Train/test split is strictly temporal
     - Results only counted on test periods
+
+    Trades are priced by the shared simulator (``src.backtest.simulator``), so
+    fees, slippage and funding count, and an agent holds one position per coin.
     """
 
     def __init__(
@@ -780,37 +810,29 @@ class Backtester:
 
     def backtest_agent(self, agent: ArenaAgent,
                         historical_candles: Any,
-                        train_pct: float = 0.60,
-                        test_windows: int = 5) -> Dict:
+                        train_pct: float = 0.60) -> Dict:
         """
-        Walk-forward backtest of an agent.
+        Out-of-sample backtest of an agent on the last ``1 - train_pct`` of the data.
 
         Args:
             agent: The agent to test
             historical_candles: List of OHLCV dicts (must be sorted by time, oldest first)
-            train_pct: Fraction of data for initial training
-            test_windows: Number of walk-forward test windows
+            train_pct: Fraction of data reserved for training, which is never scored
 
-        Returns: Backtest result dict with PnL, Sharpe, win_rate, trades
+        Returns: Backtest result dict with PnL after costs, Sharpe, win_rate, trades
         """
-        candle_universe = _normalize_candle_universe(historical_candles)
-        if not candle_universe:
-            return {"error": "Insufficient data", "trades": 0}
-
-        all_trades = []
-        coin_results: Dict[str, Dict[str, float]] = {}
-        tested_coins = 0
-
-        for coin, coin_candles in candle_universe.items():
-            n = len(coin_candles)
+        markets: Dict[str, Market] = {}
+        orders: List[Order] = []
+        for coin, candles in _normalize_candle_universe(historical_candles).items():
+            n = len(candles)
             if n < 50:
                 continue
-
-            tested_coins += 1
-
+            try:
+                market = candle_market(candles)
+            except ValueError as exc:
+                logger.warning("Arena backtest skips %s: bad candles (%s)", coin, exc)
+                continue
             train_end = int(n * train_pct)
-            test_size = max(1, (n - train_end) // max(test_windows, 1))
-            coin_trades = []
 
             # ★ H13 FIX: train LSTM only on the TRAINING slice, not the full
             # candle history. Previously `self.lstm_agent.train(coin_candles)`
@@ -819,7 +841,7 @@ class Backtester:
             # never seen test-period data at prediction time.
             if agent.strategy_type == "lstm_direction" and self.lstm_agent:
                 try:
-                    training_slice = coin_candles[:train_end]
+                    training_slice = candles[:train_end]
                     if len(training_slice) >= 50:
                         self.lstm_agent.train(training_slice)
                     else:
@@ -830,66 +852,37 @@ class Backtester:
                 except Exception as exc:
                     logger.debug("LSTM backtest train skipped for %s: %s", coin, exc)
 
-            for window in range(test_windows):
-                test_start = train_end + window * test_size
-                test_end = min(test_start + test_size, n)
+            markets[coin] = market
+            orders += self.agent_orders(agent, coin, candles, market, first_bar=train_end)
 
-                if test_start >= n:
-                    break
-
-                for bar_idx in range(test_start, test_end):
-                    bars_visible = coin_candles[:bar_idx + 1]
-                    current_bar = coin_candles[bar_idx]
-
-                    signal = self._agent_generate_signal(
-                        agent,
-                        bars_visible,
-                        current_bar,
-                        coin=coin,
-                    )
-
-                    if signal and bar_idx + 1 < n:
-                        next_bar = coin_candles[bar_idx + 1]
-                        future_bars = coin_candles[bar_idx + 1:]
-                        trade_result = self._simulate_trade(
-                            agent,
-                            signal,
-                            current_bar,
-                            next_bar,
-                            bars_visible,
-                            future_bars,
-                            coin=coin,
-                            sort_key=(
-                                int(next_bar.get("timestamp", bar_idx + 1) or bar_idx + 1),
-                                coin,
-                            ),
-                        )
-                        if trade_result:
-                            coin_trades.append(trade_result)
-                            all_trades.append(trade_result)
-
-            if coin_trades:
-                coin_results[coin] = {
-                    "total_trades": len(coin_trades),
-                    "total_pnl": round(sum(t["pnl"] for t in coin_trades), 4),
-                    "win_rate": round(
-                        sum(1 for t in coin_trades if t["won"]) / len(coin_trades),
-                        4,
-                    ),
-                }
-
-        if tested_coins == 0:
+        if not markets:
             return {"error": "Insufficient data", "trades": 0}
 
-        all_trades.sort(key=lambda trade: trade.get("_sort_key", (0, "")))
+        run = simulate(
+            markets, orders, capital=agent.capital_allocated,
+            costs=Costs(fee_bps=float(config.PAPER_TRADING_TAKER_FEE_BPS),
+                        slippage_bps=float(config.PAPER_TRADING_SLIPPAGE_MAX_BPS)),
+            limits=Limits(max_positions=len(markets), max_exposure=float("inf")),
+        )
+        trades = [
+            {**t, "pnl": t["net"], "return_pct": t["net"] / t["notional"], "won": t["net"] > 0}
+            for t in run.trades
+        ]
         equity_curve = [agent.capital_allocated]
-        for trade in all_trades:
+        for trade in trades:
             equity_curve.append(equity_curve[-1] + trade["pnl"])
 
-        # Compute backtest metrics
-        result = self._compute_backtest_metrics(agent, all_trades, equity_curve)
-        result["coins_tested"] = tested_coins
-        result["coin_results"] = coin_results
+        result = self._compute_backtest_metrics(agent, trades, equity_curve)
+        result["coins_tested"] = len(markets)
+        result["costs"] = round(sum(t["fees"] + t["slippage"] + t["funding"] for t in trades), 2)
+        result["coin_results"] = {}
+        for coin in sorted({t["coin"] for t in trades}):
+            coin_trades = [t for t in trades if t["coin"] == coin]
+            result["coin_results"][coin] = {
+                "total_trades": len(coin_trades),
+                "total_pnl": round(sum(t["pnl"] for t in coin_trades), 4),
+                "win_rate": round(sum(t["won"] for t in coin_trades) / len(coin_trades), 4),
+            }
         self.results[agent.agent_id] = result
 
         # Store on agent
@@ -899,9 +892,9 @@ class Backtester:
         agent.backtest_win_rate = result.get("win_rate", 0)
 
         logger.info(
-            "Backtest %s across %d coin(s): %d trades, PnL=$%.2f, Sharpe=%.2f, WR=%.0f%%",
+            "Backtest %s across %d coin(s): %d trades, PnL after costs=$%.2f, Sharpe=%.2f, WR=%.0f%%",
             agent.name,
-            tested_coins,
+            len(markets),
             result["total_trades"],
             result["total_pnl"],
             result["sharpe"],
@@ -909,6 +902,49 @@ class Backtester:
         )
 
         return result
+
+    def agent_orders(self, agent: ArenaAgent, coin: str, candles: List[Dict], market: Market,
+                     first_bar: int = 0) -> List[Order]:
+        """The agent's signal at each candle close, seeing only candles up to that one."""
+        orders = []
+        # The rules look back 30 candles at most; only the LSTM wants the whole history.
+        lookback = len(candles) if self.lstm_agent else 30
+        for i in range(max(first_bar, 20), len(candles)):   # The features need 21 closes.
+            with np.errstate(divide="ignore", invalid="ignore"):   # RSI of a run without losses is 100.
+                signal = self._agent_generate_signal(
+                    agent, candles[max(0, i + 1 - lookback):i + 1], candles[i], coin=coin)
+            if signal:
+                orders.append(self._signal_order(agent, coin, signal, int(market.time[i]) + market.step))
+        return orders
+
+    def _signal_order(self, agent: ArenaAgent, coin: str, signal: Dict, known_at: int) -> Order:
+        """Size and exits for one signal, using the same risk policy as live execution."""
+        price = float(signal["price"])
+        trade_signal = self._resolve_trade_signal(agent, signal, price)
+        risk = trade_signal.risk
+        leverage = max(float(trade_signal.leverage or 1.0), 1.0)
+        # A1: atr_pct lets config.ATR_STOP_FLOOR_ENABLED widen tight stops here too.
+        stop, target = risk.resolve_trigger_prices(
+            price, signal["side"], leverage, atr_pct=(trade_signal.context or {}).get("atr_pct"),
+        )
+        one_r = max(risk.resolve_roe_stop_loss_pct(leverage), 1e-9) / leverage   # As a price move
+        trails = bool(risk.trailing_stop) and float(risk.trail_activate_at_r or 0.0) > 0
+        return Order(
+            coin, 1 if signal["side"] == "long" else -1, known_at,
+            fraction=float(agent.params.get("position_pct", 0.05) or 0.05) * leverage,
+            exits=Exits(
+                stop_pct=abs(price - stop) / price,
+                target_pct=abs(target - price) / price,
+                trail_pct=risk.resolve_price_trailing_pct(leverage) if trails else 0.0,
+                trail_after_pct=float(risk.trail_activate_at_r or 0.0) * one_r,
+                breakeven_after_pct=float(risk.break_even_at_r or 0.0) * one_r,
+                breakeven_buffer_pct=risk.resolve_price_break_even_buffer_pct(leverage),
+                max_hold_ms=max(HOUR_MS, int(float(risk.time_limit_hours or 1.0) * HOUR_MS)),
+                # Paper and live positions run to their own exits, not to the agent's next signal.
+                on_reverse_signal=False,
+            ),
+            leverage=leverage, priority=float(signal.get("confidence", 0.0) or 0.0), tag=agent.strategy_type,
+        )
 
     @staticmethod
     def _contrarian_validation(
@@ -1183,113 +1219,6 @@ class Backtester:
                 logger.debug("Arena risk policy apply failed: %s", exc)
         return trade_signal
 
-    @staticmethod
-    def _r_multiple(
-        entry_price: float,
-        current_price: float,
-        side: str,
-        leverage: float,
-        stop_roe_pct: float,
-    ) -> float:
-        if entry_price <= 0 or current_price <= 0 or leverage <= 0 or stop_roe_pct <= 0:
-            return 0.0
-        direction = 1.0 if side == "long" else -1.0
-        move_pct = ((current_price - entry_price) / entry_price) * direction
-        return (move_pct * leverage) / stop_roe_pct
-
-    def _simulate_trade(self, agent: ArenaAgent, signal: Dict,
-                          entry_bar: Dict, exit_bar: Dict,
-                          history: List[Dict], future_bars: List[Dict],
-                          coin: str = "BTC",
-                          sort_key: Optional[Tuple[Any, ...]] = None) -> Optional[Dict]:
-        """Simulate a trade using the same dynamic risk shape as live execution."""
-        entry_price = exit_bar["open"]  # Enter at next bar's open (realistic)
-        if entry_price <= 0 or not future_bars:
-            return None
-
-        trade_signal = self._resolve_trade_signal(agent, signal, entry_price)
-        leverage = max(float(trade_signal.leverage or 1.0), 1.0)
-        pos_pct = float(agent.params.get("position_pct", 0.05) or 0.05)
-        size = agent.capital_allocated * pos_pct / entry_price
-        side = signal["side"]
-
-        # A1: pass atr_pct so the ATR-floor (config.ATR_STOP_FLOOR_ENABLED)
-        # can widen tight stops on alpha-arena signals too. Previously the
-        # floor was only wired at copy_trader / paper_trader / live_trader,
-        # leaving alpha_arena signals on the un-floored path.
-        stop_price, take_profit_price = trade_signal.risk.resolve_trigger_prices(
-            entry_price,
-            side,
-            leverage,
-            atr_pct=(trade_signal.context or {}).get("atr_pct"),
-        )
-        stop_roe_pct = max(trade_signal.risk.resolve_roe_stop_loss_pct(leverage), 1e-9)
-        break_even_at_r = float(trade_signal.risk.break_even_at_r or 0.0)
-        break_even_buffer_pct = trade_signal.risk.resolve_price_break_even_buffer_pct(leverage)
-        trail_after_r = float(trade_signal.risk.trail_activate_at_r or 0.0)
-        trailing_distance_pct = trade_signal.risk.resolve_price_trailing_pct(leverage)
-        trailing_enabled = bool(trade_signal.risk.trailing_stop)
-        max_hold_bars = max(1, int(round(float(trade_signal.risk.time_limit_hours or 1.0))))
-
-        current_stop = stop_price
-        best_price = entry_price
-        exit_price = future_bars[min(len(future_bars), max_hold_bars) - 1]["close"]
-
-        for bar in future_bars[:max_hold_bars]:
-            high = float(bar["high"])
-            low = float(bar["low"])
-            close = float(bar["close"])
-
-            favorable_price = high if side == "long" else low
-            favorable_r = self._r_multiple(entry_price, favorable_price, side, leverage, stop_roe_pct)
-
-            if break_even_at_r > 0 and favorable_r >= break_even_at_r:
-                if side == "long":
-                    current_stop = max(current_stop, entry_price * (1 + break_even_buffer_pct))
-                else:
-                    current_stop = min(current_stop, entry_price * (1 - break_even_buffer_pct))
-
-            if trailing_enabled and trail_after_r > 0 and favorable_r >= trail_after_r:
-                if side == "long":
-                    best_price = max(best_price, high)
-                    current_stop = max(current_stop, best_price * (1 - trailing_distance_pct))
-                else:
-                    best_price = min(best_price, low)
-                    current_stop = min(current_stop, best_price * (1 + trailing_distance_pct))
-
-            if side == "long":
-                if low <= current_stop:
-                    exit_price = current_stop
-                    break
-                if high >= take_profit_price:
-                    exit_price = take_profit_price
-                    break
-            else:
-                if high >= current_stop:
-                    exit_price = current_stop
-                    break
-                if low <= take_profit_price:
-                    exit_price = take_profit_price
-                    break
-
-            exit_price = close
-
-        if side == "long":
-            pnl = (exit_price - entry_price) * size * leverage
-        else:
-            pnl = (entry_price - exit_price) * size * leverage
-
-        return {
-            "coin": str(signal.get("coin", coin) or coin).upper(),
-            "side": side,
-            "entry_price": entry_price,
-            "exit_price": exit_price,
-            "pnl": round(pnl, 4),
-            "return_pct": pnl / (entry_price * size * leverage) if entry_price > 0 else 0,
-            "won": pnl > 0,
-            "_sort_key": sort_key or (0, str(signal.get("coin", coin) or coin).upper()),
-        }
-
     def _compute_backtest_metrics(self, agent: ArenaAgent,
                                     trades: List[Dict],
                                     equity_curve: List[float]) -> Dict:
@@ -1531,27 +1460,12 @@ class AlphaArena:
         for stype in self.SEED_STRATEGY_TYPES:
             agent_id = f"seed_{stype}"
             if agent_id not in self.agents:
-                # Default balanced params
-                params = {
-                    "confidence_threshold": 0.50,
-                    "position_pct": 0.05,
-                    "stop_loss_pct": 0.05,
-                    "take_profit_pct": 0.10,
-                    "max_leverage": 2.0,
-                    "trailing_stop_pct": 0.025,
-                    "regime_sensitivity": 0.5,
-                    "momentum_weight": 0.5 if "momentum" in stype else 0.3,
-                    "mean_reversion_weight": 0.5 if "mean_reversion" in stype else 0.3,
-                    "volume_confirmation_required": 0.5,
-                    "options_flow_weight": 0.3,
-                    "entry_patience": 0.3,
-                }
                 self.agents[agent_id] = ArenaAgent(
                     agent_id=agent_id,
                     name=f"Seed_{stype}",
                     strategy_type=stype,
                     status=AgentStatus.ACTIVE,
-                    params=params,
+                    params=seed_params(stype),
                 )
 
     def _load_agents(self):

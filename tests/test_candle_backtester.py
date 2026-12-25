@@ -155,52 +155,68 @@ def test_result_summary_includes_calmar():
     assert "calmar" in summary
 
 
-def test_simulation_charges_fees_on_leveraged_notional_and_blocks_same_bar_reentry():
-    cfg = CandleBacktestConfig(
-        initial_balance=10_000,
-        position_size_pct=0.10,
-        max_leverage=10,
-        stop_loss_pct=1.0,
-        take_profit_pct=1.0,
-        taker_fee_bps=10,
-        slippage_bps=0,
-        funding_enabled=False,
+def _simulate(cfg, open_, high, low, close, signals):
+    arrays = (np.array(x, dtype=float) for x in (open_, high, low, close))
+    times = np.arange(len(close), dtype=np.int64) * 3_600_000
+    return CandleBacktester(cfg)._simulate(*arrays, times, np.array(signals, dtype=np.int8))
+
+
+def _free(**overrides):
+    return CandleBacktestConfig(**{
+        "initial_balance": 10_000, "position_size_pct": 0.10, "max_leverage": 1, "stop_loss_pct": 0.05,
+        "take_profit_pct": 0.05, "trailing_stop_pct": 0, "taker_fee_bps": 0, "slippage_bps": 0,
+        "funding_enabled": False, **overrides,
+    })
+
+
+def test_signal_fills_at_the_next_open_with_fees_on_leveraged_notional():
+    cfg = _free(max_leverage=5, stop_loss_pct=0.15, take_profit_pct=1.0, taker_fee_bps=10)
+
+    trades, equity = _simulate(
+        cfg, open_=[90, 100, 108, 110], high=[95, 109, 111, 112], low=[89, 99, 107, 109],
+        close=[95, 108, 110, 111], signals=[1, 0, -1, 1],
     )
-    bt = CandleBacktester(cfg)
-    close = np.array([100.0, 110.0])
-    high = np.array([100.0, 110.0])
-    low = np.array([100.0, 110.0])
-    ts = np.array([0, 3_600_000], dtype=np.int64)
-    signals = np.array([1, -1], dtype=np.int8)
 
-    trades, _equity = bt._simulate(close, high, low, ts, signals)
-
-    assert len(trades) == 1
-    trade = trades[0]
-    assert trade["entry_fee"] == pytest.approx(10.0)
-    assert trade["exit_fee"] == pytest.approx(11.0)
-    assert trade["pnl"] == pytest.approx(979.0)
+    (trade,) = trades   # The reverse signal closes; the bar it closed on opens nothing new.
+    assert (trade["entry_price"], trade["exit_price"], trade["exit_reason"]) == (100, 110, "signal_reverse")
+    assert trade["entry_fee"] == pytest.approx(5.0)
+    assert trade["exit_fee"] == pytest.approx(5.5)
+    assert trade["pnl"] == pytest.approx(489.5)
+    assert len(equity) == 5 and equity[-1] == pytest.approx(10_489.5)
 
 
 def test_intrabar_stop_take_profit_ambiguity_is_tagged_worst_case():
-    cfg = CandleBacktestConfig(
-        initial_balance=10_000,
-        position_size_pct=0.10,
-        max_leverage=1,
-        stop_loss_pct=0.05,
-        take_profit_pct=0.05,
-        taker_fee_bps=0,
-        slippage_bps=0,
-        funding_enabled=False,
+    trades, _equity = _simulate(
+        _free(), open_=[100, 100], high=[100, 110], low=[100, 90], close=[100, 100], signals=[1, 0],
     )
-    bt = CandleBacktester(cfg)
-    close = np.array([100.0, 100.0])
-    high = np.array([100.0, 110.0])
-    low = np.array([100.0, 90.0])
-    ts = np.array([0, 3_600_000], dtype=np.int64)
-    signals = np.array([1, 0], dtype=np.int8)
-
-    trades, _equity = bt._simulate(close, high, low, ts, signals)
 
     assert trades[0]["exit_reason"] == "stop_loss"
-    assert bool(trades[0]["intrabar_ambiguous"]) is True
+    assert trades[0]["exit_price"] == pytest.approx(95.0)
+    assert trades[0]["intrabar_ambiguous"] is True
+
+
+def test_trailing_stop_exits_when_price_has_already_fallen_back():
+    # The old simulator skipped this exit because the bar closed below the trail's own threshold.
+    trades, _equity = _simulate(
+        _free(trailing_stop_pct=0.015, take_profit_pct=0.5), open_=[100, 100, 103, 102],
+        high=[100, 103.5, 103, 102], low=[100, 100, 100.5, 101], close=[100, 103, 100.6, 101.5], signals=[1, 0, 0, 0],
+    )
+
+    assert trades[0]["exit_reason"] == "trailing_stop"
+    assert trades[0]["exit_price"] == pytest.approx(103 * 0.985)
+
+
+def test_every_strategy_runs_and_reports_costs():
+    rng = np.random.default_rng(1)
+    close = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, 600)))
+    open_ = np.r_[100, close[:-1]]
+    candles = {
+        "timestamp_ms": np.arange(600, dtype=np.int64) * 3_600_000, "open": open_, "close": close,
+        "high": np.maximum(open_, close) * 1.003, "low": np.minimum(open_, close) * 0.997,
+        "volume": rng.uniform(1, 5, 600), "coin": "BTC", "timeframe": "1h",
+    }
+    for name in STRATEGY_MAP:
+        result = CandleBacktester().run(candles, strategy=name)
+        assert len(result.equity_curve) == 601
+        assert result.equity_curve[-1] == pytest.approx(10_000 + sum(t["pnl"] for t in result.trades))
+        assert (result.total_fees > 0) is (result.total_trades > 0)

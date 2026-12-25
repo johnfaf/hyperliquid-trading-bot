@@ -156,7 +156,6 @@ def run_candle_backtest(logger, args):
     fetcher = DataFetcher()
     cfg = CandleBacktestConfig(
         strategy=args.cbt_strategy,
-        maker_fee_bps=float(config.PAPER_TRADING_MAKER_FEE_BPS),
         taker_fee_bps=float(config.PAPER_TRADING_TAKER_FEE_BPS),
     )
     use_cache = not args.cbt_no_cache
@@ -193,6 +192,7 @@ def run_candle_backtest(logger, args):
                   f"{r.sharpe_ratio:>7.3f} {r.profit_factor:>7.2f}")
         total = sum(r.total_pnl for r in results.values())
         print(f"{'TOTAL':<8} {'':>7} {'':>7} ${total:>+10,.2f}")
+        print("Each coin ran on its own account. For one shared account, use scripts.strategy_check.")
         return
     else:
         candles = fetcher.fetch_candles(
