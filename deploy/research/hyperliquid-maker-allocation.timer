@@ -1,0 +1,12 @@
+[Unit]
+Description=Freeze allocation decisions, sample five minutes of L2 and settle daily
+
+[Timer]
+OnCalendar=*-*-* *:01,03:43 UTC
+OnCalendar=*-*-* *:04:35 UTC
+OnCalendar=*-*-* *:21:13 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

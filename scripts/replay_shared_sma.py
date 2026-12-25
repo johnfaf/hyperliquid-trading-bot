@@ -118,6 +118,9 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
             # Reserve before testing any fill. Never redistribute missed orders within a batch.
             if arm == "adaptive":
                 available = max(0., min(available, .44 * equity - used))
+            elif arm == "risk_target":
+                # At most two full sleeves. Scale down new risk, never force a sale.
+                available = max(0., min(available, 2 * equity / 3 - used))
             reserved = fsum(order[1] for order in pending.values())
             free = available / (1 + FEE)
             shrink = min(1., free / reserved) if reserved else 1.
@@ -128,6 +131,11 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
             for c, f in requested:
                 if arm == "adaptive":
                     throttle = max(.25, min(1., 1 - (1 - equity / peak - .04) * 18.75))
+                    allocation = min(share, ARMS["thirds"] * abs(f) * throttle)
+                elif arm == "risk_target":
+                    # Only the previous peak and currently observable opening marks.
+                    dd = 1 - equity / peak
+                    throttle = max(.25, min(1., 1 - (dd - .03) * .75 / .04))
                     allocation = min(share, ARMS["thirds"] * abs(f) * throttle)
                 else:
                     allocation = min(ARMS[arm], share) * (abs(f) if arm == "volatility" else 1.)
