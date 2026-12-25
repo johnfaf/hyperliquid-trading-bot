@@ -27,7 +27,7 @@ class Exchange:
         self.funding, self.spread, self.depth, self.silent, self.asked = 0.0, 0.001, 1e9, set(), []
 
     def get_all_mids(self):
-        return {} if "mids" in self.silent else {**self.price, "@1": 5.0}
+        return {} if "mids" in self.silent else {**self.price, "@1": 5.0, "#114910": 0.5, "PURR/USDC": 0.1}
 
     def get_asset_contexts(self):
         if "contexts" in self.silent:
@@ -310,13 +310,19 @@ def test_a_silent_exchange_is_not_a_crash(open_account, exchange):
 def test_history_is_asked_for_again_and_unknown_coins_are_left_out(tmp_path, exchange):
     exchange.silent = {"BTC", "SOL"}
     buyer = CrashBuyer(tmp_path / "account.sqlite3", feed=exchange)
-    now = run(buyer, NOON, 10)
-    assert buyer.coins == []
+    now = run(buyer, NOON, 8)
+    assert buyer.coins == [] and len(exchange.asked) <= 9      # One refusal a minute, not one per call
+    now = run(buyer, now, 8)
     assert exchange.asked.count(("SOL", "1h")) == 5 and exchange.asked.count(("ETH", "1h")) == 1
 
     exchange.silent = {"SOL"}
     run(buyer, now, 5)
     assert sorted(buyer.coins) == ["BTC", "ETH"]
+
+
+def test_only_perpetuals_are_remembered(open_account, exchange):
+    buyer, _ = open_account()
+    assert set(buyer._prices) == set(exchange.price)
 
 
 def test_a_market_order_walks_the_book():
