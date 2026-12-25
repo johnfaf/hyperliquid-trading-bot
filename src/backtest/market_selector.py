@@ -40,7 +40,7 @@ def observe(closes, at):
                 efficiency=efficiency, cross=cross, momentum=momentum, factor=factor)
 
 
-def fit(labels, cutoff):
+def fit(labels, cutoff, *, minimum=MIN_TRADES):
     """Train from non-overlapping trades per source and coin, never unrealized P&L."""
     groups = defaultdict(list)
     latest = None
@@ -57,12 +57,12 @@ def fit(labels, cutoff):
         n = len(sample)
         mean = fsum(sample) / n
         # A deliberately conservative ranking adjustment, not a confidence interval.
-        score = mean - .5 * stdev(sample) / sqrt(n) if n >= MIN_TRADES else None
+        score = mean - .5 * stdev(sample) / sqrt(n) if n >= minimum else None
         estimates[key] = dict(n=n, mean_bps=mean, score_bps=score)
     return dict(cutoff=cutoff, last_exit=latest, estimates=estimates)
 
 
-def decide(row, arm, model=None):
+def decide(row, arm, model=None, *, minimum=MIN_TRADES, floor_bps=FLOOR_BPS):
     """One action or cash. Only a current candidate can win the comparison."""
     regime, momentum = row["regime"], row["momentum"]
     sma = "sma" if row["cross"] else None
@@ -86,11 +86,11 @@ def decide(row, arm, model=None):
     # Frozen cost test follows the fixed router; rolling selection can also
     # take a trend pullback crossover when it has enough recent evidence.
     choices = (fixed,) if arm == "cost" else (aligned, sma)
-    best, floor = None, FLOOR_BPS
+    best, floor = None, floor_bps
     for name in choices:
         if name:
             value = model["estimates"].get(regime + ":" + name, {})
             score = value.get("score_bps")
-            if value.get("n", 0) >= MIN_TRADES and score is not None and isfinite(score) and score >= floor:
+            if value.get("n", 0) >= minimum and score is not None and isfinite(score) and score >= floor:
                 best, floor = name, score
     return best

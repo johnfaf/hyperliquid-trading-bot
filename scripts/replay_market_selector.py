@@ -62,7 +62,7 @@ def route(observations, arm, start, models, frozen):
     return signals, actions
 
 
-def labels(prices, rates, observations, prior):
+def labels(prices, rates, observations, prior, *, by_coin=False):
     records = []
     for source in ("sma", "momentum"):
         signals, actions = route(observations, source, START, {}, None)
@@ -71,18 +71,19 @@ def labels(prices, rates, observations, prior):
             digest = sha256(json.dumps(trades, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
             if summary["net"] != prior["net"] or digest != prior["trace_sha256"]:
                 raise ValueError("prior long-only trade record changed")
-        records.extend(outcomes(trades, observations, actions))
+        records.extend(outcomes(trades, observations, actions, by_coin=by_coin))
     return records
 
 
-def outcomes(trades, observations, actions):
+def outcomes(trades, observations, actions, *, by_coin=False):
     for order in trades:
         if order["reason"] == "window_end":
             continue
         key = order["at"], order["coin"]
         yield dict(key=observations[key]["regime"] + ":" + actions[key],
                    at=order["at"], end=order["end"],
-                   net_bps=10000*order["net"]/(order["price"]*order["qty"]))
+                   net_bps=10000*order["net"]/(order["price"]*order["qty"]),
+                   **({"coin": order["coin"]} if by_coin else {}))
 
 
 def calibrate(records, start=TEST, end=END):

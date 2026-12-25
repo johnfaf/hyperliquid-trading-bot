@@ -1,0 +1,16 @@
+[Unit]
+Description=Independent BTC ETH SOL maker-first paper observations
+After=docker.service network-online.target
+Requires=docker.service
+ConditionPathExists=/var/lib/hyperliquid-execution-selector/study/registration.json
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/hyperliquid-execution-selector.env
+ExecStart=/usr/bin/docker run --rm --pull never --name hl-exec-select-public --read-only --no-healthcheck --cap-drop ALL --security-opt no-new-privileges --user ${RECORDER_UID} --pids-limit 64 --memory 512m --cpus 0.5 --tmpfs /tmp:rw,noexec,nosuid,size=16m --env OPENBLAS_NUM_THREADS=1 --mount type=bind,source=${RELEASE},target=${RELEASE},readonly --mount type=bind,source=/var/lib/hyperliquid-execution-selector/study,target=/study,readonly --mount type=bind,source=/var/lib/hyperliquid-execution-selector/study/records,target=/study/records --workdir ${RELEASE} --entrypoint python ${IMAGE} -B -E -s -m scripts.run_execution_selector tick --state /study
+TimeoutStartSec=145
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+UMask=0077
