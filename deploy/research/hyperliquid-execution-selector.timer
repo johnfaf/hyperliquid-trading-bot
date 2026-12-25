@@ -1,0 +1,11 @@
+[Unit]
+Description=Freeze maker-first decisions before minute five and settle complete days
+
+[Timer]
+OnCalendar=*-*-* *:01,03:19 UTC
+OnCalendar=*-*-* *:18:19 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

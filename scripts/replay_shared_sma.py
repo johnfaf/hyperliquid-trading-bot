@@ -1,12 +1,13 @@
 """Offline shared cash SMA24 crossover replay. No account or broker interface."""
 from argparse import ArgumentParser
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from math import floor, fsum
 from pathlib import Path
 
+from scripts.replay_pilot_execution import MAKE, passive
 from scripts.run_paper_pilot import HOUR, LOOKBACK, MAX_NOTIONAL, SPEC, STOP, TAKE_PROFIT
 from scripts.run_portfolio_regime import history
 from src.backtest.exit_protection import COSTS, STEP, settlements
@@ -19,6 +20,7 @@ YEAR = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
 END = int(datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp() * 1000)
 FEE = SPEC["taker_fee_bps"] / 10000
 SLIP = SPEC["slippage_bps_each_way"] / 10000
+CHASE = .002
 ARMS = {"fixed": MAX_NOTIONAL, "scaled": CAPITAL * MAX_NOTIONAL / SPEC["starting_cash"],
         "volatility": CAPITAL * MAX_NOTIONAL / SPEC["starting_cash"], "thirds": CAPITAL / 3}
 
@@ -53,16 +55,25 @@ def trigger(position, bar, at):
     return None, None
 
 
+def fees(p, exit_price):
+    if p.get("posted") == "filled":
+        return p["qty"] * (exit_price * FEE + p["price"] * MAKE)
+    return p["qty"] * (exit_price + p["price"]) * FEE
+
+
 def net(p, exit_price):
     return (p.get("side", 1) * p["qty"] * (exit_price - p["price"]) -
-            p["qty"] * (exit_price + p["price"]) * FEE - p["funding"])
+            fees(p, exit_price) - p["funding"])
 
 
-def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False):
+def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False, maker_depth=None):
     """A negative signal factor denotes a short. Reserve full notional on both sides."""
     cash = peak = CAPITAL
     max_dd = high_used = 0.
     positions, trades = {}, []
+    pending, attempts = {}, Counter()
+    if maker_depth is not None and not 0 < maker_depth <= 10:
+        raise ValueError("invalid post depth")
     missed = 0
     dd_at = None
 
@@ -76,12 +87,12 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
         p = positions.pop(c)
         pnl = net(p, value)
         trades.append(dict(**p, coin=c, exit=value, end=at, reason=reason, net=pnl,
-                           fees=p["qty"] * (value + p["price"]) * FEE,
+                           fees=fees(p, value),
                            gross=p.get("side", 1) * p["qty"] * (value - p["price"])))
         cash += pnl
 
     for t in range(start, end, STEP):
-        if not positions and t not in signals:
+        if not positions and not pending and t not in signals:
             continue
         # Pay funding on carried inventory, then process observable opening gaps
         # and expiries. Never recycle a later intrabar exit into the opening auction.
@@ -95,20 +106,53 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
                 raw, why = trigger(p, bar, t)
                 close(c, t, raw, why)
 
-        if t in signals:
-            if (len({c for c, _ in signals[t]}) != len(signals[t])
-                    or any(not 0 < abs(f) <= 1 for _, f in signals[t])):
+        if pending or t in signals:
+            batch = signals.get(t, [])
+            if (len({c for c, _ in batch}) != len(batch)
+                    or any(not 0 < abs(f) <= 1 for _, f in batch)):
                 raise ValueError("duplicate or invalid signal")
-            requested = [(c, f) for c, f in signals[t] if c not in positions]
+            requested = [(c, f) for c, f in batch if c not in positions and c not in pending]
             used = fsum(p["qty"] * p["price"] * (1 + FEE) for p in positions.values())
             equity = cash + fsum(net(p, liquidate(c, prices[c][t].open)) for c, p in positions.items())
             available = max(0., min(equity, cash, CAPITAL) - used)
-            budget = min(ARMS[arm], available / max(1, len(requested)) / (1 + FEE))
-            for c, factor in requested:
+            # Reserve before testing any fill. Never redistribute missed orders within a batch.
+            if arm == "adaptive":
+                available = max(0., min(available, .44 * equity - used))
+            reserved = fsum(order[1] for order in pending.values())
+            free = available / (1 + FEE)
+            shrink = min(1., free / reserved) if reserved else 1.
+            work = [(c, side, amount * shrink, orig, mid)
+                    for c, (side, amount, orig, mid) in pending.items()]
+            pending = {}
+            share = max(0., free - reserved) / max(1, len(requested))
+            for c, f in requested:
+                if arm == "adaptive":
+                    throttle = max(.25, min(1., 1 - (1 - equity / peak - .04) * 18.75))
+                    allocation = min(share, ARMS["thirds"] * abs(f) * throttle)
+                else:
+                    allocation = min(ARMS[arm], share) * (abs(f) if arm == "volatility" else 1.)
+                work.append((c, 1 if f > 0 else -1, allocation, t, None))
+            for c, side, allocation, orig, mid in work:
                 half, scale = COSTS[c]
-                side = 1 if factor > 0 else -1
                 entry = (prices[c][t].open + side * half) * (1 + side * slip)
-                allocation = budget * (abs(factor) if arm == "volatility" else 1.)
+                if maker_depth is not None:
+                    posted = "expired"
+                    if mid is None:
+                        mid = prices[c][t - STEP].close
+                        limit, posted = passive(prices[c], t, side, half, maker_depth)
+                        attempts[posted] += 1
+                        if posted == "expired":
+                            if t + STEP < end:
+                                pending[c] = (side, allocation, t, mid)
+                            else:
+                                missed += 1
+                            continue
+                        if posted == "filled":
+                            entry = limit
+                    if posted != "filled" and abs(entry / mid - 1) > CHASE:
+                        missed += 1
+                        attempts["chase_skip"] += 1
+                        continue
                 qty = floor(scale * allocation / entry) / scale
                 if qty * entry < 10:
                     missed += 1
@@ -117,8 +161,10 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
                                     stop=entry * (1 - side * STOP), target=entry * (1 + side * TAKE_PROFIT))
                 if side < 0:
                     positions[c]["side"] = side
+                if maker_depth is not None:
+                    positions[c].update(posted=posted, signal_at=orig)
                 used += qty * entry * (1 + FEE)
-            if requested and used > min(CAPITAL, cash) + 1e-5:
+            if used > min(CAPITAL, cash) + 1e-5 and (requested or work):
                 raise ValueError("unfunded entry")
             high_used = max(high_used, used)
 
@@ -126,6 +172,12 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
         for c, p in list(positions.items()):
             bar = prices[c][t]
             raw, why = trigger(p, bar, t)
+            if p.get("posted") == "filled" and p["at"] == t:
+                # OHLC cannot establish a favorable excursion *after* the fill.
+                # Charge any adverse breach, never bank a fill-bar target.
+                side = p.get("side", 1)
+                breached = bar.low <= p["stop"] if side > 0 else bar.high >= p["stop"]
+                raw, why = (p["stop"], "stop") if breached else (None, None)
             if p.get("side", 1) > 0:
                 good, bad = min(bar.high, p["target"]), max(bar.low, p["stop"])
             else:
@@ -142,7 +194,7 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
             max_dd, dd_at = drawdown, utc(t)
         if lower <= 0:
             raise ValueError("capital depleted")
-    if positions or abs(cash - CAPITAL - fsum(x["net"] for x in trades)) > 1e-5:
+    if positions or pending or abs(cash - CAPITAL - fsum(x["net"] for x in trades)) > 1e-5:
         raise ValueError("unreconciled portfolio")
     by_coin = {}
     for c in prices:
@@ -152,6 +204,10 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
                    trades=len(trades), wins=sum(r["net"] > 0 for r in trades), coins=by_coin,
                    both=sum(r["reason"] == "both_stop_first" for r in trades), skipped=missed,
                    **{k: fsum(r[k] for r in trades) for k in ("gross", "fees", "funding")})
+    if maker_depth is not None:
+        makers = [x for x in trades if x["posted"] == "filled"]
+        summary.update(attempts=dict(attempts), maker_fills=len(makers),
+                       fee_credit=fsum(x["qty"] * x["price"] * (FEE - MAKE) for x in makers))
     if abs(summary["gross"] - summary["fees"] - summary["funding"] - summary["net"]) > 1e-5:
         raise ValueError("costs did not reconcile")
     return summary, trades

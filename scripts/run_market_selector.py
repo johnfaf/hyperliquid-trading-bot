@@ -132,7 +132,7 @@ def evaluate(db, start, end):
     return dict(books=books, records=records, missed=missed, clean=not missed)
 
 
-def tick(db, reg, seed, instant):
+def tick(db, reg, seed, instant, *, trainer=fit, recorder=freeze, settle=evaluate):
     start, end = reg["start"], reg["end"]
     hour = instant // HOUR * HOUR
     if start <= hour < end and instant < hour+STEP:
@@ -148,9 +148,9 @@ def tick(db, reg, seed, instant):
                                    (boundary, boundary)).fetchone()[0]
                 settled = get(db, "score", prior) if prior is not None else None
                 additions = settled["records"] if settled and settled["clean"] else []
-                model = fit(seed["records"] + additions, boundary)
+                model = trainer(seed["records"] + additions, boundary)
                 put(db, "model", hour, model)
-            put(db, "decision", hour, freeze(hour, model, seed["frozen"]))
+            put(db, "decision", hour, recorder(hour, model, seed.get("frozen")))
         return
     days = db.execute("SELECT count(*) FROM log WHERE kind='score'").fetchone()[0]
     due = start + days * DAY
@@ -158,17 +158,17 @@ def tick(db, reg, seed, instant):
         data = market(due)
         with db:
             put(db, "market", due, data)
-            put(db, "score", due + DAY, evaluate(db, start, due + DAY))
+            put(db, "score", due + DAY, settle(db, start, due + DAY))
 
 
-def run(state, action, source=None):
+def run(state, action, source=None, *, setup=protocol, process=tick):
     folder, registration = state / "records", state / "registration.json"
     db_file, seed_file = folder / "ledger.sqlite", state / "seed.json"
     if action == "register":
         if source is None:
             raise ValueError("missing seed")
-        read(source, SEED)
-        reg = protocol(now())
+        reg = setup(now())
+        read(source, reg["seed"])
         state.mkdir(mode=0o700, exist_ok=False)
         folder.mkdir(mode=0o700)
         seed_file.write_bytes(source.read_bytes())
@@ -177,15 +177,16 @@ def run(state, action, source=None):
             db.execute("INSERT INTO registration VALUES(?)", (digest(reg),))
         registration.write_text(encode(reg))
     reg = json.loads(registration.read_bytes())
-    seed = read(seed_file, SEED)
-    if reg != protocol(reg["registered"]) or seed["cutoff"] != END:
+    expected_reg = setup(reg["registered"])
+    seed = read(seed_file, expected_reg["seed"])
+    if reg != expected_reg or seed["cutoff"] != END:
         raise ValueError("registration mismatch")
     mode = "rw" if action == "tick" else "ro"
     with closing(sqlite3.connect(db_file.as_uri() + "?mode=" + mode, uri=True)) as db:
         if db.execute("SELECT pin FROM registration").fetchall() != [(digest(reg),)]:
             raise ValueError("wrong ledger")
         if action == "tick":
-            tick(db, reg, seed, now())
+            process(db, reg, seed, now())
         captured, latest = db.execute("SELECT count(*),max(t) FROM log WHERE kind='decision'").fetchone()
         settled = db.execute("SELECT max(t) FROM log WHERE kind='score'").fetchone()[0]
         due = min(reg["end"], max(reg["start"], (now() - STEP) // HOUR * HOUR + HOUR))
