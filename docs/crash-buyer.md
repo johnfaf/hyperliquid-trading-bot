@@ -92,46 +92,32 @@ December 2026 is the only month nothing was tuned on. Up to the 24th, on one-min
 
 ## Run it
 
-The main bot runs it in the background, in an account of its own. There is nothing to start.
-
-To save the cost of a large server, run it alone. It needs no keys, about 80 MB of memory and
-two packages:
+One command installs it in a small Docker container of its own, on the server that runs the main bot
+or on any other. It holds no keys, uses about 80 MB of memory and does not touch the main bot.
 
 ```bash
-pip install requests numpy
+curl -fsSL https://raw.githubusercontent.com/johnfaf/hyperliquid-trading-bot/main/deploy/crash-buyer/install.sh | sudo bash
 ```
+
+It needs about six minutes to load prices, and starts again by itself after a crash or reboot. Run the
+command again to update. See how it is doing:
 
 ```bash
-python -m scripts.crash_buyer run
+sudo docker exec hyperliquid-crash-buyer python -m scripts.crash_buyer status
 ```
 
-It needs about six minutes after a start to load history. Keep it running with systemd, for example:
-
-```ini
-[Unit]
-Description=Crash buyer (paper)
-After=network-online.target
-
-[Service]
-WorkingDirectory=/opt/hyperliquid-trading-bot
-ExecStart=/usr/bin/python3 -m scripts.crash_buyer run --file /var/lib/crash-buyer/account.sqlite3
-StateDirectory=crash-buyer
-DynamicUser=yes
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
-```
-
-See how it is doing:
+Stop and remove it (its account stays in `/var/lib/hyperliquid-crash-buyer`):
 
 ```bash
-python -m scripts.crash_buyer status
+sudo docker rm -f hyperliquid-crash-buyer
 ```
 
-The account file sits beside the bot's database (`bot.db` gives `bot.crash_buyer.sqlite3`) unless
-`--file` says otherwise, so use the same `--file` for both commands. The off-host capture and VPS
-rollout backups include it. A new file starts a new account.
+The main bot runs the crash buyer too, once it is updated to a version that has it. That is a second
+account with the same trades, in a file beside its database (`bot.db` gives `bot.crash_buyer.sqlite3`),
+which the off-host capture and VPS rollout backups include. Keep one of the two.
+
+Without Docker, `pip install requests numpy` and `python -m scripts.crash_buyer run` do the same until
+you close the terminal. `--file` chooses the account file; a new file starts a new account.
 
 | Variable | Default | |
 |---|---|---|

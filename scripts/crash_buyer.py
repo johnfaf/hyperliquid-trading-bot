@@ -4,8 +4,8 @@
     python -m scripts.crash_buyer run       # Keep running; needs no keys and little memory
     python -m scripts.crash_buyer status
 
-The main bot already runs it in the background, so use this only on a small server that
-does not run the main bot.  See docs/crash-buyer.md.
+The main bot runs it in the background.  deploy/crash-buyer/install.sh sets it up on its own
+in a small container that restarts by itself.  See docs/crash-buyer.md.
 """
 from __future__ import annotations
 
