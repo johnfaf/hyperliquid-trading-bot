@@ -1,0 +1,359 @@
+"""The crash buyer buys only market-wide crashes, keeps honest books, and survives restarts and a silent exchange."""
+import math
+import sqlite3
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+import config
+from scripts import crash_buyer as command
+from scripts import strategy_check
+from src.backtest.simulator import DAY_MS, HOUR_MS
+from src.signals.crash_dips import Rule, dips, most_traded, normal_move, orders
+from src.trading.crash_buyer import CrashBuyer, path_for, status, take
+
+MINUTE = 60_000
+NOON = 20_000 * DAY_MS + 12 * HOUR_MS
+FEE = config.PAPER_TRADING_TAKER_FEE_BPS / 1e4
+
+
+class Exchange:
+    """Hyperliquid's answers.  Hourly returns alternate up and down by a coin's normal move."""
+
+    def __init__(self):
+        self.price = {"BTC": 100.0, "ETH": 10.0, "SOL": 1.0}
+        self.normal = {"BTC": 0.005, "ETH": 0.01, "SOL": 0.01}
+        self.funding, self.spread, self.depth, self.silent, self.asked = 0.0, 0.001, 1e9, set(), []
+
+    def get_all_mids(self):
+        return {} if "mids" in self.silent else {**self.price, "@1": 5.0}
+
+    def get_asset_contexts(self):
+        if "contexts" in self.silent:
+            return {}
+        return {c: {"day_volume": 1e6, "oracle_price": p, "funding": str(self.funding)} for c, p in self.price.items()}
+
+    def get_candles(self, coin, interval, start_time, end_time=None):
+        self.asked.append((coin, interval))
+        if coin in self.silent:
+            return []
+        if interval == "1m":
+            return [{"t": t, "c": str(self.price[coin]), "v": "1"} for t in range(start_time // MINUTE * MINUTE, start_time + HOUR_MS, MINUTE)]
+        return [{"t": t, "c": str(100 * math.exp(self.normal[coin] * (i % 2))), "v": "10"}
+                for i, t in enumerate(range(start_time, end_time, HOUR_MS))]
+
+    def get_l2_book(self, coin):
+        if "book" in self.silent:
+            return None
+        price = self.price[coin]
+        return {"levels": [[{"px": str(price * (1 - self.spread)), "sz": str(self.depth)}],
+                           [{"px": str(price * (1 + self.spread)), "sz": str(self.depth)}]]}
+
+
+def run(buyer, start, minutes, calls=3):
+    for t in range(start, start + minutes * MINUTE, MINUTE):
+        for second in range(calls):
+            buyer.tick(t + second * 1_000)
+    return start + minutes * MINUTE
+
+
+@pytest.fixture
+def exchange():
+    return Exchange()
+
+
+@pytest.fixture
+def open_account(tmp_path, exchange):
+    """A buyer that has loaded its history and watched an hour of calm prices, and the time that is now."""
+    def start(**rule):
+        buyer = CrashBuyer(tmp_path / "account.sqlite3", 2_000.0, Rule(**rule), exchange)
+        with sqlite3.connect(buyer.path) as db:
+            db.execute("UPDATE account SET started_ms = ?, funded_hour = ?", (NOON, NOON // HOUR_MS))
+        return buyer, run(buyer, NOON, 5, calls=6)
+    return start
+
+
+def crash(exchange, btc=0.98, eth=0.90, sol=0.90):
+    exchange.price = {"BTC": 100.0 * btc, "ETH": 10.0 * eth, "SOL": 1.0 * sol}
+
+
+def trades(buyer):
+    return status(buyer.path)["trades"]
+
+
+# --- the rule -----------------------------------------------------------------------------
+
+def test_a_normal_move_is_the_spread_of_hourly_returns():
+    closes = 100 * np.exp(0.01 * (np.arange(720) % 2))
+    assert normal_move(closes) == pytest.approx(0.01, rel=1e-3)
+    closes[::3] = np.nan   # Leaves about 240 pairs of neighbouring hours
+    assert normal_move(closes) == pytest.approx(0.01, rel=1e-2)
+    assert math.isnan(normal_move(closes[:200]))
+
+
+def test_a_dip_is_measured_from_the_average_of_the_last_hour():
+    closes = np.r_[np.full(59, 100.0), 90.0]
+    assert dips(closes, 60)[-1] == pytest.approx(90 / (5_990 / 60) - 1)
+    assert np.isnan(dips(closes, 60)[:-1]).all() and np.isnan(dips(closes[1:], 60)).all()
+
+    closes[:5] = np.nan
+    assert dips(closes, 60)[-1] == pytest.approx(90 / (5_490 / 55) - 1)
+    closes[5] = np.nan     # Too little of the hour is known
+    assert np.isnan(dips(closes, 60)[-1])
+
+
+def test_coins_are_ranked_by_a_typical_day_not_a_busy_one():
+    volume = {"steady": [5.0] * 30, "spike": [1.0] * 29 + [1e9], "new": [99.0] * 13, "PAXG": [99.0] * 30,
+              "gaps": [np.nan] * 10 + [4.0] * 20}
+    assert most_traded(volume, 3) == ["steady", "gaps", "spike"]
+    assert most_traded(volume, 1) == ["steady"]
+
+
+@pytest.fixture(scope="module")
+def past():
+    """40 days of 5-minute history: day 35 is a market-wide crash, day 37 a crash of ETH alone.
+
+    NEW is listed on day 22, so on day 35 it has only traded for 13 full days.
+    """
+    rng, bars = np.random.default_rng(3), 288 * 40
+    out = {}
+    for coin in ("BTC", "ETH", "NEW"):
+        returns = rng.normal(0, 0.001, bars)
+        if coin == "ETH":
+            returns[288 * 37 + 100] -= 0.2
+        returns[288 * 35 + 100] -= 0.05 if coin == "BTC" else 0.2
+        close = 100 * np.exp(np.cumsum(returns))
+        open_ = np.r_[100, close[:-1]]
+        settled = np.arange(0, bars * 300_000, 8 * HOUR_MS)
+        listed = 288 * 22 if coin == "NEW" else 0
+        out[coin] = SimpleNamespace(
+            time=np.arange(bars)[listed:] * 300_000, open=open_[listed:], close=close[listed:],
+            high=np.maximum(open_, close)[listed:], low=np.minimum(open_, close)[listed:],
+            volume=np.full(bars - listed, 50.0 if coin == "BTC" else 5.0),
+            funding_time=settled, funding_rate=np.zeros(len(settled)))
+    return out
+
+
+def test_history_signals_only_when_the_whole_market_falls(past):
+    found = orders(past)
+    crash_bar_closes = (288 * 35 + 101) * 300_000
+
+    assert {o.time // DAY_MS for o in found} == {35} and "NEW" not in {o.coin for o in found}
+    assert min(o.time for o in found if o.coin == "ETH") == crash_bar_closes
+    assert {(o.side, o.fraction, o.exits.max_hold_ms) for o in found} == {(1, 0.025, DAY_MS)}
+    with pytest.raises(ValueError, match="needs BTC"):
+        orders({"ETH": past["ETH"]})
+
+
+def test_history_signals_do_not_depend_on_what_came_later(past):
+    cut = (288 * 35 + 101) * 300_000
+    changed = {}
+    for coin, h in past.items():   # From the crash on: wild prices, and ETH suddenly trades the most
+        later = h.time >= cut
+        wild = np.where(later & (h.time // HOUR_MS % 2 == 0), 1.5, 1.0)
+        changed[coin] = SimpleNamespace(time=h.time, close=h.close * wild,
+                                        volume=np.where(later, 1.0 if coin == "BTC" else 1e9, h.volume))
+    for rule in (Rule(), Rule(coins=1)):
+        assert [o for o in orders(changed, rule) if o.time <= cut] == [o for o in orders(past, rule) if o.time <= cut]
+    assert "ETH" in {o.coin for o in orders(past)} and "ETH" not in {o.coin for o in orders(past, Rule(coins=1))}
+
+
+def test_the_strategy_check_can_judge_it(past, tmp_path, capsys):
+    for coin, history in past.items():
+        np.savez(tmp_path / f"{coin}.npz", **vars(history))
+    assert strategy_check.main(["run", "--folder", str(tmp_path), "--strategies", "crash_buyer", "--runs", "20"]) == 0
+    printed = capsys.readouterr().out
+    assert "3 coins, 5m signals" in printed and "crash_buyer" in printed
+
+
+# --- the paper account --------------------------------------------------------------------
+
+def test_buys_a_market_wide_crash_and_sells_a_day_later(open_account, exchange):
+    buyer, now = open_account()
+    exchange.funding = 0.0001
+    crash(exchange, sol=0.96)          # SOL falls 4 normal moves, not 6
+
+    now = run(buyer, now, 3)
+    (trade,) = trades(buyer)
+    assert trade["coin"] == "ETH" and trade["opened_ms"] == now - 3 * MINUTE
+    assert trade["quantity"] * trade["entry"] == pytest.approx(50.0)
+    assert trade["entry"] == pytest.approx(9.0 * 1.001) and trade["entry_mid"] == pytest.approx(9.0)
+
+    exchange.price["ETH"] = 9.9
+    run(buyer, now, 24 * 60)
+    (trade,) = trades(buyer)
+    assert trade["closed_ms"] == trade["opened_ms"] + DAY_MS
+    sold = 9.9 * 0.999
+    gross = trade["quantity"] * (sold - trade["entry"])
+    fees = FEE * trade["quantity"] * (sold + trade["entry"])
+    funding = 24 * 0.0001 * 9.9 * trade["quantity"]
+    assert trade["net"] == pytest.approx(gross - fees - funding)
+    after = status(buyer.path)
+    assert after["cash"] == pytest.approx(2_000 + trade["net"]) and after["value"] == pytest.approx(after["cash"])
+    assert (after["closed"], after["open"], after["won"], after["crash_days"]) == (1, 0, 1, 1)
+    assert after["average"] == pytest.approx(trade["net"] / 50) and after["book_cost"] == pytest.approx(0.001)
+
+
+def test_leaves_a_coin_that_crashes_alone(open_account, exchange):
+    buyer, now = open_account()
+    crash(exchange, btc=0.995)
+    run(buyer, now, 30)
+    assert trades(buyer) == []
+
+
+def test_holds_one_position_per_coin_and_no_more_than_the_rule_allows(open_account, exchange):
+    buyer, now = open_account()
+    crash(exchange)
+    now = run(buyer, now, 5)                                   # Prices stay low enough to buy throughout
+    assert sorted(t["coin"] for t in trades(buyer)) == ["ETH", "SOL"]
+
+    full = CrashBuyer(buyer.path.with_name("full.sqlite3"), rule=Rule(coins=1), feed=exchange)
+    full.coins, full.moves, full._prices = ["ETH", "SOL"], buyer.moves, buyer._prices
+    run(full, now, 1)
+    assert len(trades(full)) == 1
+
+
+def test_tries_again_when_the_order_book_is_missing_or_thin(open_account, exchange):
+    buyer, now = open_account()
+    crash(exchange)
+    exchange.silent = {"book"}
+    now = run(buyer, now, 1)
+    exchange.silent, exchange.depth = set(), 0.001
+    now = run(buyer, now, 1)
+    assert trades(buyer) == []
+
+    exchange.depth = 1e9
+    run(buyer, now, 1)
+    assert {t["coin"] for t in trades(buyer)} == {"ETH", "SOL"}
+
+
+def test_a_restart_keeps_positions_and_does_not_buy_them_twice(open_account, exchange, tmp_path):
+    buyer, now = open_account()
+    crash(exchange)
+    now = run(buyer, now, 2)
+    before = trades(buyer)
+
+    again = CrashBuyer(buyer.path, 9_999.0, feed=exchange)     # The balance is only for a new account
+    now = run(again, now, 10, calls=6)
+    assert trades(again) == before and status(again.path)["start"] == 2_000
+
+    late = before[0]["due_ms"] + 3 * HOUR_MS                   # Down when the position was due
+    run(CrashBuyer(buyer.path, feed=exchange), late, 1)
+    assert all(t["closed_ms"] == late for t in trades(buyer))
+
+
+def test_two_copies_on_one_account_do_not_both_trade(open_account, exchange):
+    buyer, now = open_account()
+    crash(exchange)
+    now = run(buyer, now, 1)
+    due, book = trades(buyer)[0]["due_ms"], exchange.get_l2_book
+    twin = CrashBuyer(buyer.path, feed=Exchange())
+
+    def meanwhile(coin):   # The other copy wakes up while this one is selling
+        twin.tick(due + 1)
+        return book(coin)
+    exchange.get_l2_book = meanwhile
+    buyer.tick(due)
+    sold = trades(buyer)
+    assert len(sold) == 2 and all(t["closed_ms"] == due for t in sold)
+    assert status(buyer.path)["cash"] == pytest.approx(2_000 + sum(t["net"] for t in sold))
+
+
+def test_funding_is_paid_for_every_hour_even_after_a_failed_request(open_account, exchange):
+    buyer, now = open_account()
+    crash(exchange, sol=1.0)
+    exchange.funding = 0.001
+    now = run(buyer, now, 1)
+    exchange.silent = {"contexts"}
+    now = run(buyer, now, 130)                                 # Two hours pass without an answer
+    assert trades(buyer)[0]["funding"] == 0
+    exchange.silent = set()
+    run(buyer, now, 1)
+    (trade,) = trades(buyer)
+    assert trade["funding"] == pytest.approx(2 * 0.001 * 9.0 * trade["quantity"])
+
+
+def test_loss_limits_halve_the_size_and_then_stop_for_good(open_account, exchange):
+    buyer, now = open_account(fraction=0.5)
+    crash(exchange, sol=1.0)                                   # ETH takes half of the account at 9
+    now = run(buyer, now, 1)
+    exchange.price["ETH"] = 6.0
+    now = run(buyer, now, 60)
+    down_17 = status(buyer.path)
+    assert down_17["value"] / 2_000 == pytest.approx(0.83, abs=0.005) and down_17["size"] == 0.5
+
+    crash(exchange, btc=0.965, eth=0.6, sol=0.5)
+    now = run(buyer, now, 1)
+    assert trades(buyer)[-1]["coin"] == "SOL"
+    assert trades(buyer)[-1]["quantity"] * trades(buyer)[-1]["entry"] == pytest.approx(0.25 * 2_000 * 0.83, rel=0.01)
+
+    exchange.price.update(ETH=3.0, SOL=0.4)
+    now = run(buyer, now, 61)
+    stopped = status(buyer.path)
+    assert stopped["stopped_ms"] and stopped["open"] == 0
+    crash(exchange, btc=0.9, eth=0.1, sol=0.1)
+    run(buyer, now, 5)
+    assert len(trades(buyer)) == 2
+
+
+def test_a_silent_exchange_is_not_a_crash(open_account, exchange):
+    buyer, now = open_account()
+    exchange.silent = {"mids"}
+    now = run(buyer, now, 10)
+    exchange.silent = {"BTC", "ETH", "SOL"}                    # Prices are back, but the gap cannot be filled yet
+    crash(exchange)
+    now = run(buyer, now, 5)
+    assert trades(buyer) == []
+
+
+def test_history_is_asked_for_again_and_unknown_coins_are_left_out(tmp_path, exchange):
+    exchange.silent = {"BTC", "SOL"}
+    buyer = CrashBuyer(tmp_path / "account.sqlite3", feed=exchange)
+    now = run(buyer, NOON, 10)
+    assert buyer.coins == []
+    assert exchange.asked.count(("SOL", "1h")) == 5 and exchange.asked.count(("ETH", "1h")) == 1
+
+    exchange.silent = {"SOL"}
+    run(buyer, now, 5)
+    assert sorted(buyer.coins) == ["BTC", "ETH"]
+
+
+def test_a_market_order_walks_the_book():
+    asks = [{"px": "10", "sz": "2"}, {"px": "11", "sz": "10"}]
+    assert take(asks, dollars=20) == (10, 2)
+    price, quantity = take(asks, dollars=42)
+    assert quantity == pytest.approx(4) and price == pytest.approx(10.5)
+    assert take(asks, quantity=4) == (pytest.approx(10.5), pytest.approx(4))
+    assert take(asks, quantity=13) is None and take([], dollars=1) is None
+
+
+# --- running it ---------------------------------------------------------------------------
+
+def test_status_command(open_account, exchange, capsys):
+    buyer, now = open_account()
+    with pytest.raises(SystemExit, match="no account"):
+        command.main(["status", "--file", str(buyer.path) + ".missing"])
+    with pytest.raises(SystemExit, match="at least 1,200"):
+        command.main(["run", "--file", str(buyer.path), "--balance", "500"])
+    crash(exchange, sol=1.0)
+    run(buyer, now, 24 * 60 + 2)
+    assert command.main(["status", "--file", str(buyer.path)]) == 0
+    printed = capsys.readouterr().out
+    assert "1 finished trades on 1 crash days, 0 open" in printed
+    assert "NOT RUNNING" in printed and "buying starts at -1.00%" in printed
+
+
+def test_the_bot_starts_it_unless_it_is_turned_off(monkeypatch):
+    import main
+
+    monkeypatch.setattr(main.health_registry, "register", lambda *args, **kwargs: None)
+    for enabled in (True, False):
+        monkeypatch.setattr(config, "CRASH_BUYER_ENABLED", enabled)
+        bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
+        started = {}
+        bot.task_runner = SimpleNamespace(register=lambda name, target, **kwargs: started.update({name: target}))
+        bot.container = SimpleNamespace(polymarket=None, options_scanner=None)
+        bot._register_background_tasks()
+        assert ("bg-crash-buyer" in started) is ("bg-crash-buyer" in bot._startup_background_task_names) is enabled
+    assert path_for().exists() and str(path_for()).endswith(".crash_buyer.sqlite3")

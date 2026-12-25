@@ -61,6 +61,7 @@ SQLITE_ONLY_MODULE_TABLES = {
     "trading/order_journal.py": {"orders", "fills", "pauses"},  # per-account execution journal
     "trading/paper_emergency_exit.py": {"paper_exits"},  # independent drill SQLite file, not the bot database
     "trading/stock_evidence.py": {"stock_cycles", "stock_cycle_attempts", "stock_daily_signal_inputs"},  # stock-only journal
+    "trading/crash_buyer.py": {"account", "trades", "equity"},  # sibling .crash_buyer.sqlite3
     "trading/stock_intraday_pilot.py": {"stock_orb_plans"},  # separate paper-only protection plans
     "trading/equity_risk.py": {"account_equity_samples"},  # account-scoped SQLite risk sidecar
     "trading/paper_funding.py": {"paper_oracle_samples", "paper_funding_rates"},  # public settlement sidecar
