@@ -122,7 +122,10 @@ The signal pipeline is deliberately aggressive: of the ~900 strategies generated
 │   ├── backtest/
 │   │   ├── backtester.py            # Event-driven backtester
 │   │   ├── backtest_engine.py       # Core backtest engine
-│   │   ├── candle_backtester.py     # Candle-based replay
+│   │   ├── simulator.py             # The shared market simulator: fills, exits, costs, funding
+│   │   ├── strategy_check.py        # Pass/fail verdict for strategies and arena agents
+│   │   ├── history.py               # Verified 5m price and funding history
+│   │   ├── candle_backtester.py     # Candle strategies, run through the simulator
 │   │   ├── data_fetcher.py          # Historical data fetcher
 │   │   ├── replay/                  # Deterministic full-pipeline replay harness
 │   │   └── monte_carlo.py           # Monte Carlo stress testing
@@ -165,6 +168,10 @@ python -m src.backtest.backtester --all-golden --sweep           # Parameter swe
 python -m src.backtest.backtester --all-golden --stop-loss 0.03 # Custom SL
 python -m src.backtest.backtester --list-experiments             # List past experiments
 python -m src.backtest.backtester --show-experiment <id>         # View past run
+
+# Does a strategy or arena agent have an edge? See docs/strategy-check.md
+python -m scripts.strategy_check download --from 2024-01 --to 2026-11
+python -m scripts.strategy_check run --strategies all,agents --holdout 2025-12-24
 
 # Diagnostic tools
 python scripts/seed_and_replay.py              # Seed sample data + backtest
