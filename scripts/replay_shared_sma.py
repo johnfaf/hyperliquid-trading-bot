@@ -66,7 +66,8 @@ def net(p, exit_price):
             fees(p, exit_price) - p["funding"])
 
 
-def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False, maker_depth=None):
+def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False, maker_depth=None,
+             maker_policy=None):
     """A negative signal factor denotes a short. Reserve full notional on both sides."""
     cash = peak = CAPITAL
     max_dd = high_used = 0.
@@ -137,6 +138,10 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
                     dd = 1 - equity / peak
                     throttle = max(.25, min(1., 1 - (dd - .03) * .75 / .04))
                     allocation = min(share, ARMS["thirds"] * abs(f) * throttle)
+                elif arm == "dynamic":
+                    dd = 1 - equity / peak
+                    throttle = max(.30, min(1., 1 - (dd - .03) * .70 / .05))
+                    allocation = min(share, ARMS["thirds"] * abs(f) * throttle)
                 else:
                     allocation = min(ARMS[arm], share) * (abs(f) if arm == "volatility" else 1.)
                 work.append((c, 1 if f > 0 else -1, allocation, t, None))
@@ -147,7 +152,14 @@ def simulate(prices, rates, signals, start, end, arm, slip=SLIP, *, hourly=False
                     posted = "expired"
                     if mid is None:
                         mid = prices[c][t - STEP].close
-                        limit, posted = passive(prices[c], t, side, half, maker_depth)
+                        if maker_policy is None:
+                            limit, posted = passive(prices[c], t, side, half, maker_depth)
+                        else:
+                            limit, posted = maker_policy(c, t, side, allocation, maker_depth)
+                            if posted not in ("filled", "expired", "rejected"):
+                                attempts[posted] += 1
+                                missed += 1
+                                continue
                         attempts[posted] += 1
                         if posted == "expired":
                             if t + STEP < end:

@@ -1,0 +1,12 @@
+[Unit]
+Description=Measure prior flow, freeze allocations and record opening depth
+
+[Timer]
+OnCalendar=*-*-* *:01,03:06 UTC
+OnCalendar=*-*-* *:04,54:27 UTC
+OnCalendar=*-*-* *:24:37 UTC
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -14,8 +14,9 @@ NOTIONAL = 10000 / 3
 class Sample:
     """Freeze top of book at a preset time, then accumulate deduplicated opposing trades."""
 
-    def __init__(self, start):
+    def __init__(self, start, *, extended=False):
         self.start = start
+        self.extended = extended
         self.end = start + INTERVAL
         self.quotes = {}
         self.latest = {}
@@ -64,6 +65,8 @@ class Sample:
             name = "bid" if buy else "ask"
             v = self.volume[c]
             v["prints"] += 1
+            if self.extended:
+                v["sell" if buy else "buy"] += px * qty
             if px == limit:
                 v[name + "_at"] += qty * limit
             elif (px < limit if buy else px > limit):
@@ -82,19 +85,23 @@ class Sample:
             v = self.volume[c]
             rows[c] = dict(status="observed", venue=quote[0], received=quote[1],
                            max_gap_ms=self.silence[c], prints=v["prints"])
+            if self.extended:
+                rows[c].update(buy=v["buy"], sell=v["sell"])
             for i, side in enumerate(("bid", "ask")):
                 queue, same, beyond = quote[4+i], v[side+"_at"], v[side+"_through"]
                 rows[c][side] = dict(limit=quote[2+i], ahead_usd=queue, at_usd=same, through_usd=beyond,
                                      supported=beyond >= NOTIONAL or same >= queue + NOTIONAL)
+                if self.extended:
+                    rows[c][side]["depth_usd"] = quote[6+i]
         return dict(start=self.start, end=self.end, quotes=rows, orders_enabled=False)
 
 
-def capture(start):
+def capture(start, *, extended=False):
     import websocket
 
     if not 0 < start - now() <= 60000:
         raise ValueError("require a future probe boundary within one minute")
-    sample = Sample(start)
+    sample = Sample(start, extended=extended)
     ws = websocket.create_connection("wss://api.hyperliquid.xyz/ws", timeout=6)
     try:
         ws.settimeout(2)
