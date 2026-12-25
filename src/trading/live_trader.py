@@ -29,6 +29,7 @@ import json
 import copy
 import math
 import random
+import sqlite3
 import threading
 from collections import defaultdict, deque
 from contextvars import ContextVar
@@ -412,7 +413,9 @@ class LiveTrader:
         self._entry_metrics: Dict[str, int] = defaultdict(int)
 
         # Track realized PnL from closed positions for daily loss enforcement
-        self._last_known_positions: Dict[str, Dict] = {}  # coin -> position snapshot
+        # coin -> normalized position from the latest successful fetch.  Used to
+        # keep closing in an emergency when the info API stops answering.
+        self._last_known_positions: Dict[str, Dict] = {}
         self._recent_live_fill_trades: List[Dict[str, Any]] = []
         self._live_recent_loss_guard_enabled = bool(
             getattr(config, "LIVE_RECENT_LOSS_GUARD_ENABLED", True)
@@ -474,6 +477,8 @@ class LiveTrader:
         # Price sanity state (instance-level; class-level cache leaks across traders).
         self._price_history: Dict[str, float] = {}  # coin -> last known good mid
         self._price_seed_candidates: Dict[str, float] = {}  # coin -> untrusted first sample
+        # coin -> (rejected price, monotonic time first seen), awaiting confirmation
+        self._price_rebase_candidates: Dict[str, Tuple[float, float]] = {}
 
         # Daily-PnL refresh resilience: a single transient userFills failure
         # used to trip the sticky kill switch immediately, which then blocked
@@ -2449,13 +2454,6 @@ class LiveTrader:
                 if abs(size) > 0 and coin:
                     side = "long" if size > 0 else "short"
                     active_coins.append(coin)
-                    self._last_known_positions[coin] = {
-                        "coin": coin,
-                        "side": side,
-                        "size": abs(size),
-                        "entry_price": entry_px,
-                        "unrealized_pnl": unrealized_pnl,
-                    }
                     logger.info(
                         f"EXISTING POSITION found: {side.upper()} {coin} "
                         f"size={abs(size)} entry=${entry_px:,.2f} "
@@ -2851,6 +2849,13 @@ class LiveTrader:
                 tp_price = entry_price * (1 - tp_pct)
 
             coin_legs = legs_by_coin.get(coin, {"sl": [], "tp": []})
+            # A break-even or trailing stop sits beyond entry, so only the market
+            # can say whether it still protects.  Look the price up only then.
+            locks_profit = any(
+                leg["trigger_px"] is not None
+                and (leg["trigger_px"] >= entry_price if side == "long" else leg["trigger_px"] <= entry_price)
+                for leg in coin_legs["sl"]
+            )
             valid_sl, invalid_sl = self._split_valid_legs(
                 coin_legs["sl"],
                 leg_kind="sl",
@@ -2858,6 +2863,7 @@ class LiveTrader:
                 protect_side=protect_side,
                 entry_price=entry_price,
                 position_size=size,
+                market_price=self._get_mid_price(coin) if locks_profit else None,
             )
             valid_tp, invalid_tp = self._split_valid_legs(
                 coin_legs["tp"],
@@ -2898,8 +2904,10 @@ class LiveTrader:
             # Cancel duplicates beyond the first valid leg in each bucket.
             for bucket in (valid_sl, valid_tp):
                 if len(bucket) > _MAX_PROTECTIVE_ORDERS_PER_LEG:
-                    # Keep the newest (highest oid) as canonical, cancel the rest.
-                    bucket.sort(key=lambda leg: int(leg.get("oid", 0)))
+                    # Keep the tightest stop, or the newest (highest oid) among
+                    # equals and for targets, as canonical.  Cancel the rest.
+                    direction = 0 if bucket is valid_tp else (1 if side == "long" else -1)
+                    bucket.sort(key=lambda leg: (direction * leg["trigger_px"], int(leg.get("oid") or 0)))
                     excess = bucket[:-_MAX_PROTECTIVE_ORDERS_PER_LEG]
                     for dup in excess:
                         oid = dup.get("oid")
@@ -3333,6 +3341,7 @@ class LiveTrader:
         protect_side: str,
         entry_price: float,
         position_size: float,
+        market_price: Optional[float] = None,
     ) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         return _legs_split_valid(
             legs,
@@ -3341,6 +3350,7 @@ class LiveTrader:
             protect_side=protect_side,
             entry_price=entry_price,
             position_size=position_size,
+            market_price=market_price,
         )
 
     def _cancel_protective_orders(self, coin: str) -> int:
@@ -3379,6 +3389,32 @@ class LiveTrader:
                 logger.warning("Skipping protective order with non-integer oid for %s: %s", coin, order)
         return oids
 
+    @staticmethod
+    def _tightest_stop(side: str, *stops: Optional[float]) -> Optional[float]:
+        """The stop closest to locking in profit: highest for a long, lowest for a short."""
+        usable = [stop for stop in stops if stop and stop > 0]
+        if not usable:
+            return None
+        return max(usable) if side == "long" else min(usable)
+
+    def _resting_stop_price(self, coin: str, side: str) -> Optional[float]:
+        """Tightest stop now resting on the exchange for this position, if any.
+
+        Raises when open orders cannot be read: replacing a stop without knowing
+        the current one could loosen it.
+        """
+        # The caller has just force-refreshed this view; reuse it.
+        open_orders = self.get_open_orders()
+        if open_orders is None:
+            raise RuntimeError("open_orders_unavailable")
+        protect_side = "sell" if side == "long" else "buy"
+        legs = (self._classify_protective_leg(order) for order in open_orders)
+        return self._tightest_stop(side, *(
+            leg["trigger_px"] for leg in legs
+            if leg and leg["leg"] == "sl" and leg["reduce_only"]
+            and leg["side"] == protect_side and leg["coin"].upper() == coin
+        ))
+
     def _cancel_protective_order_oids(self, coin: str, oids: set[int]) -> int:
         """Cancel a known set of protective orders without touching newly placed replacements."""
         cancelled = 0
@@ -3402,10 +3438,26 @@ class LiveTrader:
         take_profit: Optional[float] = None,
         metadata_updates: Optional[Dict[str, Any]] = None,
     ) -> None:
+        """Record live risk levels on the shadow trades, best effort.
+
+        The exchange orders are already placed or cancelled by now.  A database
+        failure here must not abort exits for the remaining positions.
+        """
         metadata_updates = dict(metadata_updates or {})
         if not trades:
             return
+        try:
+            self._write_shadow_trade_risk_levels(trades, stop_loss, take_profit, metadata_updates)
+        except Exception as exc:
+            logger.error("Could not record live risk levels; continuing risk management: %s", exc)
 
+    def _write_shadow_trade_risk_levels(
+        self,
+        trades: List[Dict[str, Any]],
+        stop_loss: Optional[float],
+        take_profit: Optional[float],
+        metadata_updates: Dict[str, Any],
+    ) -> None:
         with db.get_connection() as conn:
             for trade in trades:
                 trade_id = trade.get("id")
@@ -3832,6 +3884,16 @@ class LiveTrader:
             live_state = dict(policy.get("live_risk_state", {}) or {})
             prior_sl = self._coerce_float(live_state.get("stop_loss"), 0.0)
             prior_tp = self._coerce_float(live_state.get("take_profit"), 0.0)
+            # desired_sl is recomputed from entry every cycle, so on its own it
+            # follows price back down.  A stop may only tighten.  The record is
+            # trusted only for this position; an older one can share the trade.
+            if math.isclose(
+                self._coerce_float(live_state.get("entry_price"), 0.0), entry_price, rel_tol=1e-4,
+            ):
+                held_sl = self._tightest_stop(side, desired_sl, prior_sl)
+                if held_sl != desired_sl:
+                    desired_sl = held_sl
+                    risk_event = str(live_state.get("event") or risk_event)
             sl_unchanged = prior_sl > 0 and math.isclose(prior_sl, desired_sl, rel_tol=0.0, abs_tol=max(entry_price * 0.0005, 1e-8))
             tp_unchanged = prior_tp > 0 and math.isclose(prior_tp, desired_tp, rel_tol=0.0, abs_tol=max(entry_price * 0.0005, 1e-8))
             if sl_unchanged and tp_unchanged:
@@ -3840,6 +3902,8 @@ class LiveTrader:
 
             try:
                 stale_protective_oids = self._protective_order_oids(coin)
+                # The exchange is the authority on the stop we are about to replace.
+                desired_sl = self._tightest_stop(side, desired_sl, self._resting_stop_price(coin, side))
                 sl_result, tp_result, attempts = self._place_protective_orders_with_retries(
                     coin,
                     close_side,
@@ -3876,6 +3940,7 @@ class LiveTrader:
                         "risk_event": risk_event,
                         "live_risk_state": {
                             "event": risk_event,
+                            "entry_price": round(entry_price, 8),
                             "stop_loss": round(desired_sl, 8),
                             "take_profit": round(desired_tp, 8),
                             "current_r": round(current_r, 4),
@@ -4395,6 +4460,60 @@ class LiveTrader:
 
         return None
 
+    def _exit_reference_price(self, coin: str, side: str) -> Optional[float]:
+        """Price for a reduce-only close, available whenever any price is.
+
+        The sanity check protects entries from corrupt data.  It must not block
+        an exit: a reduce-only IOC cannot add exposure and fills at the book, so
+        the worst a wrong reference can do is miss or loosen the slippage cap.
+        When the price is rejected we therefore use whichever of the fresh price
+        and the last accepted one is more likely to fill for this side.
+        """
+        mid = self._get_mid_price(coin)
+        if mid:
+            return mid
+
+        candidates = []
+        try:
+            mids = self.api_manager.post(
+                {"type": "allMids"}, priority=Priority.CRITICAL, retries=1, timeout=5, force_fresh=True,
+            )
+            candidates.append(float((mids or {}).get(coin) or 0))
+        except Exception as exc:
+            logger.error("Fresh exit price unavailable for %s: %s", coin, exc)
+        candidates.append(float(self._price_history.get(coin) or 0))
+        candidates = [price for price in candidates if math.isfinite(price) and price > 0]
+        if not candidates:
+            return None
+        price = max(candidates) if self._normalize_order_side(side) == "buy" else min(candidates)
+        logger.critical(
+            "Closing %s with unconfirmed reference price %.6f (candidates=%s); exits are not "
+            "blocked by the price sanity check.",
+            coin, price, candidates,
+        )
+        return price
+
+    # A rejected price becomes the new level only when a second sample agrees.
+    # The gap must exceed the 5s allMids cache, or one bad response could
+    # confirm itself; the maximum age keeps unrelated glitches from pairing up.
+    _PRICE_REBASE_MIN_GAP_S = 10.0
+    _PRICE_REBASE_MAX_AGE_S = 900.0
+
+    def _confirm_price_rebase(self, coin: str, price: float) -> bool:
+        """True once two independent samples agree on a level the guard rejected."""
+        now = time.monotonic()
+        candidate = self._price_rebase_candidates.get(coin)
+        if candidate:
+            first_price, seen_at = candidate
+            age = now - seen_at
+            if abs(price - first_price) / first_price <= 0.05 and age <= self._PRICE_REBASE_MAX_AGE_S:
+                if age < self._PRICE_REBASE_MIN_GAP_S:
+                    return False
+                self._price_rebase_candidates.pop(coin, None)
+                return True
+        self._price_rebase_candidates[coin] = (price, now)
+        return False
+
     def _validate_price(self, coin: str, price: float) -> bool:
         """
         Validate that a price is reasonable.
@@ -4402,7 +4521,8 @@ class LiveTrader:
         Rejects:
         - Zero, negative, NaN, Infinity
         - Prices that deviate >10% from the last known good price
-          (protects against corrupt API responses)
+          (protects against corrupt API responses), until a second,
+          independent sample confirms the new level
         - First-sample baseline poisoning after restart (requires two
           reasonably-close samples before trusting the initial baseline)
 
@@ -4421,6 +4541,13 @@ class LiveTrader:
         if last_good and last_good > 0:
             deviation = abs(price - last_good) / last_good
             if deviation > 0.10:  # >10% move since last check
+                if self._confirm_price_rebase(coin, price):
+                    logger.warning(
+                        "Price level for %s moved %.1f%% and was confirmed by a second sample: %.6f -> %.6f",
+                        coin, deviation * 100.0, last_good, price,
+                    )
+                    self._price_history[coin] = price
+                    return True
                 logger.error(
                     f"PRICE REJECTED: {coin} price=${price:,.2f} deviates "
                     f"{deviation:.1%} from last known ${last_good:,.2f}. "
@@ -4428,6 +4555,7 @@ class LiveTrader:
                 )
                 return False
             self._price_history[coin] = price
+            self._price_rebase_candidates.pop(coin, None)
             return True
 
         # No trusted baseline yet: require two close samples.
@@ -4609,6 +4737,27 @@ class LiveTrader:
 
         journal = None
         cid = None
+        entry = False
+        durable = False
+
+        def exit_unjournaled(stage: str, exc: Exception) -> None:
+            # The journal guards against duplicate entries.  An exit is reduce-only
+            # and must reach the exchange even when local storage is failing.
+            logger.critical(
+                "Exit order continuing without a journal record (%s failed: %s): cid=%s order=%s",
+                stage, exc, cid, action["orders"][0],
+            )
+
+        def journal_outcome(status: str, venue_id: Optional[str] = None) -> None:
+            if journal is None:
+                return
+            try:
+                journal.observe(cid, status, venue_id)
+            except (sqlite3.Error, OSError) as exc:
+                if entry:
+                    raise
+                exit_unjournaled("observe", exc)
+
         # ``request_dispatched`` starts False and flips True just before we
         # hand the payload off to api_manager.post().  If a generic exception
         # fires after dispatch we MUST keep the dedup slot to block retries
@@ -4631,9 +4780,17 @@ class LiveTrader:
                 orders = action.get("orders") or []
                 if len(orders) != 1 or not orders[0].get("c"):
                     raise ValueError("durable submission requires exactly one order with a client ID")
-                journal = self._durable_order_journal()
+                durable = True
                 cid = orders[0]["c"]
                 entry = orders[0].get("r") is not True
+                try:
+                    journal = self._durable_order_journal()
+                    reserved = entry or journal.reserve(cid, action, entry=False)
+                except (sqlite3.Error, OSError) as exc:
+                    if entry:
+                        raise
+                    exit_unjournaled("reserve", exc)
+                    journal, reserved = None, True
                 if entry:
                     from src.data.decision_coverage import entry_allowed
 
@@ -4642,7 +4799,8 @@ class LiveTrader:
                             self._recent_order_hashes.pop(action_hash, None)
                         return {"status": "rejected", "reason": "decision_coverage_unavailable"}
                     self._recover_durable_orders(journal)
-                if not journal.reserve(cid, action, entry=entry):
+                    reserved = journal.reserve(cid, action, entry=True)
+                if not reserved:
                     with self._order_dedup_lock:
                         self._recent_order_hashes.pop(action_hash, None)
                     return {"status": "rejected", "reason": "durable_order_blocked"}
@@ -4676,21 +4834,21 @@ class LiveTrader:
             # clear rejection so downstream callers stop waiting on
             # verify_fill for a fill that will never come.
             inner_statuses = self._extract_inner_order_statuses(result)
-            if journal is not None:
+            if durable:
                 if inner_statuses and all("error" in status for status in inner_statuses):
-                    journal.observe(cid, "rejected")
+                    journal_outcome("rejected")
                 elif len(inner_statuses) == 1:
                     details = inner_statuses[0].get("resting") or inner_statuses[0].get("filled")
                     if isinstance(details, dict) and details.get("oid") is not None:
-                        journal.observe(cid, "accepted", str(details["oid"]))
+                        journal_outcome("accepted", str(details["oid"]))
                     else:
                         result = {"status": "error", "reason": "submission_unknown"}
-                        journal.observe(cid, "unknown")
+                        journal_outcome("unknown")
                 elif result.get("status") == "err":
-                    journal.observe(cid, "rejected")
+                    journal_outcome("rejected")
                 else:
                     result = {"status": "error", "reason": "submission_unknown"}
-                    journal.observe(cid, "unknown")
+                    journal_outcome("unknown")
             if inner_statuses and any("error" in s for s in inner_statuses):
                 errors = [s["error"] for s in inner_statuses if "error" in s]
                 rejection_payload = {
@@ -4892,13 +5050,13 @@ class LiveTrader:
         if asset_idx is None:
             return {"status": "error", "message": f"Unknown coin: {coin}"}
 
-        # Get mid price
-        mid = self._get_mid_price(coin)
+        # Get mid price.  Exits get one even when the sanity check rejects it.
+        mid = self._exit_reference_price(coin, side) if reduce_only else self._get_mid_price(coin)
         if not mid:
             return {"status": "error", "message": f"Could not get mid price for {coin}"}
 
         # Validate price sanity before proceeding
-        if not self._validate_price(coin, mid):
+        if not reduce_only and not self._validate_price(coin, mid):
             return {"status": "rejected", "reason": "price_sanity_failed",
                     "message": f"Price ${mid} for {coin} failed sanity check"}
 
@@ -5728,7 +5886,7 @@ class LiveTrader:
             positions = self.get_positions(force_fresh=True)
             if positions is None:
                 logger.warning("close_position(%s): positions unavailable", coin)
-                return {"status": "error", "message": "Positions unavailable"}
+                return {"status": "error", "reason": "positions_unavailable", "message": "Positions unavailable"}
             pos = next((p for p in positions if p.get("coin") == coin), None)
 
             if not pos:
@@ -5804,73 +5962,117 @@ class LiveTrader:
             )
         return last_result
 
+    # Each positions request already retries internally and can take most of a
+    # minute when the API hangs, so attempts alone do not bound the wait.
+    _EMERGENCY_FETCH_BUDGET_S = 15.0
+
+    def _emergency_positions(self) -> Tuple[List[Dict[str, Any]], bool]:
+        """Return ``(positions, confirmed)`` for an emergency close.
+
+        Retries the exchange first.  If it never answers, falls back to the last
+        positions it did report: the closes are reduce-only, so an outdated entry
+        is rejected by the exchange instead of opening something new.
+        """
+        started = time.monotonic()
+        for attempt in range(1, self._emergency_close_retries + 1):
+            # P0-3: must be exchange truth, not a cached snapshot that could omit
+            # a position opened right before the emergency trigger.
+            positions = self.get_positions(force_fresh=True)
+            if positions is not None:
+                return positions, True
+            logger.critical(
+                "Emergency close: positions unavailable (attempt %d/%d)",
+                attempt, self._emergency_close_retries,
+            )
+            if time.monotonic() - started >= self._EMERGENCY_FETCH_BUDGET_S:
+                break
+            if attempt < self._emergency_close_retries:
+                time.sleep(self._emergency_close_retry_delay_s * attempt)
+        fallback = list(self._last_known_positions.values())
+        logger.critical(
+            "Emergency close: using last known positions: %s",
+            [(pos.get("coin"), pos.get("szi")) for pos in fallback] or "none",
+        )
+        return fallback, False
+
+    def _emergency_close_position(self, pos: Dict[str, Any], confirmed: bool) -> Dict:
+        """Close one position with retries, from the snapshot when it cannot be refreshed."""
+        coin = pos["coin"]
+        result: Dict[str, Any] = {"status": "error", "message": "not_attempted"}
+        for attempt in range(1, self._emergency_close_retries + 1):
+            if confirmed:
+                result = self.close_position(coin)
+                confirmed = result.get("reason") != "positions_unavailable"
+            if not confirmed:
+                signed_size = self._coerce_float(pos.get("szi"), 0.0)
+                result = self.place_market_order(
+                    coin, "sell" if signed_size > 0 else "buy", abs(signed_size), reduce_only=True,
+                )
+            if self._is_order_result_success(result):
+                logger.warning(
+                    "Close acknowledged for %s (attempt %d/%d); checking venue position",
+                    coin, attempt, self._emergency_close_retries,
+                )
+                return result
+            if attempt < self._emergency_close_retries:
+                wait = self._emergency_close_retry_delay_s * attempt
+                logger.warning(
+                    "Emergency close retry for %s in %.1fs (attempt %d/%d): %s",
+                    coin, wait, attempt, self._emergency_close_retries, result,
+                )
+                time.sleep(wait)
+        logger.error(
+            "FAILED to close %s after %d attempts. Manual intervention required.",
+            coin, self._emergency_close_retries,
+        )
+        return result
+
     def emergency_close_all(self) -> List[Dict]:
         """
         Stop entries and request reduce-only closes without removing protection.
+
+        No single failed step stops the closes.  If the account cannot be
+        confirmed flat afterwards, the operator is alerted.
 
         Returns:
             List of close results
         """
         logger.critical("🔴 EMERGENCY CLOSE ALL TRIGGERED")
-        self.activate_kill_switch("emergency_close_all", status_reason="emergency_close_all")
-
-        results = []
-
+        try:
+            self.activate_kill_switch("emergency_close_all", status_reason="emergency_close_all")
+        except Exception as exc:
+            logger.critical("Kill switch activation failed during emergency close; closing anyway: %s", exc)
         try:
             sweep = self.cancel_entry_orders_detailed()
             if not sweep["success"]:
                 logger.critical("Entry cancellation incomplete: %s; operator verification required", sweep)
+        except Exception as exc:
+            logger.critical("Entry cancellation failed during emergency close; closing anyway: %s", exc)
 
-            # Close all positions.
-            # P0-3: emergency close MUST see the exchange-truth position
-            # set — not a 10 s cached snapshot that could omit a fresh
-            # position opened right before the emergency trigger.
-            positions = self.get_positions(force_fresh=True)
-            if positions is None:
-                logger.error("Emergency close aborted: positions unavailable")
-                return results
-            for pos in positions:
-                coin = pos.get("coin")
-                if not coin:
-                    continue
-                result = None
-                for attempt in range(1, self._emergency_close_retries + 1):
-                    result = self.close_position(coin)
-                    if self._is_order_result_success(result):
-                        logger.warning(
-                            "Close acknowledged for %s (attempt %d/%d); checking venue position",
-                            coin,
-                            attempt,
-                            self._emergency_close_retries,
-                        )
-                        break
-                    if attempt < self._emergency_close_retries:
-                        wait = self._emergency_close_retry_delay_s * attempt
-                        logger.warning(
-                            "Emergency close retry for %s in %.1fs (attempt %d/%d): %s",
-                            coin,
-                            wait,
-                            attempt,
-                            self._emergency_close_retries,
-                            result,
-                        )
-                        time.sleep(wait)
-                if result is not None:
-                    results.append(result)
-                    if not self._is_order_result_success(result):
-                        logger.error(
-                            "FAILED to close %s after %d attempts. Manual intervention required.",
-                            coin,
-                            self._emergency_close_retries,
-                        )
+        results = []
+        positions, confirmed = self._emergency_positions()
+        for pos in positions:
+            if not pos.get("coin"):
+                continue
+            try:
+                results.append(self._emergency_close_position(pos, confirmed))
+            except Exception as exc:
+                logger.error("Error in emergency close of %s: %s", pos["coin"], exc)
+                results.append({"status": "error", "message": str(exc)})
 
-            if positions:
-                remaining = self.get_positions(force_fresh=True)
-                if remaining is None or remaining:
-                    logger.critical("Emergency close not confirmed flat; operator verification required")
-
-        except Exception as e:
-            logger.error(f"Error in emergency close all: {e}")
+        if positions or not confirmed:
+            remaining = self.get_positions(force_fresh=True)
+            if remaining is None or remaining:
+                detail = (
+                    "Still open: " + ", ".join(f"{pos['coin']} {pos['szi']}" for pos in remaining)
+                    if remaining else "The exchange did not report positions, so nothing confirms the account is flat."
+                )
+                logger.critical("Emergency close not confirmed flat; operator verification required. %s", detail)
+                try:
+                    from src.notifications import telegram_bot as tg
+                    tg.notify_emergency_close_incomplete(detail)
+                except Exception as exc:
+                    logger.warning("Emergency close alert skipped: %s", exc)
 
         return results
 
@@ -5908,6 +6110,7 @@ class LiveTrader:
                     return None
                 if size:
                     normalized.append(self._normalize_position(row))
+            self._last_known_positions = {pos["coin"]: dict(pos) for pos in normalized}
             return normalized
 
         except Exception as e:

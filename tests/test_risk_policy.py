@@ -356,6 +356,7 @@ def test_live_manage_open_positions_trails_stop_using_shadow_policy(monkeypatch)
         ],
     )
     monkeypatch.setattr(trader, "_get_mid_price", lambda coin: 102.0)
+    monkeypatch.setattr(trader, "get_open_orders", lambda **kw: [])
     monkeypatch.setattr(
         trader,
         "_protective_order_oids",
@@ -465,6 +466,7 @@ def test_live_manage_open_positions_tightens_on_regime_reversal(monkeypatch):
         ],
     )
     monkeypatch.setattr(trader, "_get_mid_price", lambda coin: 100.0)
+    monkeypatch.setattr(trader, "get_open_orders", lambda **kw: [])
     monkeypatch.setattr(trader, "_protective_order_oids", lambda coin: set())
     monkeypatch.setattr(
         trader,

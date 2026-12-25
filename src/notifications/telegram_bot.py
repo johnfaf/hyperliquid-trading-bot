@@ -4,6 +4,7 @@ Sends alerts when the bot opens/closes trades, detects strong signals,
 or finds interesting market conditions.
 Uses Telegram Bot API directly — no extra packages needed.
 """
+import html
 import os
 import logging
 import requests
@@ -432,6 +433,17 @@ def notify_kill_switch_activated(reason: str, *, status_reason: str = "kill_swit
         f"\n\u23F0 {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}"
     )
     _send_message(text)
+
+
+def notify_emergency_close_incomplete(detail: str) -> None:
+    """Tell the operator an emergency close could not be confirmed."""
+    if not is_configured():
+        return
+    _send_message(
+        "\U0001F6A8 <b>EMERGENCY CLOSE NOT CONFIRMED</b>\n"
+        f"{html.escape(str(detail)[:500])}\n"
+        "<b>Action:</b> check the account on the exchange and close anything still open."
+    )
 
 
 def notify_kill_switch_cleared(

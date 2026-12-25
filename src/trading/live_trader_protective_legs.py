@@ -9,8 +9,8 @@ The reduce-only / trigger / SL-vs-TP / size-coverage rules in this module
 were the source of multiple "phantom protection" bugs in the past, so the
 behaviour here is intentionally conservative — a leg has to clear every
 check (correct kind, reduce-only, correct side, trigger on the right side
-of entry, size >= 90% of position) before it counts as protecting the
-position.
+of entry or, for a profit-locking stop, of the market, size >= 90% of
+position) before it counts as protecting the position.
 """
 
 from __future__ import annotations
@@ -167,6 +167,7 @@ def split_valid_legs(
     protect_side: str,
     entry_price: float,
     position_size: float,
+    market_price: Optional[float] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Partition classified legs into (valid, invalid) for one position.
 
@@ -174,11 +175,15 @@ def split_valid_legs(
       - ``leg`` matches ``leg_kind`` (sl vs tp)
       - ``reduce_only`` is True (otherwise it could add exposure)
       - ``side`` equals ``protect_side`` (long needs sell-side, short needs buy)
-      - ``trigger_px`` is on the correct side of entry:
-          SL long  -> trigger_px < entry
-          SL short -> trigger_px > entry
+      - ``trigger_px`` is on the correct side:
+          SL long  -> trigger_px < entry, or below the market (locks in profit)
+          SL short -> trigger_px > entry, or above the market (locks in profit)
           TP long  -> trigger_px > entry
           TP short -> trigger_px < entry
+        A break-even or trailing stop sits beyond entry by design.  It is only
+        rejected when ``market_price`` shows the market is already more than 1%
+        past it, since a working stop would have fired.  Without a market price
+        it is kept: cancelling a good stop is the costlier mistake.
       - ``size`` covers >= 90% of position (rounding tolerance; below that
         the leg is treated as stale and listed in `invalid` for cleanup).
 
@@ -201,10 +206,12 @@ def split_valid_legs(
             reasons.append("no_trigger_px")
         else:
             if leg_kind == "sl":
-                if position_side == "long" and trigger_px >= entry_price:
-                    reasons.append("sl_above_entry_on_long")
-                elif position_side == "short" and trigger_px <= entry_price:
-                    reasons.append("sl_below_entry_on_short")
+                if market_price and position_side == "long" and trigger_px >= entry_price:
+                    if trigger_px > market_price * 1.01:
+                        reasons.append("sl_above_market_on_long")
+                elif market_price and position_side == "short" and trigger_px <= entry_price:
+                    if trigger_px < market_price * 0.99:
+                        reasons.append("sl_below_market_on_short")
             elif leg_kind == "tp":
                 if position_side == "long" and trigger_px <= entry_price:
                     reasons.append("tp_below_entry_on_long")
