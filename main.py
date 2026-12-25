@@ -61,12 +61,14 @@ from src.core.subsystem_registry import (
     FUNDABLE_CORE,
     FULL_PROFILE,
 )
+from src.core.env_utils import safe_env_float
 from src.core.cycles.research_cycle import run_discovery
 from src.core.cycles.trading_cycle import run_trading_cycle
 from src.core.cycles.fast_cycle import (
     run_fast_cycle,
     check_file_kill_switch,
     cancel_live_orders_once,
+    cancel_live_orders_until_confirmed,
     start_kill_switch_watchdog,
     stop_kill_switch_watchdog,
     DEFAULT_KILL_SWITCH_FILE,
@@ -599,7 +601,11 @@ class HyperliquidResearchBot:
 
     def _cancel_live_orders_for_shutdown(self, reason: str) -> None:
         # Use the same entry-only sweep as the file kill switch.
-        cancel_live_orders_once(self.container, reason=reason)
+        cancel_live_orders_until_confirmed(
+            self.container,
+            reason=reason,
+            timeout_s=safe_env_float("SHUTDOWN_CANCEL_RETRY_S", 60.0, lo=0.0, hi=600.0),
+        )
         self._shutdown_orders_cancelled = getattr(self.container, "_shutdown_orders_cancelled", False)
 
     def _run_with_timeout(self, name: str, func, timeout_s: float) -> bool:
@@ -845,9 +851,11 @@ class HyperliquidResearchBot:
                 stop_kill_switch_watchdog(timeout=2.0)
             except Exception as exc:
                 self.logger.warning("stop_kill_switch_watchdog failed: %s", exc)
+            # One quick attempt here; the loop exit below keeps trying until the
+            # exchange confirms.
             self._run_with_timeout(
                 "cancel_live_orders",
-                lambda: self._cancel_live_orders_for_shutdown(reason=f"signal:{sig}"),
+                lambda: cancel_live_orders_once(self.container, reason=f"signal:{sig}"),
                 float(os.environ.get("SHUTDOWN_CANCEL_TIMEOUT_S", "8")),
             )
             self.task_runner.stop_all(timeout=10)

@@ -216,6 +216,58 @@ def cancel_live_orders_once(container, reason: str) -> bool:
             return False
 
 
+# Seconds between cancel attempts while the exchange has not confirmed one.  The
+# watchdog polls every second; retrying that fast would use up the API rate limit.
+_ENTRY_CANCEL_RETRY_S = 5.0
+
+
+def _entry_cancel_pending(container) -> bool:
+    """True while entry orders may still rest and this bot is able to cancel them."""
+    if getattr(container, "_shutdown_orders_cancelled", False):
+        return False
+    live_trader = get_live_trader(container)
+    return bool(
+        live_trader
+        and not getattr(live_trader, "dry_run", True)
+        and callable(getattr(live_trader, "cancel_entry_orders_detailed", None))
+    )
+
+
+def _retry_entry_cancel(container, reason: str) -> None:
+    """Repeat an unconfirmed cancel sweep, at most once per retry interval."""
+    with _order_cancel_lock:
+        now = time.monotonic()
+        if not _entry_cancel_pending(container) or now < getattr(container, "_entry_cancel_retry_at", 0.0):
+            return
+        setattr(container, "_entry_cancel_retry_at", now + _ENTRY_CANCEL_RETRY_S)
+    cancel_live_orders_once(container, reason)
+
+
+def cancel_live_orders_until_confirmed(container, reason: str, *, timeout_s: float) -> bool:
+    """Shutdown sweep: once the process exits, nothing else can cancel a resting entry.
+
+    Returns True when no entry orders are left for this bot to cancel.  If the
+    exchange has not confirmed by ``timeout_s``, alerts the operator instead.
+    """
+    deadline = time.monotonic() + timeout_s
+    cancel_live_orders_once(container, reason)
+    while _entry_cancel_pending(container):
+        if time.monotonic() + _ENTRY_CANCEL_RETRY_S > deadline:
+            logger.critical(
+                "Entry orders NOT confirmed cancelled after %.0fs (%s); check the exchange for resting entries.",
+                timeout_s, reason,
+            )
+            try:
+                from src.notifications import telegram_bot as tg
+                tg.notify_entry_cancel_unconfirmed(reason)
+            except Exception as exc:
+                logger.warning("Unconfirmed-cancel alert skipped: %s", exc)
+            return False
+        time.sleep(_ENTRY_CANCEL_RETRY_S)
+        cancel_live_orders_once(container, reason)
+    return True
+
+
 def check_file_kill_switch(container) -> bool:
     """Emergency stop via file presence.
 
@@ -223,14 +275,16 @@ def check_file_kill_switch(container) -> bool:
     live trader as killed, and request the bot loop to stop.  The check is
     idempotent and thread-safe — the kill-switch flag is set atomically and
     order cancellation is serialised with any concurrent shutdown signal.
+    Later polls repeat the cancel until the exchange has confirmed it.
     """
     path = os.environ.get("LIVE_EXTERNAL_KILL_SWITCH_FILE", "").strip() or DEFAULT_KILL_SWITCH_FILE
     if not path or not os.path.exists(path):
         return False
 
-    # Atomic check-and-set: only the first caller does the cancellation work.
+    # Atomic check-and-set: only the first caller trips the switch.
     first = _mark_kill_switch_state(container, reason=f"file:{path}")
     if not first:
+        _retry_entry_cancel(container, reason=f"kill_switch_file:{path}")
         return True
 
     logger.critical("[fast] KILL_SWITCH file detected at %s", path)
@@ -255,6 +309,7 @@ def check_file_kill_switch(container) -> bool:
                 "continuing to cancel orders regardless",
                 exc,
             )
+        setattr(container, "_entry_cancel_retry_at", time.monotonic() + _ENTRY_CANCEL_RETRY_S)
         cancel_live_orders_once(container, reason=f"kill_switch_file:{path}")
 
     return True
@@ -314,7 +369,21 @@ def run_fast_cycle(container, cycle_count: int) -> None:
     """
     Check SL/TP on open positions, scan for copy-trade signals,
     and monitor crypto.com for whale trades.
+
+    Bookkeeping and live exits are independent: if one step fails, the remaining
+    exit steps still run.  The failure is then raised, so it counts towards the
+    kill-switch threshold and no new trades are opened on a broken cycle.
     """
+    failures = []
+
+    def attempt(label, step):
+        try:
+            return step()
+        except Exception as exc:
+            logger.error("[fast] %s failed; continuing with live exits: %s", label, exc)
+            failures.append(exc)
+            return None
+
     try:
         if check_file_kill_switch(container):
             logger.critical("[fast] Emergency stop requested by KILL_SWITCH file")
@@ -325,7 +394,7 @@ def run_fast_cycle(container, cycle_count: int) -> None:
         # Previously this was skipped when live was active, leaving paper
         # positions unmonitored and without SL/TP enforcement.
         if container.paper_trader:
-            closed = container.paper_trader.check_open_positions()
+            closed = attempt("Paper position check", container.paper_trader.check_open_positions)
             if closed:
                 logger.info("[fast] Closed %d positions (SL/TP)", len(closed))
 
@@ -353,23 +422,26 @@ def run_fast_cycle(container, cycle_count: int) -> None:
                         exc,
                         backoff,
                     )
-            container.live_trader.update_daily_pnl_from_fills()
-            discrepancies = sync_shadow_book_to_live(container)
+            attempt("Daily P&L refresh", container.live_trader.update_daily_pnl_from_fills)
+            discrepancies = attempt("Live reconciliation", lambda: sync_shadow_book_to_live(container))
             if discrepancies:
                 logger.warning("[fast] Observed %d live position discrepancies", len(discrepancies))
-            manage_summary = container.live_trader.manage_open_positions()
+            manage_summary = attempt("Live stop management", container.live_trader.manage_open_positions) or {}
             if manage_summary.get("updated") or manage_summary.get("closed") or manage_summary.get("failed"):
                 logger.info("[fast] Live risk management summary: %s", manage_summary)
             audit_fn = getattr(container.live_trader, "audit_live_order_hygiene", None)
             if callable(audit_fn):
                 interval = _live_order_hygiene_audit_interval_cycles()
                 if cycle_count % interval == 0:
-                    audit_summary = audit_fn(repair=True)
+                    audit_summary = attempt("Live order hygiene audit", lambda: audit_fn(repair=True)) or {}
                     failed = int(audit_summary.get("failed", 0) or 0)
                     cancelled = int(audit_summary.get("stale_cancelled", 0) or 0)
                     cancel_failed = int(audit_summary.get("cancel_failed", 0) or 0)
                     if failed or cancelled or cancel_failed:
                         logger.warning("[fast] Live order hygiene audit summary: %s", audit_summary)
+
+        if failures:
+            raise failures[0]
 
         if container.copy_trader:
             copy_signals = container.copy_trader.scan_top_traders(top_n=10)

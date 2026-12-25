@@ -232,7 +232,7 @@ The live path is intentionally conservative. Real order submission requires expl
 
 - **Dual-control live enablement:** live orders require both `LIVE_TRADING_ENABLED=true` and `LIVE_TRADING_DUAL_CONTROL_CONFIRM=true`. Setting only one keeps live execution in dry-run/degraded mode.
 - **Sticky kill switch:** kill-switch activation persists to `LIVE_KILL_SWITCH_STATE_FILE` (default `/data/live_kill_switch_state.json`) so a restart cannot silently clear it.
-- **Emergency file stop:** creating `/data/KILL_SWITCH`, or the path in `LIVE_EXTERNAL_KILL_SWITCH_FILE`, requests shutdown, activates the kill switch, and cancels live orders.
+- **Emergency file stop:** creating `/data/KILL_SWITCH`, or the path in `LIVE_EXTERNAL_KILL_SWITCH_FILE`, requests shutdown, activates the kill switch, and cancels live entry orders. The cancel is repeated until the exchange confirms it. At shutdown the bot keeps trying for up to `SHUTDOWN_CANCEL_RETRY_S` seconds (default 60), then sends a Telegram alert. Stop-loss and take-profit orders are left in place.
 - **Trading-cycle precheck:** the kill-switch file is checked before the trading cycle begins, not only in fast-cycle management.
 - **Bounded shutdown:** SIGINT/SIGTERM order cancellation and DB backup are time-bounded so shutdown cannot hang forever.
 - **Protected entries:** fill verification compares the post-order position delta against the pre-entry baseline; existing positions cannot falsely verify a rejected entry.

@@ -97,7 +97,7 @@ def evaluate_break_even_stop(container) -> None:
 
     for pos in positions:
         try:
-            coin = str(pos.get("coin", "") or "").upper()
+            coin = str(pos.get("coin", "") or "")  # Exchange spelling, e.g. kPEPE.
             if not coin:
                 continue
             side = position_side(pos)
