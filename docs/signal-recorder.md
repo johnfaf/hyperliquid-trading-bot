@@ -34,7 +34,7 @@ position is held until the source wallet was seen to close or halve it, or for
 
 | Source | What | Good to know |
 |---|---|---|
-| `copy_trade` | Every change in a followed wallet's positions, including exits | The top 10 wallets are checked every minute, others less often |
+| `copy_trade` | Every change in a followed wallet's positions, including exits | Every followed wallet is checked at least once a minute |
 | `golden_copy` | The same for golden wallets | The bot's own golden signals have no exits |
 | `options_flow` | Each scan's net direction for BTC and ETH | Also when below the trading threshold |
 | `polymarket` | Each signal, its market and probability | Raw odds are still deleted after `POLYMARKET_HISTORY_RETENTION_DAYS` |

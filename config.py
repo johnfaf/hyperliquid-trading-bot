@@ -2069,22 +2069,6 @@ HEDGER_KRAKEN_SYMBOL_TEMPLATE = os.environ.get(
 HEDGER_KRAKEN_ORDER_TYPE = os.environ.get("HEDGER_KRAKEN_ORDER_TYPE", "mkt")
 HEDGER_RATE_LIMIT_MS = int(os.environ.get("HEDGER_RATE_LIMIT_MS", 100))
 
-# ─── PositionMonitor (WebSocket subscriptions) ─────────────────
-# When True, only bootstrap and subscribe to tracked wallets that have shown
-# positions or fills within the last POSITION_MONITOR_ACTIVITY_LOOKBACK_S
-# seconds. Inactive wallets are skipped until the next periodic full refresh
-# (POSITION_MONITOR_FULL_REFRESH_S). This cuts wasted REST calls and
-# Hyperliquid "Inactive" reconnect churn when tracking large lists.
-POSITION_MONITOR_ACTIVITY_FILTER_ENABLED = os.environ.get(
-    "POSITION_MONITOR_ACTIVITY_FILTER_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-POSITION_MONITOR_ACTIVITY_LOOKBACK_S = int(
-    os.environ.get("POSITION_MONITOR_ACTIVITY_LOOKBACK_S", 21600)  # 6 hours
-)
-POSITION_MONITOR_FULL_REFRESH_S = int(
-    os.environ.get("POSITION_MONITOR_FULL_REFRESH_S", 86400)  # 24 hours
-)
-
 # ─── Scheduling ────────────────────────────────────────────────
 # 3-tier scheduling:
 #   Tier 1 — Fast cycle:   position checks, SL/TP, copy-trade scan

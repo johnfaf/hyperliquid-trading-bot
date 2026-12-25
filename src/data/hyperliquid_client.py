@@ -143,13 +143,13 @@ def _warn_invalid_entry_price_once(address: str, coin: str, raw_entry_price: Any
 # --- Internal post - now delegates to APIManager -----------------
 
 def _post(payload: dict, retries: int = 3,
-          priority: Priority = None) -> Optional[dict]:
+          priority: Priority = None, force_fresh: bool = False) -> Optional[dict]:
     """
     POST to the Hyperliquid info endpoint.
     Routes through the global APIManager for rate limiting + caching.
     """
     mgr = get_manager()
-    return mgr.post(payload, priority=priority, retries=retries)
+    return mgr.post(payload, priority=priority, retries=retries, force_fresh=force_fresh)
 
 
 # Legacy compatibility: modules that imported _rate_limit directly
@@ -242,16 +242,17 @@ def get_user_fee_rate(address: str) -> Optional[dict]:
 
 # --- User / Trader Data ------------------------------------------
 
-def get_user_state(address: str):
+def get_user_state(address: str, *, force_fresh: bool = False):
     """
     Get a trader's clearinghouse state: positions, margin, account value.
     This is the main endpoint for analyzing what a trader is doing.
+    ``force_fresh`` skips the short-lived response cache.
     """
     if not _is_valid_eth_address(address):
         _warn_invalid_address_once("get_user_state", address)
         return None
     data = _post({"type": "clearinghouseState", "user": address.strip()},
-                 priority=Priority.HIGH)
+                 priority=Priority.HIGH, force_fresh=force_fresh)
     if not data:
         return None
     if not isinstance(data, dict):

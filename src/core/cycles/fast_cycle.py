@@ -6,11 +6,13 @@ Runs every 60s between trading cycles.
 
 Extracted from ``HyperliquidResearchBot._fast_cycle``.
 """
+import json
 import logging
 import os
 import threading
 import time
 
+import config
 from src.core.live_execution import (
     get_execution_open_positions,
     get_live_trader,
@@ -449,6 +451,7 @@ def run_fast_cycle(container, cycle_count: int) -> None:
         if container.copy_trader:
             copy_signals = container.copy_trader.scan_top_traders(top_n=10)
             _record_copy_wallets(container.copy_trader)
+            copy_signals = _followed_wallet_signals(container) + copy_signals
             if copy_signals:
                 copy_executed = container.copy_trader.execute_copy_signals(
                     copy_signals,
@@ -476,6 +479,46 @@ def run_fast_cycle(container, cycle_count: int) -> None:
     except Exception as exc:
         logger.error("Error in fast cycle: %s", exc)
         _record_fast_cycle_failure(container, exc)
+
+
+def _followed_wallet_signals(container) -> list:
+    """Copy signals from the wallets the position monitor follows, then update which ones it follows."""
+    monitor = getattr(container, "position_monitor", None)
+    signals = []
+    if monitor:
+        try:
+            signals = monitor.drain_signals()
+            monitor.follow(_wallets_to_follow(container.copy_trader))
+        except Exception as exc:
+            logger.warning("[fast] Followed wallets could not be updated: %s", exc)
+    return signals
+
+
+def _wallets_to_follow(copy_trader) -> list:
+    """Wallets that no scan covers: first those we hold a copy from, then the next best ranked.
+
+    A wallet has one watcher only, because a second, later report of the same exit could close a
+    newer copy.  One that no longer ranks is followed for its exits alone.
+    """
+    from src.data import database as db
+    from src.notifications.ws_position_monitor import MAX_WALLETS
+
+    scanned = max(10, int(config.COPY_TRADER_SCAN_TOP_N or 10))
+    ranked = db.get_copyable_traders(valid_only=True)
+    if config.COPY_TRADER_EDGE_RANK_ENABLED:
+        ranked = copy_trader._rank_traders_by_edge(ranked, scanned + MAX_WALLETS)
+    covered = {trader["address"].lower() for trader in ranked[:scanned]}
+    rows = {trader["address"].lower(): trader for trader in ranked[scanned:scanned + MAX_WALLETS]}
+
+    wallets = {}
+    for trade in db.get_open_paper_trades():
+        meta = trade.get("metadata") or {}
+        meta = json.loads(meta) if isinstance(meta, str) else meta
+        address = str(meta.get("source_trader") or "").lower()
+        if meta.get("is_copy_trade") and address and address not in covered:
+            wallets[address] = rows.get(address) or {"address": address, "exits_only": True}
+    wallets = {**wallets, **rows}
+    return [{**row, "known_positions": copy_trader._position_cache.get(address)} for address, row in wallets.items()]
 
 
 def _record_copy_wallets(copy_trader) -> None:

@@ -5,7 +5,7 @@ def test_get_all_mids_returns_parsed_floats(monkeypatch):
     monkeypatch.setattr(
         hl,
         "_post",
-        lambda payload, priority=None, retries=3: {
+        lambda payload, priority=None, retries=3, force_fresh=False: {
             "BTC": "123.45",
             "ETH": "oops",
             "SOL": "250.0",
@@ -33,7 +33,7 @@ def test_get_user_state_returns_negative_equity_state(monkeypatch, caplog):
     monkeypatch.setattr(
         hl,
         "_post",
-        lambda payload, priority=None, retries=3: {
+        lambda payload, priority=None, retries=3, force_fresh=False: {
             "assetPositions": [],
             "marginSummary": {
                 "accountValue": "-123.45",
@@ -59,7 +59,7 @@ def test_get_user_state_skips_positions_with_invalid_entry_price(monkeypatch, ca
     monkeypatch.setattr(
         hl,
         "_post",
-        lambda payload, priority=None, retries=3: {
+        lambda payload, priority=None, retries=3, force_fresh=False: {
             "assetPositions": [
                 {
                     "position": {
@@ -119,3 +119,18 @@ def test_get_user_fills_normalizes_hyperliquid_side_codes(monkeypatch):
     fills = hl.get_user_fills("0x1234567890abcdef1234567890abcdef12345678")
 
     assert [f["side"] for f in fills] == ["buy", "sell"]
+
+
+def test_get_user_state_can_skip_the_cache(monkeypatch):
+    asked = []
+
+    class Manager:
+        def post(self, payload, **kwargs):
+            asked.append(kwargs["force_fresh"])
+            return {"assetPositions": [], "marginSummary": {}}
+    monkeypatch.setattr(hl, "get_manager", Manager)
+
+    hl.get_user_state("0x1234567890abcdef1234567890abcdef12345678")
+    hl.get_user_state("0x1234567890abcdef1234567890abcdef12345678", force_fresh=True)
+
+    assert asked == [False, True]

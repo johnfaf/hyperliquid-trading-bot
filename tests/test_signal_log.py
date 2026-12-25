@@ -218,34 +218,16 @@ def test_bad_input_is_quiet(log):
 
 # --- every source is connected ----------------------------------------------------------------
 
-def test_websocket_monitor_records_wallets_but_not_failed_lookups(log, clock, monkeypatch):
+def test_followed_wallets_are_recorded_but_not_failed_lookups(log, clock, monkeypatch):
     from src.notifications import ws_position_monitor as module
-    monitor = module.PositionMonitor()
+    monitor = module.PositionMonitor(detect=None)
+    monitor.follow([{"address": WALLET}])
     state = {"positions": [{"coin": "BTC", "unrealized_pnl": 0, **position()}]}
     replies = iter([state, None, state, {"positions": []}])
-    monkeypatch.setattr(module.hl, "get_user_state", lambda address: next(replies))
+    monkeypatch.setattr(module.hl, "get_user_state", lambda address, force_fresh: next(replies))
     for _ in range(4):
         clock.now += MINUTE
-        monitor._fetch_positions_snapshot(WALLET)
-    clock.now += MINUTE
-    monitor._process_user_events({"user": WALLET, "positions": [{"coin": "ETH", "szi": "-2", "entryPx": "50"}]})
-
-    assert changes(log) == [("BTC", "long", "already_open"), ("BTC", "flat", "close"), ("ETH", "short", "open")]
-
-
-def test_slow_lookup_does_not_override_a_live_update(log, clock, monkeypatch):
-    from src.notifications import ws_position_monitor as module
-    monitor = module.PositionMonitor()
-    look(clock, {"BTC": position()})
-    clock.now += MINUTE
-
-    def slow_reply(address):
-        clock.now += 5_000
-        monitor._process_user_events({"user": WALLET, "positions": []})   # Closed while we waited.
-        clock.now += 5_000
-        return {"positions": [{"coin": "BTC", "unrealized_pnl": 0, **position()}]}
-    monkeypatch.setattr(module.hl, "get_user_state", slow_reply)
-    monitor._fetch_positions_snapshot(WALLET)
+        monitor._look(WALLET, monitor._wallets[WALLET])
 
     assert changes(log) == [("BTC", "long", "already_open"), ("BTC", "flat", "close")]
 
