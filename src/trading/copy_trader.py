@@ -902,7 +902,34 @@ class CopyTrader:
                     "confidence_inputs": {**confidence_inputs, "signal_type": "copy_scale_out"},
                 })
 
+        closing = {s["coin"].upper() for s in signals if s["type"] in ("copy_close", "copy_scale_out")}
+        for coin in self._copies_no_longer_held(normalized_address, new_positions, trader.get("looked_ms")):
+            if coin.upper() not in closing:
+                signals.append({"type": "copy_close", "coin": coin, "source_trader": normalized_address})
         return signals
+
+    def _copies_no_longer_held(self, address: str, positions: Dict[str, Dict], looked_ms: Optional[int]) -> List[str]:
+        """Coins of our open copies that their source does not hold on the side we copied.
+
+        Comparing two looks at a wallet misses an exit made while the bot was down, or whose close
+        failed, and a flip only says what the wallet holds now.  So compare our copies themselves.
+        ``looked_ms`` is when the positions were looked up, if not just now.
+        """
+        held = {(coin.upper(), str(pos.get("side") or "").lower()) for coin, pos in positions.items()}
+        gone = set()
+        try:
+            for trade in db.get_open_paper_trades():
+                meta = self._copy_trade_metadata(trade)
+                if not meta.get("is_copy_trade") or str(meta.get("source_trader") or "").strip().lower() != address:
+                    continue
+                if (trade["coin"].upper(), str(trade["side"]).lower()) in held:
+                    continue
+                # A look says nothing about a copy opened after it.
+                if looked_ms is None or datetime.fromisoformat(trade["opened_at"]).timestamp() * 1000 < looked_ms:
+                    gone.add(trade["coin"])
+        except Exception as exc:
+            logger.warning("Could not compare open copies with %s: %s", address[:10], exc)
+        return sorted(gone)
 
     def _apply_regime_weight(
         self,

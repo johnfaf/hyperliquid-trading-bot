@@ -357,6 +357,7 @@ def init_db():
     if _is_pg():
         _seed_continuous_learning_defaults()
         quarantine_contaminated_runtime_data()
+        _restore_coin_spelling()
         return
 
     # H5 (audit): pre-migrate an existing SQLite database to add the
@@ -545,6 +546,7 @@ def init_db():
 
     _seed_continuous_learning_defaults()
     quarantine_contaminated_runtime_data()
+    _restore_coin_spelling()
 
 
 # ─── Trader CRUD ───────────────────────────────────────────────
@@ -1315,7 +1317,23 @@ def _normalize_trade_side_value(side) -> str:
 
 
 def _normalize_coin_value(coin) -> str:
+    """For comparing coins only.  Prices exist under the exchange's own spelling, e.g. kPEPE."""
     return str(coin or "").strip().upper()
+
+
+_MIXED_CASE_COINS = ("kPEPE", "kSHIB", "kBONK", "kLUNC", "kFLOKI", "kDOGS", "kNEIRO")
+
+
+def _restore_coin_spelling() -> None:
+    """Older open paper trades hold these names in capitals.  No price exists under that name, so
+    their stop, target and exits could never work."""
+    with get_connection() as conn:
+        for coin in _MIXED_CASE_COINS:
+            fixed = conn.execute("UPDATE paper_trades SET coin = ? WHERE coin = ? AND status = 'open'",
+                                 (coin, coin.upper())).rowcount
+            if fixed > 0:
+                logger.warning("%d open paper trade(s) in %s had no working stop or exit because of the coin's "
+                               "spelling. Fixed: they are managed again from now on.", fixed, coin)
 
 
 def _same_side_open_trade_limit() -> int:
@@ -1404,7 +1422,7 @@ def open_paper_trade(strategy_id, coin, side, entry_price, size, leverage=1,
         from src.trading.paper_risk import PaperEntryBlocked
         ensure_paper_entry_risk(conn, coin=coin, side=_normalize_trade_side_value(side), entry=entry_price,
                                 size=size, leverage=leverage, stop=stop_loss, metadata=metadata, now=now)
-        normalized_coin = _normalize_coin_value(coin)
+        normalized_coin, stored_coin = _normalize_coin_value(coin), str(coin or "").strip()
         normalized_side = _normalize_trade_side_value(side)
         if not normalized_coin or normalized_side not in {"long", "short"}:
             raise PaperEntryBlocked("invalid_asset_or_side", "Paper entry requires an asset and long/short side")
@@ -1468,7 +1486,7 @@ def open_paper_trade(strategy_id, coin, side, entry_price, size, leverage=1,
 
         if config.PAPER_WATCH_ENABLED:
             from src.trading.paper_watch import admit
-            admit(conn, normalized_coin, normalized_side, size, metadata)
+            admit(conn, stored_coin, normalized_side, size, metadata)
         prepare_entry(metadata, symbol=coin, side=normalized_side, price=entry_price)
         try:
             return _insert_and_get_id(conn, """
@@ -1476,7 +1494,7 @@ def open_paper_trade(strategy_id, coin, side, entry_price, size, leverage=1,
                 (strategy_id, opened_at, coin, side, entry_price, size, leverage,
                  stop_loss, take_profit, status, client_order_id, metadata)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
-            """, (strategy_id, now, normalized_coin, normalized_side, entry_price, size, leverage,
+            """, (strategy_id, now, stored_coin, normalized_side, entry_price, size, leverage,
                   stop_loss, take_profit, key, json.dumps(metadata or {})))
         except Exception:
             if key is None:

@@ -226,8 +226,7 @@ def test_wallet_followed_only_for_exits_never_opens(monitor):
     assert monitor.after(60, holding("BTC", "ETH", "SOL", size=2.0)) == []                         # Added
     assert sorted(monitor.after(60, holding("BTC", "ETH"))) == [
         ("copy_close", "SOL"), ("copy_scale_out", "BTC"), ("copy_scale_out", "ETH")]
-    assert sorted(monitor.after(60, holding("BTC", "ETH", side="short"))) == [                     # Left our side
-        ("copy_close", "BTC"), ("copy_close", "ETH")]
+    assert monitor.after(60, holding("BTC", "ETH", side="short")) == []                            # Flipped
 
 
 # --- which wallets are followed -------------------------------------------------------------------
@@ -278,7 +277,7 @@ def book(monkeypatch):
 
 def copied(n, as_text=False, **extra):
     meta = {"is_copy_trade": True, "source_trader": address(n), **extra}
-    return {"coin": "BTC", "side": "long", "metadata": json.dumps(meta) if as_text else meta}
+    return {"coin": "BTC", "side": "long", "opened_at": "2026-01-01T00:00:00+00:00", "metadata": json.dumps(meta) if as_text else meta}
 
 
 def follows(copy_trader=None):

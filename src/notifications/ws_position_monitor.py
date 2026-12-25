@@ -60,19 +60,12 @@ class _Wallet:
     fill_at: Optional[float] = None               # First fill that no look has covered yet
     tried_at: float = -math.inf
     looked_at: float = -math.inf
+    looked_ms: int = 0                            # The same moment by the clock
     followed_at: float = field(default_factory=lambda: time.monotonic())
 
 
 def _held(positions: Mapping[str, Mapping]) -> Dict[str, tuple]:
     return {coin: (p.get("side"), p.get("size")) for coin, p in positions.items()}
-
-
-def _exits(signals: Iterable[Dict]) -> List[Dict]:
-    """Only what closes a copy.  A flip ends the position we copied, so it counts as an exit."""
-    return [
-        {**s, "type": "copy_close"} if s["type"] == "copy_flip" else s
-        for s in signals if s["type"] in ("copy_close", "copy_scale_out", "copy_flip")
-    ]
 
 
 class PositionMonitor:
@@ -160,21 +153,24 @@ class PositionMonitor:
         """Copy signals for whatever changed since the last call."""
         with self._lock:
             pending = [
-                (address, wallet, wallet.reported, wallet.positions) for address, wallet in self._wallets.items()
+                (address, wallet, wallet.reported, wallet.positions, {**wallet.trader, "looked_ms": wallet.looked_ms})
+                for address, wallet in self._wallets.items()
                 if wallet.reported is not None and wallet.positions is not None and wallet.positions is not wallet.reported
             ]
         if not pending:
             return []
         mids = hl.get_all_mids() or {}
         signals: List[Dict] = []
-        for address, wallet, before, after in pending:
+        for address, wallet, before, after, trader in pending:
             try:
-                found = self._detect(address, before, after, wallet.trader, mids)
+                found = self._detect(address, before, after, trader, mids)
             except Exception:
                 logger.warning("Could not compare positions of %s; trying again next time", address[:10], exc_info=True)
                 continue
             wallet.reported = after
-            signals += _exits(found) if wallet.trader.get("exits_only") else found
+            if trader.get("exits_only"):
+                found = [s for s in found if s["type"] in ("copy_close", "copy_scale_out")]
+            signals += found
         if signals:
             logger.info("Followed wallets: %d position changes", len(signals))
         return signals
@@ -255,10 +251,12 @@ class PositionMonitor:
             if self._missed == 3 and not self._fills:
                 logger.warning("The live wallet feed announced none of the last 3 position changes. Followed "
                                "wallets are still checked every minute, but the feed itself seems broken.")
-        if wallet.reported is None:
-            wallet.reported = positions   # Positions it already had are not new trades.
-        wallet.positions = positions
-        wallet.looked_at = began
+        with self._lock:
+            if wallet.reported is None:
+                # Positions it already had are not new trades.  A copy, as a new object, still lets the
+                # next drain compare our own open copies with this first look.
+                wallet.reported = dict(positions)
+            wallet.positions, wallet.looked_at, wallet.looked_ms = positions, began, looked_ms
 
     # --- the live feed ------------------------------------------------------------------------
 
