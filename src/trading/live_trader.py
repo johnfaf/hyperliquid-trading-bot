@@ -3412,7 +3412,7 @@ class LiveTrader:
         return self._tightest_stop(side, *(
             leg["trigger_px"] for leg in legs
             if leg and leg["leg"] == "sl" and leg["reduce_only"]
-            and leg["side"] == protect_side and leg["coin"].upper() == coin
+            and leg["side"] == protect_side and leg["coin"].upper() == coin.upper()
         ))
 
     def _cancel_protective_order_oids(self, coin: str, oids: set[int]) -> int:
@@ -3521,7 +3521,7 @@ class LiveTrader:
             pos_coin = str(pos.get("coin", "") or "").upper()
             pos_side = str(pos.get("side", "") or "").strip().lower()
             pos_size = abs(self._coerce_float(pos.get("size", pos.get("szi", 0)), 0.0))
-            if pos_coin == coin and pos_side == side and pos_size > min_size:
+            if pos_coin == coin.upper() and pos_side == side and pos_size > min_size:
                 return True
         return False
 
@@ -3537,7 +3537,7 @@ class LiveTrader:
         now_utc: datetime,
     ) -> Dict[str, Any]:
         """Close, and optionally reverse, a position after a confirmed regime flip."""
-        coin = decision.coin
+        coin = str(position.get("coin") or decision.coin)
         side = decision.side
         result: Dict[str, Any] = {
             "closed": False,
@@ -3728,7 +3728,9 @@ class LiveTrader:
         reversal_tightened = reversal_closed = reversal_reversed = reversal_failed = 0
 
         for position in positions:
-            coin = str(position.get("coin", "") or "").upper()
+            # Keep the exchange's spelling: orders and prices for kPEPE are not
+            # found under KPEPE.  Compare in upper case only.
+            coin = str(position.get("coin", "") or "")
             side = str(position.get("side", "") or "").strip().lower()
             position_size = abs(self._coerce_float(position.get("size", position.get("szi", 0))))
             entry_price = self._coerce_float(position.get("entry_price", position.get("entryPx", 0)), 0.0)
@@ -3736,7 +3738,7 @@ class LiveTrader:
             if not coin or side not in {"long", "short"} or position_size <= 0 or entry_price <= 0:
                 continue
 
-            shadow_trades = grouped_trades.get((coin, side), [])
+            shadow_trades = grouped_trades.get((coin.upper(), side), [])
             if not shadow_trades:
                 continue
             managed += 1
@@ -5887,11 +5889,12 @@ class LiveTrader:
             if positions is None:
                 logger.warning("close_position(%s): positions unavailable", coin)
                 return {"status": "error", "reason": "positions_unavailable", "message": "Positions unavailable"}
-            pos = next((p for p in positions if p.get("coin") == coin), None)
+            pos = next((p for p in positions if str(p.get("coin", "")).upper() == coin.upper()), None)
 
             if not pos:
                 logger.warning(f"No position found for {coin}")
                 return {"status": "error", "message": "No position found"}
+            coin = pos["coin"]  # The exchange's own spelling, e.g. kPEPE.
 
             size = abs(pos.get("size", 0))
             if size <= 0:

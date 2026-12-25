@@ -6,10 +6,12 @@ order building, journaling, classification and retry code runs in every test.
 import sqlite3
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
 import config
+from src.core.cycles import fast_cycle
 from src.trading import live_trader as live_trader_module
 from src.trading.live_trader import LiveTrader
 
@@ -25,7 +27,8 @@ class AllowAllFirewall:
 class Venue:
     """One-coin exchange: resting reduce-only triggers, IOC fills, and switchable outages."""
 
-    def __init__(self, size=1.0):
+    def __init__(self, size=1.0, coin="ETH"):
+        self.coin = coin
         self.price = ENTRY
         self.size = size  # signed: positive long, negative short
         self.entry = ENTRY
@@ -47,7 +50,7 @@ class Venue:
         closing = side or ("A" if self.size > 0 else "B")
         above = (closing == "A") == (kind == "tp")
         self.orders[self.next_oid] = {
-            "coin": "ETH", "oid": self.next_oid, "side": closing, "isTrigger": True, "isPositionTpsl": False,
+            "coin": self.coin, "oid": self.next_oid, "side": closing, "isTrigger": True, "isPositionTpsl": False,
             "reduceOnly": True, "orderType": "Stop Market" if kind == "sl" else "Take Profit Market",
             "sz": str(size or abs(self.size)), "origSz": str(size or abs(self.size)), "triggerPx": str(trigger),
             "triggerCondition": f"Price {'above' if above else 'below'} {trigger}",
@@ -60,9 +63,9 @@ class Venue:
         if kind in self.down:
             return None
         if kind == "allMids":
-            return {"ETH": str(self.price)}
+            return {self.coin: str(self.price)}
         if kind == "clearinghouseState":
-            position = {"coin": "ETH", "szi": str(self.size), "entryPx": str(self.entry),
+            position = {"coin": self.coin, "szi": str(self.size), "entryPx": str(self.entry),
                         "leverage": {"type": "cross", "value": LEVERAGE}}
             return {"assetPositions": [{"position": position}] if self.size else []}
         if kind in {"frontendOpenOrders", "openOrders"}:
@@ -135,12 +138,12 @@ def make(monkeypatch, tmp_path, clock):
     monkeypatch.setattr(LiveTrader, "reconcile_positions", lambda self: None)
     monkeypatch.setattr("src.notifications.telegram_bot.is_configured", lambda: False)
 
-    def build(size=1.0):
-        venue = Venue(size)
+    def build(size=1.0, coin="ETH"):
+        venue = Venue(size, coin)
         trader = LiveTrader(firewall=AllowAllFirewall(), dry_run=False, max_order_usd=1_000_000)
         trader.api_manager = venue
-        trader.asset_index_map = {"ETH": 1}
-        trader.sz_decimals_map = {"ETH": 4}
+        trader.asset_index_map = {coin: 1}
+        trader.sz_decimals_map = {coin: 4}
         trader.regime_reversal_manager = None
         return trader, venue
 
@@ -152,7 +155,7 @@ def shadow(monkeypatch):
     """The paper trade whose metadata carries the live stop between cycles."""
     def attach(trader, venue):
         trade = {
-            "id": 1, "coin": "ETH", "side": venue.side, "entry_price": venue.entry, "size": abs(venue.size),
+            "id": 1, "coin": venue.coin, "side": venue.side, "entry_price": venue.entry, "size": abs(venue.size),
             "leverage": LEVERAGE, "opened_at": datetime.now(timezone.utc).isoformat(),
             "metadata": {"risk_policy": {
                 "stop_roe_pct": 0.05, "take_profit_roe_pct": 0.60, "reward_multiple": 12.0, "time_limit_hours": 18.0,
@@ -306,8 +309,9 @@ def test_trailing_stop_survives_an_unusable_price(make, shadow, clock, outage):
     assert venue.stops() == locked
 
 
-def test_exchange_stop_wins_when_local_record_is_missing(make, shadow, clock):
-    trader, venue = make()
+@pytest.mark.parametrize("coin", ["ETH", "kPEPE"])
+def test_exchange_stop_wins_when_local_record_is_missing(make, shadow, clock, coin):
+    trader, venue = make(coin=coin)
     trade = shadow(trader, venue)
     for price in (100.0, 104.0):
         venue.price = price
@@ -587,12 +591,245 @@ def test_last_known_positions_forget_a_closed_position(make):
     assert venue.submitted == []
 
 
-def test_incomplete_emergency_close_alert_is_escaped_and_actionable(monkeypatch):
+@pytest.mark.parametrize("alert,action", [
+    ("notify_emergency_close_incomplete", "check the account"),
+    ("notify_entry_cancel_unconfirmed", "check open orders"),
+])
+def test_operator_alerts_are_escaped_and_actionable(monkeypatch, alert, action):
     from src.notifications import telegram_bot
     sent = []
     monkeypatch.setattr(telegram_bot, "is_configured", lambda: True)
     monkeypatch.setattr(telegram_bot, "_send_message", sent.append)
 
-    telegram_bot.notify_emergency_close_incomplete("Still open: <ETH> 1.0")
+    getattr(telegram_bot, alert)("Still open: <ETH> 1.0")
 
-    assert "&lt;ETH&gt; 1.0" in sent[0] and "check the account" in sent[0]
+    assert "&lt;ETH&gt; 1.0" in sent[0] and action in sent[0]
+
+
+# --- 6. The kill file must keep cancelling until the exchange confirms -----------------------
+
+class CancelOnlyTrader:
+    dry_run = False
+
+    def __init__(self, failures):
+        self.failures = failures
+        self.attempts = 0
+
+    def activate_kill_switch(self, *args, **kwargs):
+        pass
+
+    def cancel_entry_orders_detailed(self):
+        self.attempts += 1
+        success = self.attempts > self.failures
+        return {"success": success, "fetch_succeeded": success, "cancelled_count": int(success), "reason": "test"}
+
+
+@pytest.fixture
+def kill_file(monkeypatch, tmp_path, clock):
+    path = tmp_path / "KILL_SWITCH"
+    path.write_text("kill", encoding="utf-8")
+    monkeypatch.setenv("LIVE_EXTERNAL_KILL_SWITCH_FILE", str(path))
+    monkeypatch.setattr(fast_cycle, "time", clock)
+    return path
+
+
+@pytest.fixture
+def cancel_alerts(monkeypatch):
+    alerts = []
+    monkeypatch.setattr("src.notifications.telegram_bot.notify_entry_cancel_unconfirmed", alerts.append)
+    return alerts
+
+
+def test_kill_file_retries_a_failed_cancel_until_confirmed(kill_file, clock):
+    trader = CancelOnlyTrader(failures=3)
+    container = SimpleNamespace(live_trader=trader)
+    times = []
+    for _ in range(60):
+        before = trader.attempts
+        assert fast_cycle.check_file_kill_switch(container) is True
+        if trader.attempts > before:
+            times.append(clock.now)
+        clock.now += 1
+
+    assert trader.attempts == 4
+    assert min(later - earlier for earlier, later in zip(times, times[1:])) >= 5  # Never hammers the API.
+
+
+def test_kill_file_cancels_a_real_resting_entry_once_the_api_recovers(make, kill_file, clock):
+    trader, venue = make()
+    stop = venue.rest("sl", 97.0)
+    entry = venue.rest("sl", 95.0)
+    venue.orders[entry].update(isTrigger=False, reduceOnly=False, orderType="Limit", triggerPx="0.0", triggerCondition="N/A")
+    container = SimpleNamespace(live_trader=trader)
+    venue.down |= {"frontendOpenOrders", "openOrders"}
+    fast_cycle.check_file_kill_switch(container)
+    assert set(venue.orders) == {stop, entry}
+
+    venue.down.clear()
+    clock.now += 10
+    fast_cycle.check_file_kill_switch(container)
+
+    assert set(venue.orders) == {stop}
+
+
+def test_shutdown_keeps_cancelling_until_confirmed(kill_file, cancel_alerts):
+    trader = CancelOnlyTrader(failures=3)
+    container = SimpleNamespace(live_trader=trader)
+
+    assert fast_cycle.cancel_live_orders_until_confirmed(container, "run_loop_exit", timeout_s=60) is True
+    assert trader.attempts == 4 and cancel_alerts == []
+
+
+def test_shutdown_gives_up_in_time_and_alerts_the_operator(kill_file, cancel_alerts, clock):
+    trader = CancelOnlyTrader(failures=10_000)
+    container = SimpleNamespace(live_trader=trader)
+    started = clock.now
+
+    assert fast_cycle.cancel_live_orders_until_confirmed(container, "run_loop_exit", timeout_s=60) is False
+    assert 55 <= clock.now - started <= 60
+    assert len(cancel_alerts) == 1
+
+
+@pytest.mark.parametrize("live_trader", [
+    None, SimpleNamespace(dry_run=True), SimpleNamespace(dry_run=False),  # The last cannot tell entries from exits.
+])
+def test_shutdown_does_not_wait_when_there_is_nothing_it_can_cancel(kill_file, cancel_alerts, clock, live_trader):
+    started = clock.now
+
+    fast_cycle.cancel_live_orders_until_confirmed(SimpleNamespace(live_trader=live_trader), "test", timeout_s=60)
+
+    assert clock.now == started and cancel_alerts == []
+
+
+def test_bot_shutdown_retries_and_records_the_confirmed_cancel(kill_file, cancel_alerts, monkeypatch):
+    import main
+    bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
+    bot.container = SimpleNamespace(live_trader=CancelOnlyTrader(failures=2))
+    bot._shutdown_orders_cancelled = False
+
+    bot._cancel_live_orders_for_shutdown("run_loop_exit")
+
+    assert bot.container.live_trader.attempts == 3
+    assert bot._shutdown_orders_cancelled is True
+
+
+# --- 7. Bookkeeping failures must not skip live stop management ------------------------------
+
+@pytest.mark.parametrize("broken", ["paper", "daily_pnl", "reconcile", "manage", "audit", None])
+def test_fast_cycle_runs_every_live_exit_step_despite_a_failure(monkeypatch, broken):
+    ran = []
+
+    def step(name, result=None):
+        def run(*args, **kwargs):
+            ran.append(name)
+            if name == broken:
+                raise sqlite3.OperationalError("database or disk is full")
+            return result
+        return run
+
+    container = SimpleNamespace(
+        paper_trader=SimpleNamespace(check_open_positions=step("paper", [])),
+        live_trader=SimpleNamespace(
+            snapshot_balance=lambda: None, update_daily_pnl_from_fills=step("daily_pnl"),
+            manage_open_positions=step("manage", {}), audit_live_order_hygiene=step("audit", {}),
+        ),
+        copy_trader=SimpleNamespace(scan_top_traders=step("new_copy_trades", [])),
+    )
+    monkeypatch.setattr(fast_cycle, "check_file_kill_switch", lambda container: False)
+    monkeypatch.setattr(fast_cycle, "is_live_trading_active", lambda container: True)
+    monkeypatch.setattr(fast_cycle, "sync_shadow_book_to_live", step("reconcile", []))
+    monkeypatch.setattr(fast_cycle, "_scan_whale_trades", lambda container: None)
+
+    fast_cycle.run_fast_cycle(container, cycle_count=5)
+
+    assert ran[:5] == ["paper", "daily_pnl", "reconcile", "manage", "audit"]
+    # A broken step still counts towards the kill switch and still stops new trades.
+    assert ("new_copy_trades" in ran) is (broken is None)
+    assert container._fast_cycle_consecutive_failures == (0 if broken is None else 1)
+
+
+# --- 8. Exits must work for coins the exchange lists in mixed case ---------------------------
+
+def test_mixed_case_coin_gets_a_trailing_stop(make, shadow, clock):
+    trader, venue = make(coin="kPEPE")
+    shadow(trader, venue)
+    for price in (100.0, 104.0, 103.5):
+        venue.price = price
+        clock.now += 60
+        assert trader.manage_open_positions()["failed"] == 0
+
+    assert venue.stops() == [pytest.approx(103.22)]
+
+
+def test_mixed_case_coin_is_closed_on_its_time_limit(make, shadow):
+    trader, venue = make(coin="kPEPE")
+    shadow(trader, venue)["opened_at"] = "2020-01-01T00:00:00+00:00"
+
+    assert trader.manage_open_positions()["closed"] == 1
+    assert venue.size == 0
+
+
+@pytest.mark.parametrize("name", ["kPEPE", "KPEPE", "kpepe"])
+def test_close_position_accepts_any_case(make, name):
+    trader, venue = make(coin="kPEPE")
+
+    assert trader._is_order_result_success(trader.close_position(name))
+    assert venue.size == 0
+
+
+def test_mixed_case_coin_is_closed_and_cleaned_up_on_a_regime_reversal(make, shadow):
+    from src.trading.regime_reversal_manager import RegimeReversalConfig, RegimeReversalManager
+    trader, venue = make(coin="kPEPE")
+    shadow(trader, venue)["opened_at"] = datetime.now(timezone.utc).isoformat()
+    venue.rest("sl", 97.0)
+    trader.regime_reversal_manager = RegimeReversalManager(
+        RegimeReversalConfig(close_enabled=True, confirm_cycles=1, min_position_age_seconds=0))
+    trader.regime_forecaster = SimpleNamespace(
+        predict_regime=lambda coin: {"regime": "bearish", "confidence": 0.99, "signal": -0.9})
+
+    assert trader.manage_open_positions()["closed"] == 1
+    assert venue.size == 0 and venue.stops() == []
+
+
+def test_mixed_case_position_is_recognised_as_still_open(make):
+    trader, venue = make(coin="kPEPE")
+
+    assert trader._position_still_open_same_side("kPEPE", "long") is True
+    assert trader._position_still_open_same_side("kPEPE", "short") is False
+
+
+def test_optional_regime_flip_exit_handles_mixed_case_coins(make, shadow, monkeypatch):
+    from src.trading import regime_flip_exit
+    trader, venue = make(coin="kPEPE")
+    shadow(trader, venue)["opened_at"] = "2020-01-01T00:00:00+00:00"
+    for name, value in (("ENABLED", True), ("DRY_RUN", False), ("MIN_CONSECUTIVE_CYCLES", 1),
+                        ("REQUIRE_FORECASTER_AGREE", False)):
+        monkeypatch.setattr(config, f"REGIME_FLIP_EXIT_{name}", value)
+    monkeypatch.setattr(regime_flip_exit, "_coin_direction", lambda data: data.get("direction", ""))
+    monkeypatch.setattr(regime_flip_exit, "_coin_confidence", lambda data: data.get("confidence", 0.0))
+    monkeypatch.setattr(regime_flip_exit, "is_live_trading_active", lambda container: True)
+    monkeypatch.setattr(regime_flip_exit, "get_live_trader", lambda container: trader)
+
+    regime_flip_exit.evaluate_regime_flip_exits(
+        SimpleNamespace(), {"per_coin": {"kPEPE": {"direction": "down", "confidence": 0.95}}})
+
+    assert venue.size == 0
+
+
+@pytest.mark.parametrize("policy", ["break_even_stop", "trailing_stop", "time_decay_sl"])
+def test_optional_stop_policies_handle_mixed_case_coins(make, shadow, monkeypatch, policy):
+    import importlib
+    module = importlib.import_module(f"src.trading.{policy}")
+    trader, venue = make(coin="kPEPE")
+    shadow(trader, venue)["opened_at"] = "2020-01-01T00:00:00+00:00"
+    venue.price = 104.0
+    venue.rest("sl", 97.0)
+    monkeypatch.setattr(config, f"{policy.upper()}_ENABLED", True)
+    monkeypatch.setattr(config, f"{policy.upper()}_DRY_RUN", False)
+    monkeypatch.setattr(module, "get_all_mids", lambda: {"kPEPE": "104.0"})
+    monkeypatch.setattr(module, "is_live_trading_active", lambda container: True)
+    monkeypatch.setattr(module, "get_live_trader", lambda container: trader)
+
+    getattr(module, f"evaluate_{policy}")(SimpleNamespace())
+
+    assert len(venue.stops()) == 1 and venue.stops()[0] > 97.0

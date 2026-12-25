@@ -229,7 +229,7 @@ def evaluate_regime_flip_exits(container, regime_data: Optional[Dict[str, Any]])
 
     for pos in positions:
         try:
-            coin = str(pos.get("coin", "")).upper()
+            coin = str(pos.get("coin", "") or "")  # Exchange spelling, e.g. kPEPE.
             if not coin:
                 continue
             # szi > 0 = long, < 0 = short.  Use pos["side"] when available
@@ -255,7 +255,7 @@ def evaluate_regime_flip_exits(container, regime_data: Optional[Dict[str, Any]])
                 continue
 
             # Gate 2 + 3: regime direction + confidence
-            coin_data = per_coin.get(coin) or per_coin.get(coin.lower()) or {}
+            coin_data = per_coin.get(coin) or per_coin.get(coin.upper()) or per_coin.get(coin.lower()) or {}
             direction = _coin_direction(coin_data)
             conf = _coin_confidence(coin_data)
             against = (
