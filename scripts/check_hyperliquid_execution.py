@@ -4,7 +4,6 @@ from decimal import Decimal, ROUND_DOWN
 from getpass import getpass
 import json
 from pathlib import Path
-import re
 import secrets
 import sys
 from time import sleep, time
@@ -12,8 +11,9 @@ from time import sleep, time
 import requests
 
 from src.trading.hyperliquid_order_recovery import recover_submissions
-from src.trading.live_trader_signing import HyperliquidSigner, _hl_format_price, _hl_normalize_decimal
+from src.trading.live_trader_signing import _hl_format_price, _hl_normalize_decimal
 from src.trading.order_journal import OrderJournal
+from src.trading.testnet import SandboxSigner, address, post
 
 INFO = {"mainnet": "https://api.hyperliquid.xyz/info", "testnet": "https://api.hyperliquid-testnet.xyz/info"}
 COINS = ("BTC", "ETH", "SOL")
@@ -24,33 +24,11 @@ def now():
     return int(time() * 1000)
 
 
-class SandboxSigner(HyperliquidSigner):
-    # The SDK uses the same L1 domain on both networks; only the agent source changes.
-    CHAIN_ID = 1337
-    DOMAIN = {**HyperliquidSigner.DOMAIN, "chainId": 1337}
-    SOURCE = "b"
-
-
-def post(url, body):
-    with requests.Session() as client:
-        client.trust_env = False
-        response = client.post(url, json=body, timeout=(4, 6), allow_redirects=False)
-        if response.status_code != 200:
-            raise RuntimeError(f"venue HTTP {response.status_code}")
-        return response.json()
-
-
 def number(v):
     x = Decimal(str(v))
     if not x.is_finite():
         raise ValueError("invalid venue amount")
     return x
-
-
-def address(value):
-    if not re.fullmatch(r"0x[0-9a-fA-F]{40}", value) or int(value, 16) == 0:
-        raise ValueError("invalid account")
-    return value.lower()
 
 
 class Venue:

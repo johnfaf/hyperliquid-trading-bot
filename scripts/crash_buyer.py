@@ -1,20 +1,32 @@
 #!/usr/bin/env python3
-"""Run the crash buyer on its own, or see how it is doing.  Paper money only.
+"""Run the crash buyer on its own, or see how it is doing.  Never real money.
 
-    python -m scripts.crash_buyer run       # Keep running; needs no keys and little memory
+    python -m scripts.crash_buyer run       # Keep running on paper; needs no keys and little memory
     python -m scripts.crash_buyer status
+    python -m scripts.crash_buyer close     # Sell everything and stop for good
 
-The main bot runs it in the background.  deploy/crash-buyer/install.sh sets it up on its own
-in a small container that restarts by itself.  See docs/crash-buyer.md.
+The same with orders on Hyperliquid's test network, which uses play money:
+
+    python -m scripts.crash_buyer test-setup            # Save and check the key of a test-network API wallet
+    python -m scripts.crash_buyer test-drill            # Fake a crash: buy, restart, sell, compare
+    python -m scripts.crash_buyer run --test-orders     # status and close take --test-orders too
+
+The main bot runs the paper version in the background.  deploy/crash-buyer/install.sh sets either up on
+its own in a small container that restarts by itself.  See docs/crash-buyer.md.
 """
 from __future__ import annotations
 
 import argparse
+import getpass
+import json
 import logging
+import os
 import signal
+import sqlite3
 import sys
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,17 +40,58 @@ from src.trading.crash_buyer import CrashBuyer, path_for, status  # noqa: E402
 logger = logging.getLogger("crash_buyer")
 TICK_S = 5.0
 MIN_BALANCE = 1_200.0
+TEST_BALANCE = 1_000.0   # What the test network's faucet gives
+
+
+def key_file() -> Path:
+    return path_for().with_name("testnet_key.json")
+
+
+def account_file(args) -> Path:
+    return args.file or (Path(config.DB_PATH).with_suffix(".crash_test.sqlite3") if args.test_orders else path_for())
+
+
+def testnet(account_and_key):
+    """The test network with this key, if the key is what it should be."""
+    from src.trading.testnet import Lost, Testnet   # Only test orders need the signing packages
+
+    try:
+        venue = Testnet(*account_and_key)
+        venue.check_key()
+    except Lost as exc:
+        raise SystemExit(f"The key could not be checked: {exc}") from None
+    except ValueError as exc:
+        raise SystemExit(f"This key cannot be used: {exc}") from None
+    return venue
+
+
+def saved_key(path: Path):
+    from src.trading.testnet import load_key
+
+    if not path.exists():
+        raise SystemExit(f"no key at {path}; run: python -m scripts.crash_buyer test-setup")
+    try:
+        return load_key(path)
+    except (OSError, ValueError, KeyError) as exc:
+        raise SystemExit(f"cannot use {path}: {exc}") from None
 
 
 def run(args) -> int:
-    if args.balance < MIN_BALANCE:
-        raise SystemExit(f"--balance must be at least {MIN_BALANCE:,.0f}, or buys fall below Hyperliquid's $10 minimum")
+    balance = args.balance or (TEST_BALANCE if args.test_orders else config.CRASH_BUYER_BALANCE)
+    least = TEST_BALANCE if args.test_orders else MIN_BALANCE
+    if balance < least:
+        raise SystemExit(f"--balance must be at least {least:,.0f}, or buys fall below Hyperliquid's $10 minimum")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     stop = threading.Event()
     for name in (signal.SIGINT, signal.SIGTERM):
         signal.signal(name, lambda *_: stop.set())
-    buyer = CrashBuyer(args.file, args.balance)
-    logger.info("Crash buyer started in paper mode. Account file: %s", buyer.path)
+    if args.test_orders:
+        from src.trading.crash_orders import TestnetBuyer
+
+        buyer = TestnetBuyer(account_file(args), testnet(saved_key(args.key)), balance)
+    else:
+        buyer = CrashBuyer(account_file(args), balance)
+    logger.info("Crash buyer started in %s mode. Account file: %s", buyer.money, buyer.path)
     while not stop.wait(TICK_S):
         try:
             buyer.tick()
@@ -47,27 +100,71 @@ def run(args) -> int:
     return 0
 
 
+def test_setup(args) -> int:
+    account = input("Address of your test-network account (0x...): ").strip()
+    key = getpass.getpass("Private key of the API wallet made for it (stays hidden): ").strip()
+    testnet((account, key))
+    args.key.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(os.open(args.key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+        os.fchmod(out.fileno(), 0o600)   # Also when an older file had other rights
+        json.dump({"account": account, "key": key}, out)
+    print(f"The key works, and only on the test network. Saved in {args.key}, readable by this user only.")
+    return 0
+
+
+def test_drill(args) -> int:
+    from src.trading.crash_orders import drill
+    from src.trading.testnet import Lost
+
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+    path = path_for().with_name(f"drill-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.sqlite3")
+    try:
+        return 0 if drill(testnet(saved_key(args.key)), path, args.coins, time.sleep) else 1
+    except (Lost, ValueError) as exc:
+        raise SystemExit(f"The drill stopped: {exc}") from exc
+
+
+def close(args) -> int:
+    path = account_file(args)
+    if not path.exists():
+        raise SystemExit(f"no account at {path}")
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        db.execute("UPDATE account SET stopped_ms = COALESCE(stopped_ms, ?)", (int(time.time() * 1000),))
+        seen = db.execute("SELECT seen_ms FROM account").fetchone()[0]
+    print("It buys nothing more, and sells everything " + (
+        "within a minute or two." if time.time() - seen / 1000 < 180 else "when it runs again. It is NOT RUNNING now."))
+    return 0
+
+
 def _day(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
 
 
 def show(args) -> int:
-    if not args.file.exists():
-        raise SystemExit(f"no account at {args.file}; the bot creates it when it runs")
-    s = status(args.file)
+    path = account_file(args)
+    if not path.exists():
+        raise SystemExit(f"no account at {path}; the bot creates it when it runs")
+    s = status(path)
     age = time.time() - s["seen_ms"] / 1000
-    print(f"Paper account: ${s['value']:,.2f} from ${s['start']:,.2f} since {_day(s['started_ms'])[:10]} "
-          f"({s['value'] / s['start'] - 1:+.1%}), lowest {s['lowest'] / s['start'] - 1:+.1%}")
+    print(f"{'Paper' if s['orders'] is None else 'Test-network'} account: ${s['value']:,.2f} from ${s['start']:,.2f} since "
+          f"{_day(s['started_ms'])[:10]} ({s['value'] / s['start'] - 1:+.1%}), lowest {s['lowest'] / s['start'] - 1:+.1%}")
     if not s["seen_ms"] or age > 180:
         print("NOT RUNNING: " + (f"last price check {_day(s['seen_ms'])} UTC" if s["seen_ms"] else "no price check yet"))
     if s["stopped_ms"]:
-        print(f"Stopped for good on {_day(s['stopped_ms'])} UTC because the loss limit was reached")
+        print(f"Stopped for good on {_day(s['stopped_ms'])} UTC, by the loss limit or the close command")
     if s["btc_dip"] is not None and s["btc_needs"] is not None:
         print(f"Bitcoin is {s['btc_dip']:+.2%} from its hourly average; buying starts at {s['btc_needs']:+.2%}")
     print(f"{s['closed']} finished trades on {s['crash_days']} crash days, {s['open']} open")
+    if s["orders"]:
+        print("Orders: " + ", ".join(f"{s['orders'].get(state, 0)} {words}" for state, words in (
+            ("done", "traded"), ("refused", "traded nothing"), ("sent", "waiting for an answer"))))
+    if s["refused"]:
+        print(f"The last one that traded nothing: {s['refused']['coin']}, {_day(s['refused']['at_ms'])}, {s['refused']['note']}")
     if s["closed"]:
         print(f"Won {s['won'] / s['closed']:.0%}, average {s['average']:+.2%} a trade after costs")
-    if s["book_cost"] is not None:
+    if s["orders"] is not None:
+        print("Prices there are not real, so only the orders matter, not the result")
+    elif s["book_cost"] is not None:
         print(f"Order books cost {s['book_cost']:.2%} per side; the test assumed 0.15%")
     for t in s["trades"][-args.last:]:
         result = (f"sold {_day(t['closed_ms'])}  {t['net'] / (t['quantity'] * t['entry']):+7.2%}  ${t['net']:+.2f}"
@@ -80,13 +177,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     shared = argparse.ArgumentParser(add_help=False)
-    shared.add_argument("--file", type=Path, default=path_for(), help="the account file")
-    start = commands.add_parser("run", parents=[shared], help="watch prices and trade on paper until stopped")
-    start.add_argument("--balance", type=float, default=config.CRASH_BUYER_BALANCE, help="for a new account file")
+    shared.add_argument("--file", type=Path, help="the account file")
+    shared.add_argument("--test-orders", action="store_true", help="play money on Hyperliquid's test network")
+    key = argparse.ArgumentParser(add_help=False)
+    key.add_argument("--key", type=Path, default=key_file(), help="where the test-network key is kept")
+    start = commands.add_parser("run", parents=[shared, key], help="watch prices and trade until stopped")
+    start.add_argument("--balance", type=float, help="for a new account file")
     start.set_defaults(action=run)
     look = commands.add_parser("status", parents=[shared], help="results so far")
     look.add_argument("--last", type=int, default=20, help="how many trades to list")
     look.set_defaults(action=show)
+    commands.add_parser("close", parents=[shared], help="sell everything and stop for good").set_defaults(action=close)
+    commands.add_parser("test-setup", parents=[key], help="save a test-network key").set_defaults(action=test_setup)
+    test = commands.add_parser("test-drill", parents=[key], help="buy, restart, sell and compare, in about a minute")
+    test.add_argument("--coins", type=int, default=6)
+    test.set_defaults(action=test_drill)
     args = parser.parse_args(argv)
     return args.action(args)
 
