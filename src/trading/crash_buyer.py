@@ -75,6 +75,7 @@ class CrashBuyer:
         self._minute = self._ranked_day = self._loading_day = -1
         self._todo: List[str] = []
         self._tries: Dict[str, int] = {}
+        self._pause_until = 0
         self._hourly: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
         self._filled_at: Dict[str, int] = {}
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +99,8 @@ class CrashBuyer:
         if minute == self._minute:
             self._load_history(now)
             return
-        prices = {c: p for c, p in self.feed.get_all_mids().items() if p > 0 and not c.startswith("@")}
+        # The feed also lists over a thousand spot ("@1") and outcome ("#10") markets.  Perpetuals have plain names.
+        prices = {c: p for c, p in self.feed.get_all_mids().items() if p > 0 and c.isalnum()}
         if "BTC" not in prices:
             return   # No answer: ask again on the next call.
         self._minute = minute
@@ -114,6 +116,8 @@ class CrashBuyer:
     def _load_history(self, now: int) -> None:
         """Rank coins and measure normal moves once a day, then fill holes in the last hour.  One request per call."""
         day = now // DAY_MS
+        if now < self._pause_until:
+            return
         if self._loading_day != day:
             contexts = self.feed.get_asset_contexts()
             if "BTC" not in contexts:
@@ -122,13 +126,13 @@ class CrashBuyer:
             self._todo = ["BTC"] + [c for c in by_volume[:CANDIDATES] if c != "BTC"]
             self._tries, self._hourly, self._loading_day = {}, {}, day
         elif self._todo:
-            self._load_month(self._todo.pop(0), day)
+            self._load_month(self._todo.pop(0), day, now)
             if not self._todo:
                 self._rank(day)
         elif self._ranked_day == day:
             self._fill_last_hour(now)
 
-    def _load_month(self, coin: str, day: int) -> None:
+    def _load_month(self, coin: str, day: int, now: int) -> None:
         first = (day - crash_dips.LOOKBACK_DAYS) * 24
         candles = self.feed.get_candles(coin, "1h", start_time=first * HOUR_MS, end_time=day * DAY_MS - 1)
         closes, dollars = np.full(crash_dips.LOOKBACK_DAYS * 24, np.nan), np.zeros(crash_dips.LOOKBACK_DAYS * 24)
@@ -140,6 +144,7 @@ class CrashBuyer:
         if candles:
             self._hourly[coin] = closes, dollars
             return
+        self._pause_until = now + MINUTE_MS   # Usually a rate limit, which asking again at once would prolong
         self._tries[coin] = self._tries.get(coin, 0) + 1
         if coin == "BTC" or self._tries[coin] < MAX_TRIES:
             self._todo.append(coin)   # Nothing works without Bitcoin, so keep asking for it.

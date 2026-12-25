@@ -51,17 +51,40 @@ to November. The lowest point any account reached was 25% below its start.
 The same trades at Binance spot prices gave similar results, so this is not a quirk of futures.
 The bot's own code was replayed through all 196 crash days and made 98% of the same trades.
 
+**Profits come in bursts.** In coins that Hyperliquid lists, the rule made 10.8% from January to May 2026
+and only about 2.6% from June to 24 December, before server costs. A quarter of all seven-month periods
+since 2020 were as weak.
+
 **Tried and rejected:** the mirror image, selling market-wide spikes (lost money from 2023); buying coins
 that crash alone; the weekly trend rule (made money, but 11% of random dates did as well);
 long/short portfolios on trend, momentum and funding across 50 coins (failed from 2024); hedged funding on
 coins that can be hedged (about 5% a year, and nothing in 2026).
 
+## On Hyperliquid's own data
+
+The tests above use Binance prices. Checked against Hyperliquid's public data on 25 December 2026:
+
+| Check | Result |
+|---|---|
+| 524 crash trades since June 2023 in coins it listed then, moved to its own price level and charged its own funding | +4.1% a trade, against +4.3% at Binance prices. It was 0.04% cheaper in the hour of buying, and funding cost 0.02% |
+| 60 crash trades since June 2026, on its hourly candles | Prices 0.06% apart at the end of the crash hour and 0.04% a day later |
+| The rule run on its own 15-minute prices and coin ranking, November and December 2026 | Buys on the same two days as on Binance, at prices 0.04% apart |
+| A $50 order in its order books on a calm evening | Costs 0.005% per side; the tests assume 0.15% |
+| One small coin's order book in the drop of 1 February 2026 | 0.04% per side around the low, 0.07% in the worst twentieth |
+
+The first row uses hourly averages, because finer prices that old are not public.
+
+December 2026 is the only month nothing was tuned on. Up to the 24th, on one-minute prices, the rule made
+18 trades on two days for +0.6% of the account, while Bitcoin fell 17%.
+
 ## What could still go wrong
 
-- **These are Binance prices.** What it costs to trade on Hyperliquid in the middle of a crash is
-  unknown. The paper account prices every fill from Hyperliquid's live order book to find out.
+- **Order books in a severe crash are still unseen.** Hyperliquid's prices and funding match the tests,
+  but its order books were only seen on a calm day and for one coin in a moderate drop. The paper account
+  prices every fill from the live order book to find out. The average trade earned about 4%, so costs would
+  have to be more than ten times the assumed 0.15% to use that up.
 - The condition that Bitcoin must be falling too, and the 24-hour hold, were settled after seeing
-  both periods. Every variant tried made money in both, but no data is left that is completely unseen.
+  both periods. Every variant tried made money in both, but nothing before December 2026 is completely unseen.
 - Results come from 16 to 38 crash days a year. The longest wait between two was 109 days.
 - In a long bear market it loses: a crash can continue the next day, as in May 2022 (-11% in one day).
 - **Server cost decides whether it pays.** On $2,000, $20 a month is 12% a year: 47% of the one-year
