@@ -24,6 +24,7 @@ LEDGERS = {
     "orders.db": {"orders", "fills"},
     "risk.db": {"account_equity_samples"},
     "funding.db": {"paper_oracle_samples", "paper_funding_rates"},
+    "signals.db": {"signals", "wallet_rosters", "recording_days"},
     "stock.db": {"orders", "fills"},
 }
 REQUIRED = {"bot.db", "decisions.db", "risk.db", "funding.db", "stock.db"}

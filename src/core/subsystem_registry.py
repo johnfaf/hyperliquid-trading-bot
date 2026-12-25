@@ -990,24 +990,13 @@ def build_subsystems(
         )
 
     # ─── Position monitor (WebSocket) ─────────────────────────
-    if "position_monitor" in profile:
-        try:
-            import src.data.database as db
-            quarantined = db.quarantine_invalid_traders()
-            if quarantined:
-                logger.warning(
-                    "Position monitor skipped %d malformed trader row(s) from runtime DB",
-                    len(quarantined),
-                )
-            top_traders = db.get_active_traders(valid_only=True)[:20]
-            if top_traders:
-                c.position_monitor = _safe_init(
-                    "position_monitor",
-                    lambda: _start_position_monitor(top_traders),
-                    health,
-                )
-        except Exception as exc:
-            logger.warning("  FAIL position_monitor - %s", exc)
+    # The fast cycle tells it which wallets to follow.
+    if "position_monitor" in profile and c.copy_trader:
+        c.position_monitor = _safe_init(
+            "position_monitor",
+            lambda: _start_position_monitor(c.copy_trader),
+            health,
+        )
 
     # ─── WebSocket feed ───────────────────────────────────────
     try:
@@ -1187,8 +1176,8 @@ def heartbeat_active(container: SubsystemContainer,
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _start_position_monitor(top_traders):
+def _start_position_monitor(copy_trader):
     from src.notifications.ws_position_monitor import PositionMonitor
-    pm = PositionMonitor(max_signal_queue=500)
-    pm.start([t["address"] for t in top_traders])
+    pm = PositionMonitor(copy_trader._detect_position_changes)
+    pm.start()
     return pm

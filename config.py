@@ -576,6 +576,11 @@ PAPER_MAX_PLANNED_STOP_LOSS_PCT = _safe_env_float(
 )
 PAPER_PORTFOLIO_GUARD_ENABLED = _safe_env_bool("PAPER_PORTFOLIO_GUARD_ENABLED", False)
 PAPER_WATCH_ENABLED = _safe_env_bool("PAPER_WATCH_ENABLED", False)
+
+# Append-only record of what copy, options, Polymarket, whale, liquidation and LLM
+# sources said, so they can be tested later. Observes only. See docs/signal-recorder.md.
+SIGNAL_LOG_ENABLED = _safe_env_bool("SIGNAL_LOG_ENABLED", True)
+SIGNAL_LOG_MIN_FREE_MB = _safe_env_float("SIGNAL_LOG_MIN_FREE_MB", 1024.0, lo=0.0, hi=1_000_000.0)
 PAPER_FUNDING_LEDGER_ENABLED = _safe_env_bool("PAPER_FUNDING_LEDGER_ENABLED", False)
 PAPER_DAILY_EQUITY_LOSS_PCT = _safe_env_float("PAPER_DAILY_EQUITY_LOSS_PCT", .03, lo=.001, hi=.25)
 PAPER_MAX_EQUITY_DRAWDOWN_PCT = _safe_env_float("PAPER_MAX_EQUITY_DRAWDOWN_PCT", .10, lo=.001, hi=.50)
@@ -2063,22 +2068,6 @@ HEDGER_KRAKEN_SYMBOL_TEMPLATE = os.environ.get(
 )
 HEDGER_KRAKEN_ORDER_TYPE = os.environ.get("HEDGER_KRAKEN_ORDER_TYPE", "mkt")
 HEDGER_RATE_LIMIT_MS = int(os.environ.get("HEDGER_RATE_LIMIT_MS", 100))
-
-# ─── PositionMonitor (WebSocket subscriptions) ─────────────────
-# When True, only bootstrap and subscribe to tracked wallets that have shown
-# positions or fills within the last POSITION_MONITOR_ACTIVITY_LOOKBACK_S
-# seconds. Inactive wallets are skipped until the next periodic full refresh
-# (POSITION_MONITOR_FULL_REFRESH_S). This cuts wasted REST calls and
-# Hyperliquid "Inactive" reconnect churn when tracking large lists.
-POSITION_MONITOR_ACTIVITY_FILTER_ENABLED = os.environ.get(
-    "POSITION_MONITOR_ACTIVITY_FILTER_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-POSITION_MONITOR_ACTIVITY_LOOKBACK_S = int(
-    os.environ.get("POSITION_MONITOR_ACTIVITY_LOOKBACK_S", 21600)  # 6 hours
-)
-POSITION_MONITOR_FULL_REFRESH_S = int(
-    os.environ.get("POSITION_MONITOR_FULL_REFRESH_S", 86400)  # 24 hours
-)
 
 # ─── Scheduling ────────────────────────────────────────────────
 # 3-tier scheduling:

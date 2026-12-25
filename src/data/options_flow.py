@@ -18,6 +18,7 @@ from collections import defaultdict
 
 import requests
 import config
+from src.data import signal_log
 
 logger = logging.getLogger(__name__)
 
@@ -706,6 +707,12 @@ class OptionsFlowScanner:
                     else f"scan ok: {successful_fetches} currencies"
                 )
                 state_method("options_flow", reason=state_reason, metadata=summary)
+        signal_log.record("options_flow", [
+            {"coin": c["ticker"], "side": c["direction"], "price": c["spot_price"],
+             "confidence": c["conviction_pct"] / 100, "net_flow": c["net_flow"], "prints": c["total_prints"],
+             "bullish_notional": c["bullish_notional"], "bearish_notional": c["bearish_notional"]}
+            for c in self.top_convictions
+        ])
         persisted = self._persist_summary_history()
         if persisted:
             summary["summary_rows_persisted"] = persisted

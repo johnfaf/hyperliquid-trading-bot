@@ -55,6 +55,7 @@ KNOWN_SQLITE_ONLY_TABLES: set[str] = {
 # every module: a new router-backed "orders" table still needs a PG migration.
 SQLITE_ONLY_MODULE_TABLES = {
     "data/decision_coverage.py": {"evidence"},  # sibling .decisions.sqlite3
+    "data/signal_log.py": {"signals", "watched_wallets", "wallet_rosters", "recording_days"},  # sibling .signals.sqlite3
     "data/absorption_feed.py": {"frames", "decisions"},  # independent public-feed ledger
     "learning/research_trials.py": {"trial_plans", "trial_results", "trial_rejections"},  # isolated research ledger
     "trading/order_journal.py": {"orders", "fills", "pauses"},  # per-account execution journal

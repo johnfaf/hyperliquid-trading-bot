@@ -73,7 +73,7 @@ these strategies: judging a changed version needs data from December 2026 on.
 - Prices and funding are from Binance USD-M futures, because Hyperliquid's API only serves
   the last 5,000 candles. Its prices, funding and liquidity differ, most of all for small coins.
 - Fills do not depend on order size, and every fill is a taker fill.
-- Copy trading, options flow, Polymarket and the LLM filter cannot be checked: there is no
-  recorded history of what they saw.
+- Copy trading, options flow, Polymarket and the LLM filter can only be checked on what the
+  [signal recorder](signal-recorder.md) has kept since it was switched on.
 - `src/backtest/backtester.py` (golden-wallet fills) and the dated research studies in
   `src/backtest/` keep their own code. Their results are not comparable with this check.

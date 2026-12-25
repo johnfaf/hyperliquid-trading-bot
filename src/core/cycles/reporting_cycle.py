@@ -11,6 +11,7 @@ import logging
 
 import config
 from src.data import database as db
+from src.data import signal_log
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -449,6 +450,7 @@ def _check_pipeline_health(container, cycle_count: int) -> None:
 
 def _log_module_stats(container):
     """Log V2.5+ module statistics."""
+    _safe_stat("Signal log", signal_log.status_line)
     _safe_stat("LCRS", lambda: (
         container.liquidation_strategy and
         _fmt("setups_detected={setups_detected}, signals={signals_generated}, "
