@@ -22,12 +22,16 @@ from src.data import signal_log
 
 logger = logging.getLogger(__name__)
 
+# The exchange keeps listing a trade among its recent ones for many scans.  Remember each until
+# this long after it was last listed, so that it is reported once.
+FORGET_AFTER_S = 86_400.0
+
 
 class WhaleScanner:
     """Detect and track whale trades across monitored coins."""
 
     def __init__(self, cryptocom_client=None, coins: Optional[List[str]] = None,
-                 min_notional: float = 100000.0, cache_ttl: float = 30.0):
+                 min_notional: float = 100000.0):
         """
         Initialize whale scanner.
 
@@ -35,16 +39,14 @@ class WhaleScanner:
             cryptocom_client: Instance of CryptoComClient (lazy-loaded if None)
             coins: List of coins to monitor (default: ["BTC", "ETH", "SOL"])
             min_notional: Minimum notional USD value to flag as whale (default $100k)
-            cache_ttl: Cache TTL in seconds to avoid duplicate signals
         """
         self.cryptocom_client = cryptocom_client
         self._coins = coins or ["BTC", "ETH", "SOL"]
         self._min_notional = min_notional
-        self._cache_ttl = cache_ttl
         self._last_scan_time = 0.0
         self._scan_count = 0
         self._whales_found = 0
-        self._whale_cache: Dict[str, float] = {}
+        self._whale_cache: Dict[str, float] = {}   # Trade -> when it was last listed
         self._cache_lock = threading.Lock()
 
         logger.info(
@@ -80,7 +82,7 @@ class WhaleScanner:
         with self._cache_lock:
             expired_keys = [
                 key for key, ts in self._whale_cache.items()
-                if (current_time - ts) > self._cache_ttl
+                if (current_time - ts) > FORGET_AFTER_S
             ]
             for key in expired_keys:
                 self._whale_cache.pop(key, None)
@@ -105,7 +107,7 @@ class WhaleScanner:
                     continue
 
                 for whale in whale_trades:
-                    # Deduplicate within cache TTL
+                    # Report each trade only the first time it is listed
                     w_coin = whale.get("coin", coin)
                     w_side = whale.get("side", "")
                     w_price = float(whale.get("price", 0) or 0)
@@ -115,13 +117,10 @@ class WhaleScanner:
                     # distinct trades that share coarse notional buckets.
                     cache_key = f"{w_coin}:{w_side}:{w_ts}:{w_price:.4f}:{w_qty:.6f}"
                     with self._cache_lock:
-                        if cache_key in self._whale_cache:
-                            cache_age = current_time - self._whale_cache[cache_key]
-                            if cache_age < self._cache_ttl:
-                                # Skip duplicate within TTL
-                                continue
-                        # Record in cache
+                        already_reported = cache_key in self._whale_cache
                         self._whale_cache[cache_key] = current_time
+                    if already_reported:
+                        continue
 
                     # ★ L9 FIX: previously this block used whale["coin"]
                     # subscript access while the cache-key block above used

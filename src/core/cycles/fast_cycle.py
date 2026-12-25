@@ -518,7 +518,6 @@ def _scan_whale_trades(container) -> None:
                 container.whale_scanner = WhaleScanner(
                     coins=["BTC", "ETH", "SOL"],
                     min_notional=100000.0,
-                    cache_ttl=30.0
                 )
                 logger.info("[whale] WhaleScanner initialized")
             except Exception as e:

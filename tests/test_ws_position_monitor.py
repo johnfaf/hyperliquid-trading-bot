@@ -1,6 +1,8 @@
 import logging
 import time
 
+import pytest
+
 from src.notifications.ws_position_monitor import (
     PositionMonitor,
     _TransientWebSocketLibraryLogFilter,
@@ -393,6 +395,7 @@ def test_rest_reconcile_subscribes_watch_only_trader_when_position_appears(monke
     address = "0x" + "2" * 40
     monitor._connected = True
     monitor._tracked_addresses = {address}
+    monitor._position_cache = {address: {}}  # Seen flat before.
     monitor._subscribed_addresses = set()
     monitor._mids_cache = {"BTC": 100.0}
 
@@ -491,3 +494,189 @@ def test_bootstrap_records_attempted_timestamp_for_empty_wallets(monkeypatch):
     assert addr in monitor._last_attempted_ts
     assert addr not in monitor._last_active_ts
     assert addr not in monitor._active_position_addresses
+
+
+# --- a wallet we could not look up has not closed its positions --------------------------
+
+WALLET = "0x" + "ab" * 20
+LOOKUP_FAILS = None
+LOOKUP_CRASHES = ConnectionError("down")
+FLAT = {"positions": []}
+
+
+def _holding(*coins, size=1.0):
+    return {"positions": [
+        {"coin": coin, "side": "long", "size": size, "entry_price": 100.0, "leverage": 3, "unrealized_pnl": 0}
+        for coin in coins
+    ]}
+
+
+@pytest.fixture
+def watched(monkeypatch):
+    """A monitor following one wallet, with the exchange's replies scripted in order."""
+    monitor = PositionMonitor()
+    monitor._running = True
+    monitor._tracked_addresses = {WALLET}
+    replies = []
+
+    def reply(_address):
+        answer = replies.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr("src.notifications.ws_position_monitor.hl.get_user_state", reply)
+
+    class Socket:
+        def send(self, _message):
+            pass
+
+        def close(self):
+            pass
+    monitor._ws = Socket()
+
+    def connect(answer):
+        replies.append(answer)
+        monitor._on_open(monitor._ws)
+        return [(s["type"], s["coin"]) for s in monitor.drain_signals()]
+
+    def disconnect():
+        monitor._note_disconnect(transient=True)
+        monitor._reconnect_count = 1
+
+    def poll(answer):
+        replies.append(answer)
+        monitor._rest_reconcile_once()
+        asked = not replies
+        replies.clear()
+        return [(s["type"], s["coin"]) for s in monitor.drain_signals()] if asked else "not asked"
+
+    monitor.connect, monitor.disconnect, monitor.poll = connect, disconnect, poll
+    return monitor
+
+
+@pytest.mark.parametrize("failure", [LOOKUP_FAILS, LOOKUP_CRASHES])
+def test_failed_poll_is_not_an_exit(watched, failure):
+    watched.connect(_holding("BTC", "ETH"))
+    watched.disconnect()
+
+    assert watched.poll(failure) == []
+    assert watched.poll(_holding("BTC", "ETH")) == []
+    assert watched.poll(failure) == []
+    assert watched.poll(_holding("ETH")) == [("copy_close", "BTC")]   # A real exit still counts.
+    assert watched.poll(FLAT) == [("copy_close", "ETH")]
+
+
+@pytest.mark.parametrize("failure", [LOOKUP_FAILS, LOOKUP_CRASHES])
+def test_failed_lookup_while_reconnecting_keeps_known_positions(watched, failure):
+    watched.connect(_holding("BTC"))
+    watched.disconnect()
+
+    assert watched.connect(failure) == []
+    assert watched.poll(_holding("BTC")) == []          # Asked again soon, and nothing had changed.
+    watched.disconnect()
+    assert watched.connect(failure) == []
+    assert watched.poll(FLAT) == [("copy_close", "BTC")]
+
+
+def test_exit_during_a_disconnect_is_reported_on_reconnect(watched):
+    watched.connect(_holding("BTC", "ETH"))
+    watched.disconnect()
+
+    assert sorted(watched.connect(_holding("ETH", "SOL"))) == [("copy_close", "BTC"), ("copy_open", "SOL")]
+
+
+@pytest.mark.parametrize("failure", [LOOKUP_FAILS, LOOKUP_CRASHES])
+def test_first_successful_look_is_only_a_starting_point(watched, failure):
+    """If the first lookup fails, positions the wallet already had must not look newly opened."""
+    assert watched.connect(failure) == []
+    assert watched.poll(failure) == []
+    assert watched.poll(_holding("BTC")) == []           # Retried at once, not after hours.
+    assert watched.poll(_holding("BTC", "ETH")) == [("copy_open", "ETH")]
+
+
+def test_flat_wallet_found_after_a_failed_start_is_not_polled_nonstop(watched):
+    watched.connect(LOOKUP_FAILS)
+    assert watched.poll(FLAT) == []
+    assert watched.poll(FLAT) == "not asked"
+
+
+def test_wallet_that_became_active_later_is_still_polled(watched):
+    watched._last_full_refresh_ts = time.time()
+    watched.connect(FLAT)
+    watched._process_user_events({"user": WALLET, "positions": [{"coin": "BTC", "szi": "1", "entryPx": "100"}]})
+    assert [s["type"] for s in watched.drain_signals()] == ["copy_open"]
+    watched.disconnect()
+
+    assert watched.poll(FLAT) == [("copy_close", "BTC")]
+
+
+def test_looking_again_at_a_flat_wallet_counts_as_a_new_attempt(watched):
+    watched.connect(FLAT)
+    watched._last_attempted_ts[WALLET] = time.time() - 30_000
+    watched.disconnect()
+    watched.connect(FLAT)
+
+    assert time.time() - watched._last_attempted_ts[WALLET] < 60
+
+
+def test_one_crashing_lookup_does_not_stop_the_other_wallets(watched, monkeypatch):
+    others = {f"0x{n:040x}" for n in range(1, 6)}
+    watched._tracked_addresses |= others
+    asked = []
+
+    def crash(address):
+        asked.append(address)
+        raise LOOKUP_CRASHES
+    monkeypatch.setattr("src.notifications.ws_position_monitor.hl.get_user_state", crash)
+    watched._rest_reconcile_once()
+
+    assert set(asked) == others | {WALLET}
+    assert watched.get_stats()["failed_lookups"] == 6
+
+
+def test_slow_old_lookup_does_not_undo_a_newer_one(watched, monkeypatch):
+    watched.connect(_holding("BTC"))
+    watched.disconnect()
+
+    def slow(_address):
+        monkeypatch.setattr("src.notifications.ws_position_monitor.hl.get_user_state", lambda _a: FLAT)
+        watched._bootstrap_positions(WALLET)            # Another thread asks later but hears back first.
+        return _holding("BTC")
+    monkeypatch.setattr("src.notifications.ws_position_monitor.hl.get_user_state", slow)
+    watched._rest_reconcile_once()
+
+    assert [s["type"] for s in watched.drain_signals()] == ["copy_close"]
+    assert watched._position_cache[WALLET] == {}
+
+
+def test_failed_lookups_are_visible_but_not_repeated_in_the_log(watched, caplog):
+    watched.connect(_holding("BTC"))
+    watched.disconnect()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            watched.poll(LOOKUP_FAILS)
+
+    assert watched.get_stats()["failed_lookups"] == 1
+    assert len([r for r in caplog.records if "could not look up" in r.message]) == 1
+    watched.poll(_holding("BTC"))
+    assert watched.get_stats()["failed_lookups"] == 0
+
+
+def test_failed_lookup_does_not_close_the_copied_trade(watched, monkeypatch):
+    """From the wallet monitor all the way to the copy trader's own position."""
+    from src.trading.copy_trader import CopyTrader
+    trader = CopyTrader.__new__(CopyTrader)
+    trade = {"id": 7, "coin": "BTC", "metadata": {"is_copy_trade": True, "source_trader": WALLET}}
+    closed = []
+    monkeypatch.setattr(trader, "_close_trade", lambda trade, **_kwargs: closed.append(trade["id"]) or {"trade_id": 7})
+
+    def act():
+        for signal in watched.drain_signals():
+            trader._close_copy_trades(signal, [trade], {"BTC": 100.0})
+    watched.connect(_holding("BTC"))
+    watched.disconnect()
+    for answer, expected in ((LOOKUP_FAILS, []), (FLAT, [7])):
+        monkeypatch.setattr("src.notifications.ws_position_monitor.hl.get_user_state", lambda _a, answer=answer: answer)
+        watched._rest_reconcile_once()
+        act()
+        assert closed == expected

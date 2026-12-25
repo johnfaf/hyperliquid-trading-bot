@@ -94,7 +94,10 @@ class PositionMonitor:
         self._lock = threading.Lock()
 
         # Position cache: {address: {coin: {size, side, entry_price, leverage, ...}}}
+        # An address is missing until its first successful look; {} means it was seen flat.
         self._position_cache: Dict[str, Dict[str, Dict]] = {}
+        self._looked_at: Dict[str, float] = {}   # When the look behind each entry began
+        self._failed_lookups = 0                 # Wallets the last REST pass could not look up
 
         # Signal queue (thread-safe deque)
         self._signal_queue: deque = deque(maxlen=max_signal_queue)
@@ -329,6 +332,7 @@ class PositionMonitor:
             self._subscribed_addresses.discard(normalized)
             self._active_position_addresses.discard(normalized)
             self._position_cache.pop(normalized, None)
+            self._looked_at.pop(normalized, None)
             self._quarantined_addresses.pop(normalized, None)
             logger.info(f"Removed trader {normalized[:10]} from monitoring")
 
@@ -375,6 +379,7 @@ class PositionMonitor:
                 "reconnect_count": self._reconnect_count,
                 "transient_disconnects": self._transient_disconnects,
                 "rest_fallback_cycles": self._rest_fallback_cycles,
+                "failed_lookups": self._failed_lookups,
                 "gaps_detected": self._gap_count,
                 "max_gap_ms": round(self._max_gap_ms, 0),
                 "gap_warn_threshold_s": round(self._gap_warn_threshold_s, 2),
@@ -402,6 +407,7 @@ class PositionMonitor:
             self._subscribed_addresses.discard(normalized)
             self._active_position_addresses.discard(normalized)
             self._position_cache.pop(normalized, None)
+            self._looked_at.pop(normalized, None)
 
         if not already_quarantined:
             logger.warning(
@@ -661,29 +667,16 @@ class PositionMonitor:
             tracked = list(self._tracked_addresses)
             self._subscribed_addresses.clear()
 
-        if was_reconnect:
-            logger.info("PositionMonitor RECONNECTED -- clearing stale cache")
-            with self._lock:
-                self._position_cache.clear()
-                self._subscribed_addresses.clear()
-            to_bootstrap, skipped = self._filter_active_addresses(tracked)
-            if skipped:
-                logger.info(
-                    "PositionMonitor activity filter: bootstrapping %d/%d wallets, skipping %d inactive",
-                    len(to_bootstrap), len(tracked), skipped,
-                )
-            for address in to_bootstrap:
-                self._bootstrap_positions(address)
-        else:
-            logger.info("PositionMonitor connected")
-            to_bootstrap, skipped = self._filter_active_addresses(tracked)
-            if skipped:
-                logger.info(
-                    "PositionMonitor activity filter: bootstrapping %d/%d wallets, skipping %d inactive",
-                    len(to_bootstrap), len(tracked), skipped,
-                )
-            for address in to_bootstrap:
-                self._bootstrap_positions(address)
+        # Last known positions are kept, so that whatever changed while we were
+        # disconnected is noticed and a failed lookup is not mistaken for an exit.
+        logger.info("PositionMonitor %s", "RECONNECTED" if was_reconnect else "connected")
+        to_bootstrap, skipped = self._filter_active_addresses(tracked)
+        if skipped:
+            logger.info(
+                "PositionMonitor activity filter: bootstrapping %d/%d wallets, skipping %d inactive",
+                len(to_bootstrap), len(tracked), skipped,
+            )
+        unknown = {address for address in to_bootstrap if self._bootstrap_positions(address) is None}
 
         # Track whether any trader has positions — if none do,
         # Hyperliquid will disconnect us as "Inactive" quickly.
@@ -701,9 +694,10 @@ class PositionMonitor:
             self._enter_idle_rest_only_mode("no active tracked positions")
             return
 
-        # Subscribe to all tracked addresses
+        # Subscribe to all tracked addresses.  A wallet we could not look up stays
+        # unsubscribed, because the REST pass only polls wallets without a subscription.
         with self._lock:
-            active_addresses = list(self._active_position_addresses)
+            active_addresses = list(self._active_position_addresses - unknown)
         for address in active_addresses:
             self._subscribe_to_address(address)
 
@@ -938,26 +932,11 @@ class PositionMonitor:
 
         signal_log.observe_wallet("copy_trade", user, current_positions)
 
-        # Get cached positions for this user
-        with self._lock:
-            cached = self._position_cache.get(user, {})
-
-        # Detect changes and emit signals
-        signals = self._detect_position_changes(user, cached, current_positions)
-
-        # Update cache
-        with self._lock:
-            self._position_cache[user] = current_positions
-            if current_positions:
-                self._active_position_addresses.add(user)
+        signals = self._apply_positions(user, current_positions, time.monotonic())
+        if current_positions:
+            with self._lock:
                 self._subscribed_addresses.add(user)
                 self._consecutive_inactive_active_closes = 0
-            else:
-                self._active_position_addresses.discard(user)
-                self._subscribed_addresses.discard(user)
-            for signal in signals:
-                self._signal_queue.append(signal)
-                self._signals_emitted += 1
 
         if signals:
             logger.debug(f"Detected {len(signals)} position changes for {user[:10]}")
@@ -966,6 +945,38 @@ class PositionMonitor:
             no_active_positions = self._connected and not self._subscribed_addresses and bool(self._tracked_addresses)
         if no_active_positions:
             self._enter_idle_rest_only_mode("all tracked positions are flat")
+
+    def _apply_positions(self, address: str, positions: Dict[str, Dict], looked_at: float) -> List[Dict]:
+        """Remember a successful look at a wallet and queue what changed since the last one.
+
+        ``looked_at`` is the monotonic time the look began: looks from other threads can finish
+        out of order, and an older one must not undo a newer one.  The first look only sets the
+        starting point, because positions the wallet already had are not new trades.
+        """
+        now = time.time()
+        with self._lock:
+            if looked_at < self._looked_at.get(address, float("-inf")):
+                return []
+            known = self._position_cache.get(address)
+            self._looked_at[address] = looked_at
+            self._position_cache[address] = positions
+            if positions:
+                self._active_position_addresses.add(address)
+            else:
+                self._active_position_addresses.discard(address)
+                self._subscribed_addresses.discard(address)
+            if positions:
+                self._last_active_ts[address] = now
+            if known is None:
+                self._last_attempted_ts[address] = now
+        if known is None:
+            return []
+
+        signals = self._detect_position_changes(address, known, positions)
+        with self._lock:
+            self._signal_queue.extend(signals)
+            self._signals_emitted += len(signals)
+        return signals
 
     def _detect_position_changes(
         self,
@@ -1128,44 +1139,38 @@ class PositionMonitor:
                 tracked = list(self._tracked_addresses)
 
         # Skip wallets that have been empty for longer than the activity
-        # lookback (except during periodic full-refresh windows). _bootstrap-
-        # _positions still updates _last_active_ts when new positions appear.
+        # lookback (except during periodic full-refresh windows).
         tracked, _skipped = self._filter_active_addresses(tracked)
 
-        emitted = 0
+        emitted = failed = 0
         for address in tracked:
-            with self._lock:
-                cached = dict(self._position_cache.get(address, {}))
+            looked_at = time.monotonic()
             fresh_positions = self._fetch_positions_snapshot(address)
-            with self._lock:
-                self._position_cache[address] = fresh_positions
-                had_active_positions = address in self._active_position_addresses
-                if fresh_positions:
-                    self._active_position_addresses.add(address)
-                else:
-                    self._active_position_addresses.discard(address)
-                    self._subscribed_addresses.discard(address)
-            signals = self._detect_position_changes(address, cached, fresh_positions)
-            if not signals:
-                if self._connected and fresh_positions and address not in self._subscribed_addresses:
-                    self._subscribe_to_address(address)
-                if (not self._connected) and (not had_active_positions) and fresh_positions:
-                    self._request_fast_reconnect("active positions detected via REST", delay_s=0.0)
+            if fresh_positions is None:
+                failed += 1
                 continue
             with self._lock:
-                for signal in signals:
-                    self._signal_queue.append(signal)
-                    self._signals_emitted += 1
-                    emitted += 1
-            logger.info(
-                "PositionMonitor REST fallback detected %d position changes for %s",
-                len(signals),
-                address[:10],
-            )
+                had_active_positions = address in self._active_position_addresses
+            signals = self._apply_positions(address, fresh_positions, looked_at)
+            if signals:
+                emitted += len(signals)
+                logger.info(
+                    "PositionMonitor REST fallback detected %d position changes for %s",
+                    len(signals),
+                    address[:10],
+                )
             if self._connected and fresh_positions and address not in self._subscribed_addresses:
                 self._subscribe_to_address(address)
             if (not self._connected) and (not had_active_positions) and fresh_positions:
                 self._request_fast_reconnect("active positions detected via REST", delay_s=0.0)
+
+        if failed and failed != self._failed_lookups:
+            logger.warning(
+                "PositionMonitor could not look up %d of %d wallet(s); keeping their last known positions. "
+                "Their exits will not be noticed until lookups work again.",
+                failed, len(tracked),
+            )
+        self._failed_lookups = failed
 
         with self._lock:
             self._rest_fallback_cycles += 1
@@ -1185,16 +1190,20 @@ class PositionMonitor:
 
     # ─── Bootstrap: Initial position fetch ──────────────────────────
 
-    def _fetch_positions_snapshot(self, address: str) -> Dict[str, Dict]:
-        """Fetch current positions for a trader without mutating internal state."""
+    def _fetch_positions_snapshot(self, address: str) -> Optional[Dict[str, Dict]]:
+        """Fetch a trader's current positions: {} when flat, None when we could not find out."""
         normalized = self._normalize_address(address)
         if not self._is_valid_tracked_address(normalized):
             self._quarantine_address(normalized or str(address), "malformed_trader_address")
-            return {}
+            return None
         looked_ms = clock_provider.unix_ms()
-        state = hl.get_user_state(address)
+        try:
+            state = hl.get_user_state(address)
+        except Exception as exc:
+            logger.debug("Position lookup failed for %s: %s", normalized[:10], exc)
+            state = None
         if not state:
-            return {}
+            return None
 
         positions = {}
         for pos in state["positions"]:
@@ -1209,37 +1218,31 @@ class PositionMonitor:
         signal_log.observe_wallet("copy_trade", normalized, positions, looked_ms=looked_ms)
         return positions
 
-    def _bootstrap_positions(self, address: str) -> Dict[str, Dict]:
+    def _bootstrap_positions(self, address: str) -> Optional[Dict[str, Dict]]:
         """
-        Fetch initial positions via REST API before WebSocket takes over.
-        One-time call per trader to populate cache at startup.
+        Fetch positions via REST API before WebSocket takes over.
 
         Args:
             address: Trader address
 
         Returns:
-            Current positions dict: {coin: {size, side, entry_price, leverage, ...}}
+            Current positions dict: {coin: {size, side, entry_price, leverage, ...}},
+            or None if the lookup failed. The last known positions are then kept, and
+            the attempt is not counted, so the next REST pass tries again.
         """
-        try:
-            positions = self._fetch_positions_snapshot(address)
+        looked_at = time.monotonic()
+        positions = self._fetch_positions_snapshot(address)
+        if positions is None:
+            logger.warning(f"Bootstrap failed for {address[:10]}")
+            return None
 
-            now = time.time()
-            with self._lock:
-                self._position_cache[address] = positions
-                # Always record the attempt so the activity filter can age
-                # empty wallets out instead of re-polling them every reconnect.
-                self._last_attempted_ts[address] = now
-                if positions:
-                    self._active_position_addresses.add(address)
-                    self._last_active_ts[address] = now
-                else:
-                    self._active_position_addresses.discard(address)
-
-            logger.info(f"Bootstrapped {len(positions)} positions for {address[:10]}")
-            return positions
-        except Exception as e:
-            logger.warning(f"Bootstrap failed for {address[:10]}: {e}")
-            return {}
+        self._apply_positions(address, positions, looked_at)
+        with self._lock:
+            # Record looks that came back empty too, so the activity filter can age
+            # empty wallets out instead of re-polling them every reconnect.
+            self._last_attempted_ts[address] = time.time()
+        logger.info(f"Bootstrapped {len(positions)} positions for {address[:10]}")
+        return positions
 
     def _filter_active_addresses(self, addresses: List[str]) -> tuple[List[str], int]:
         """Return the subset of addresses to bootstrap this pass and the count

@@ -293,13 +293,13 @@ def test_golden_wallets_record_positions_and_every_candidate(log, clock, monkeyp
     assert [m["is_golden"] for m in json.loads(members)] == [1, 0] and "equity" not in members
 
 
-def test_whale_prints_are_recorded_once_even_though_the_scanner_repeats_them(log, clock):
+def test_whale_prints_are_recorded_once_even_after_a_restart(log, clock):
     from src.exchanges.whale_scanner import WhaleScanner
-    scanner = WhaleScanner(coins=["BTC"], cache_ttl=0.0)
     whale = {"coin": "BTC", "side": "buy", "price": 100.0, "qty": 5000.0, "notional": 5e5, "timestamp": 1, "exchange": "crypto.com"}
-    scanner._get_cryptocom_client = lambda: SimpleNamespace(get_whale_trades=lambda **kwargs: [whale])
+    client = SimpleNamespace(get_whale_trades=lambda **kwargs: [whale])
 
-    assert [len(scanner.scan_whales()) for _ in range(3)] == [1, 1, 1]
+    # A new scanner has forgotten what the last one reported.
+    assert [len(WhaleScanner(client, coins=["BTC"]).scan_whales()) for _ in range(3)] == [1, 1, 1]
 
     (row,) = rows(log, "whale_trade")
     assert (row["side"], row["actor"], row["details"]["notional"]) == ("long", "crypto.com", 5e5)
