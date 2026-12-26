@@ -161,7 +161,7 @@ After that an email comes only when something is wrong. The reason stands at its
 | too little, or no new, price history | Hyperliquid sends prices but not the past ones it needs | Run the installer again |
 | too small for the exchange's smallest order | The account has lost so much that its buys would be under $10 | It can only sell what it holds. It buys again if the account recovers |
 | the test network does not answer | Only play money is affected | Wait for the UP email |
-| the key of its API wallet no longer works | Such a key works for half a year at most | Make a new one, as under [Test orders](#test-orders) |
+| the key of its API wallet no longer works | It has run out, which happens after 180 days at most, or you removed it, or the test account is empty | Make [another key](#set-it-up). An empty account needs play money first |
 
 - Trouble that lasts less than half an hour causes no email, so a short outage or an update does not wake you.
 - If you remove the crash buyer on purpose, pause the check there afterwards. Not before: the next signal would
@@ -171,7 +171,8 @@ After that an email comes only when something is wrong. The reason stands at its
 - Healthchecks.io deletes an account that nobody has logged in to for a year, and the alarm with it. It writes to
   you a month before. Log in then.
 - A signal says which coins are held and what is wrong. It holds no amounts, wallet addresses or keys.
-- The alarm also works for the crash buyer inside the main bot: use step 3 with the name of that container.
+- The alarm also works for the crash buyer inside the main bot: take another address of its own, and use the
+  command of step 3 with the name of that container.
 
 ## Test orders
 
@@ -193,8 +194,8 @@ It cannot trade real money:
    real Hyperliquid before, and claim the 1,000 mock USDC. With an email login the test network gives you a
    different wallet, so [export that wallet](https://hyperliquid.gitbook.io/hyperliquid-docs/onboarding/export-your-email-wallet)
    from the real site first.
-2. **Make an API wallet** at <https://app.hyperliquid-testnet.xyz/API>, for this bot only. Copy its private key and
-   authorize it.
+2. **Make an API wallet** at <https://app.hyperliquid-testnet.xyz/API>, for this bot only. Copy its private key.
+   Beside "Days Valid" click MAX, which is 180. Left empty, the key stops working after 90 days. Then authorize it.
 3. **On your server:**
 
 ```bash
@@ -217,7 +218,7 @@ sudo docker exec hyperliquid-crash-buyer-test python -m scripts.crash_buyer test
 ```
 
 Stopping for good and removing it work as above, with this container's name and `--test-orders` after `close`.
-For another key (an API wallet expires after half a year at most), delete
+For another key (an API wallet expires after 180 days at most), make a new API wallet, delete
 `/var/lib/hyperliquid-crash-buyer-test/testnet_key.json` and run the installer again.
 
 ### When something goes wrong
