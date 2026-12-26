@@ -399,12 +399,12 @@ MAX_STRATEGIES_PER_CYCLE = 15
 # Paper trading
 PAPER_TRADING_INITIAL_BALANCE = 10_000
 PAPER_TRADING_MAX_LEVERAGE = 5
-PAPER_TRADING_STOP_LOSS_PCT = 0.05
-PAPER_TRADING_TAKE_PROFIT_PCT = 0.10
+PAPER_TRADING_STOP_LOSS_PCT = 0.15  # of the margin, leverage included
+PAPER_TRADING_TAKE_PROFIT_PCT = 0.375
 
 # 3-tier scheduling
 FAST_CYCLE_INTERVAL = 60             # 1 min
-TRADING_CYCLE_INTERVAL = 300         # 5 min (env: TRADING_CYCLE_INTERVAL)
+TRADING_CYCLE_INTERVAL = 900         # 15 min (env: TRADING_CYCLE_INTERVAL)
 DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 ```
 
@@ -413,11 +413,11 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `HL_BOT_DB` | `./data/bot.db` | Database path (Railway: `/data/bot.db`) |
-| `TRADING_CYCLE_INTERVAL` | `300` | Trading cycle interval (seconds) |
+| `TRADING_CYCLE_INTERVAL` | `900` | Trading cycle interval (seconds) |
 | `DISCOVERY_CYCLE_INTERVAL` | `86400` | Discovery cycle interval (seconds) |
-| `MAX_ACTIVE_STRATEGIES` | `200` | Max strategies in DB |
+| `MAX_ACTIVE_STRATEGIES` | `25` | Max strategies in DB |
 | `MAX_STRATEGIES_PER_CYCLE` | `15` | Max strategies per trading cycle |
-| `BOT_HARD_CUTOFF_TRADES` | `100` | Trades/day for instant bot rejection |
+| `BOT_HARD_CUTOFF_TRADES` | `80` | Trades/day for instant bot rejection |
 | `BOT_THRESHOLD` | `3` | Signal score for bot classification |
 | `KELLY_MULTIPLIER` | `0.25` | Fraction of full Kelly (0.25 = quarter) |
 | `FUNDING_RISK_ENABLED` | `true` | Block trades against expensive funding |
@@ -429,7 +429,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `LIVE_TRADING_ENABLED` | `false` | First live-control switch; must be paired with `LIVE_TRADING_DUAL_CONTROL_CONFIRM=true` before real orders are allowed |
 | `LIVE_TRADING_DUAL_CONTROL_CONFIRM` | `false` | Second live-control switch; prevents a single env var from enabling real-money trading |
 | `LIVE_TIER` | _(none)_ | Optional scaling rung: `T0`, `T1`, `T2`, `T3`, or `T4`; see [docs/SCALING_RUNBOOK.md](docs/SCALING_RUNBOOK.md) |
-| `LIVE_MAX_ORDER_USD` | `100` | Operator per-order notional ceiling; tiers can only tighten this downward |
+| `LIVE_MAX_ORDER_USD` | `150` | Operator per-order notional ceiling; tiers can only tighten this downward |
 | `LIVE_MAX_POSITION_SIZE_USD` | `LIVE_MAX_ORDER_USD` | Operator per-coin notional ceiling; also accepts legacy `HL_MAX_POSITION_SIZE` |
 | `LIVE_MAX_DAILY_LOSS_USD` | `100` | Config default for live daily loss limit |
 | `HL_MAX_DAILY_LOSS` | `LIVE_MAX_DAILY_LOSS_USD` | LiveTrader override for the daily loss kill-switch threshold |
@@ -470,9 +470,9 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `VAULT_ADDR` | _(none)_ | Vault address (when provider is `hashicorp`) |
 | `VAULT_TOKEN` | _(none)_ | Vault token (when provider is `hashicorp`) |
 | `VAULT_SECRET_PATH` | _(none)_ | Vault secret path (when provider is `hashicorp`) |
-| `ROTATION_ENGINE_ENABLED` | `false` | Enable rotation decision engine |
-| `ROTATION_DRY_RUN_TELEMETRY` | `true` | Shadow mode: simulate replacements and log telemetry only |
-| `ROTATION_SHADOW_MODE_DAYS` | `7` | Planned shadow window length for operations logging |
+| `ROTATION_ENGINE_ENABLED` | `true` | Enable rotation decision engine |
+| `ROTATION_DRY_RUN_TELEMETRY` | `false` | Shadow mode: simulate replacements and log telemetry only |
+| `ROTATION_SHADOW_MODE_DAYS` | `0` | Planned shadow window length for operations logging |
 | `FIREWALL_MAX_SIGNALS_PER_SOURCE_PER_DAY` | `0` | Per-source daily firewall pass cap (`0` disables cap) |
 | `FIREWALL_CANARY_MODE` | `false` | Enable firewall canary constraints |
 | `FIREWALL_CANARY_MAX_POSITIONS` | `2` | Max open positions enforced when firewall canary mode is on |
@@ -482,7 +482,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `REGIME_HYSTERESIS_ENABLED` | `false` | Debounce a changed overall-regime label N cycles before the ~12 gates act on it (high-strength change still flips instantly) |
 | `COPY_SOURCE_FLOOR_SYNTHETIC_EXEMPT_ENABLED` | `true` | Exempt synthetic-regime-capped copy signals from the source-confidence floor (the cap erases per-signal merit, pinning every copy to a constant below the floor) |
 | `COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED` | `true` | Softer fallback to the exemption: relax (not skip) the copy source floor for synthetic-capped signals |
-| `FEATURE_COPY_CANDIDATE_COINS_MAX` | `25` | Fold this many recent copy-candidate coins into the feature-precompute universe so copy signals stop dying on `data_readiness_missing` |
+| `FEATURE_COPY_CANDIDATE_COINS_MAX` | `60` | Fold this many recent copy-candidate coins into the feature-precompute universe so copy signals stop dying on `data_readiness_missing` |
 | `ATR_STOP_FLOOR_ENABLED` | `false` | A1: enforce an ATR-aware minimum stop-loss distance (flag-gated pending backtest) |
 | `METRICS_ENABLED` | `true` | Expose Prometheus `/metrics` (graceful no-op if `prometheus_client` absent) |
 | `DECISION_JOURNAL_ENABLED` | `true` | Record decision snapshots/outcomes that power the why-not-trading and source-PnL rollups |

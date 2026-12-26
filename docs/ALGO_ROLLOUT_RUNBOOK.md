@@ -52,7 +52,6 @@ its sample floor). Watch the data accrue on the **Sources** tab (`Signal IC` and
 | #6 / 88 | `MICROSTRUCTURE_IC_WEIGHT_ENABLED` (+ `MICROSTRUCTURE_IC_MIN_N=20`, `_GAIN=2.5`, `_MIN_WEIGHT=0.25`, `_MAX_WEIGHT=1.5`) | `false` | Scale a non-copy source's confidence by its measured IC. copy-exempt; neutral until a source clears `MIN_N` | `Signal IC` panel shows several sources graded `PREDICTIVE`/`NEGATIVE` at n≥20 |
 | #7 / 81 | `CROSS_SECTIONAL_ENABLED` (+ `CROSS_SECTIONAL_TOP_K=3`, `_LOOKBACK=24`) | `false` | Inject a market-neutral basket: long top-K / short bottom-K by trailing momentum | Optional; independent of calibration |
 | #8 / 82 (PR-A) | `META_LABEL_ENABLED` (+ `META_LABEL_MIN_MULT=0.25`, `_MAX_MULT=1.5`) | `false` | Scale position size by the trade's calibrated win-prob (meta-label) | **Phase 2** — live-money-sensitive, needs warm calibration |
-| #8 / 84 (PR-C) | `ML_REQUIRE_OOS_BEATS_BASELINE` (+ `ML_OOS_MIN_MARGIN=0.0`, `ML_OOS_EMBARGO=1`) | `false` | Disable ML models that don't beat a majority-class baseline out-of-sample (purged walk-forward) | Anytime; tightens ML trust |
 
 ## Phased rollout (do NOT enable everything at once)
 
@@ -145,7 +144,6 @@ railway variables --set "META_LABEL_ENABLED=true"
 ### Optional / independent (any time)
 ```bash
 railway variables --set "CROSS_SECTIONAL_ENABLED=true"          # market-neutral basket
-railway variables --set "ML_REQUIRE_OOS_BEATS_BASELINE=true"    # tighten ML trust
 ```
 
 **After each command:** `/api/live_ready` must stay `ready: true`; check the

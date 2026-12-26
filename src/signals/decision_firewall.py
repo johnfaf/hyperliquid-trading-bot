@@ -2793,58 +2793,6 @@ class DecisionFirewall:
 
         return True, "approved"
 
-    def validate_batch(self, signals: List[TradeSignal],
-                        regime_data: Optional[Dict] = None) -> List[Tuple[TradeSignal, bool, str]]:
-        """
-        Validate a batch of signals. Returns list of (signal, passed, reason).
-        Processes in order of confidence (highest first).
-        Thread-safe: holds _lock for the entire batch to prevent interleaving.
-        """
-        with self._lock:
-            positions = db.get_open_paper_trades()
-            account = db.get_paper_account()
-            balance = account.get("balance", 10000) if account else None
-
-            # Sort by confidence descending
-            sorted_signals = sorted(signals, key=lambda s: s.confidence, reverse=True)
-
-            results = []
-            for signal in sorted_signals:
-                passed, reason = self._validate_locked(
-                    signal,
-                    regime_data,
-                    positions,
-                    account_balance=balance,
-                )
-                results.append((signal, passed, reason))
-
-                # If signal passed, add to positions for subsequent checks.
-                # CRIT-FIX CRIT-3: include size/entry_price/leverage so the aggregate
-                # exposure check inside _validate_locked sees real notional for within-batch
-                # approvals — without these fields pos.get("size", 0) returns 0 and a burst
-                # of concurrent signals can all pass the exposure cap simultaneously.
-                if passed:
-                    resolved_size = self._resolve_signal_size_units(signal, balance)
-                    positions.append({
-                        "coin": signal.coin,
-                        "side": signal.side.value,
-                        "status": "open",
-                        "entry_price": float(getattr(signal, "entry_price", 0) or 0),
-                        "size": float(resolved_size or 0),
-                        "leverage": float(getattr(signal, "leverage", 1) or 1),
-                        "projected_notional": self._estimate_signal_notional(signal, balance),
-                        # AUDIT M1 — carry projected_margin too so the
-                        # margin-based cap sees within-batch accumulated
-                        # margin for burst signal sequences.
-                        "projected_margin": self._estimate_signal_margin(signal, balance),
-                    })
-
-            approved = sum(1 for _, p, _ in results if p)
-            rejected = sum(1 for _, p, _ in results if not p)
-            logger.info(f"Firewall batch: {approved} approved, {rejected} rejected out of {len(signals)}")
-
-            return results
-
     def record_trade_outcome(self, coin: str, pnl: float):
         """Record a trade outcome for daily drawdown tracking."""
         with self._lock:

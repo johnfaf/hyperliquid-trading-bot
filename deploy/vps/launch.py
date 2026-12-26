@@ -26,7 +26,7 @@ def prepare_environment(env):
     result.update(BOT_RUN_MODE="paper", DB_BACKEND=backend, HL_BOT_DB="/data/bot.db",
                   LIVE_TRADING_ENABLED="false", LIVE_TRADING_DUAL_CONTROL_CONFIRM="false",
                   LIGHTER_LIVE_TRADING_ENABLED="false", LIGHTER_LIVE_TRADING_DUAL_CONTROL_CONFIRM="false",
-                  HEDGER_DRY_RUN="true", LIVE_EXECUTION_VENUE="hyperliquid",
+                  LIVE_EXECUTION_VENUE="hyperliquid",
                   LIVE_KILL_SWITCH_DISABLED="false", SECRET_MANAGER_PROVIDER="none",
                   PYTHON_DOTENV_DISABLED="1")
     return result

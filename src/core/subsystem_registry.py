@@ -353,7 +353,7 @@ def build_subsystems(
     # ─── Predictive Forecaster ─────────────────────────────────
     # Use XGBoost-powered forecaster when enabled (wraps the base
     # PredictiveRegimeForecaster internally as fallback).
-    if "predictive_forecaster" in profile:
+    if "predictive_forecaster" in profile and config.ENABLE_PREDICTIVE_FORECASTER:
         import config as _cfg
         if getattr(_cfg, "ENABLE_XGBOOST_FORECASTER", False) and "xgboost_forecaster" in profile:
             from src.signals.xgboost_regime_forecaster import XGBoostRegimeForecaster
@@ -412,6 +412,10 @@ def build_subsystems(
             "agent_scorer": c.agent_scorer,
             "event_scanner": c.event_scanner,
             "event_risk_enabled": bool(getattr(_fw_cfg, "EVENT_RISK_ENABLED", True)),
+            "enable_predictive_derisk": _fw_cfg.ENABLE_PREDICTIVE_FORECASTER,
+            "funding_risk_enabled": _fw_cfg.FUNDING_RISK_ENABLED,
+            "funding_negative_threshold": _fw_cfg.FUNDING_NEGATIVE_THRESHOLD,
+            "funding_positive_threshold": _fw_cfg.FUNDING_POSITIVE_THRESHOLD,
             "min_confidence": getattr(_fw_cfg, "FIREWALL_MIN_CONFIDENCE", 0.40),
             "block_unknown_sources": bool(
                 getattr(_fw_cfg, "FIREWALL_BLOCK_UNKNOWN_SOURCES", True)
@@ -597,7 +601,9 @@ def build_subsystems(
     # ─── V2.5 modules ────────────────────────────────────────
     if "kelly_sizer" in profile:
         from src.signals.kelly_sizing import KellySizer
-        c.kelly_sizer = _safe_init("kelly_sizer", KellySizer, health)
+        c.kelly_sizer = _safe_init(
+            "kelly_sizer", lambda: KellySizer({"kelly_multiplier": config.KELLY_MULTIPLIER}), health,
+        )
         _wire_kelly_sizer_from_agent_scorer(c, health)
 
     if "lstm_agent" in profile and getattr(config, "ENABLE_LSTM_AGENT", False):

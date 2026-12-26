@@ -3625,8 +3625,6 @@ def test_legacy_cancel_timer_never_arms_from_market_order(monkeypatch):
             return True, "ok"
 
     monkeypatch.setattr(config, "LIVE_SCHEDULE_CANCEL_ENABLED", True, raising=False)
-    monkeypatch.setattr(config, "LIVE_SCHEDULE_CANCEL_ENTRY_TIMEOUT_S", 60.0, raising=False)
-    monkeypatch.setattr(config, "LIVE_SCHEDULE_CANCEL_WORKING_TIMEOUT_S", 300.0, raising=False)
     monkeypatch.setattr(LiveTrader, "_load_credentials", _fake_live_credentials)
     monkeypatch.setattr(LiveTrader, "_load_asset_index_map", lambda self: None)
     monkeypatch.setattr(LiveTrader, "reconcile_positions", lambda self: None)

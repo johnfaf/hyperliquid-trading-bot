@@ -759,27 +759,6 @@ class CalibrationTracker:
 
         return global_floor, f"healthy:{resolved}|ece={ece:.3f}|n={total:.0f}"
 
-    def get_reliability_multiplier(self, source_key: str = "global") -> float:
-        """Return a confidence-derisk multiplier based on calibration error.
-
-        We require a minimum sample size before trusting a per-source
-        ECE; below that we fall back to the global ECE rather than
-        reading noise.
-        """
-        total = self._source_total(source_key)
-        ece = self.get_ece(source_key) if total >= max(self.min_outcomes * 3, 100) else None
-        if ece is None and source_key != "global":
-            ece = self.get_ece("global")
-        if ece is None:
-            return 1.0
-        if ece >= 0.35:
-            return 0.65
-        if ece >= 0.25:
-            return 0.75
-        if ece >= 0.20:
-            return 0.85
-        return 1.0
-
     # ── Operator / governance helpers ─────────────────────────────
     def operator_clear_quarantine(self, source_key: str, *,
                                   side: Optional[str] = None,

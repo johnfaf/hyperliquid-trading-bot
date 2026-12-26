@@ -354,13 +354,8 @@ MACRO_REGIME_REFRESH_SECONDS = int(os.environ.get("MACRO_REGIME_REFRESH_SECONDS"
 MACRO_REGIME_BLOCK_AT_LEVEL = os.environ.get("MACRO_REGIME_BLOCK_AT_LEVEL", "extreme").strip()
 
 # ─── Trader Discovery ─────────────────────────────────────────
-# Minimum PnL (USD) to consider a trader "top"
-# Set low initially so seed addresses get picked up; raise once the bot is mature
-MIN_PNL_THRESHOLD = 0
 # Maximum number of top traders to track at any time
 MAX_TRACKED_TRADERS = 2000  # Scan top 2000 — bots are skipped via DB, APIManager handles rate limits
-# How often to refresh the leaderboard (seconds)
-LEADERBOARD_REFRESH_INTERVAL = 3600  # 1 hour
 
 # ─── Bot Detection (tunable thresholds) ──────────────────────
 # ★ AUDIT FIX (May 2026): hard cutoff tightened from 100 -> 80
@@ -371,7 +366,6 @@ LEADERBOARD_REFRESH_INTERVAL = 3600  # 1 hour
 # frequency signal threshold dropped 50 -> 30 to align.
 BOT_HARD_CUTOFF_TRADES = int(os.environ.get("BOT_HARD_CUTOFF_TRADES", 80))    # >N trades/day = instant bot
 BOT_THRESHOLD = int(os.environ.get("BOT_THRESHOLD", 3))                        # signal score >= N = bot
-BOT_MM_PNL_THRESHOLD = float(os.environ.get("BOT_MM_PNL_THRESHOLD", 0.0))     # median PnL < N = spread/MM
 BOT_ELEVATED_FREQ = int(os.environ.get("BOT_ELEVATED_FREQ", 30))              # trades/day for elevated freq signal
 # Statistical-anomaly separation (catches accounts the frequency-based
 # detectors miss): a ~100% win rate sustained over a meaningful closed
@@ -396,12 +390,6 @@ TRADER_MIN_CLOSED_TRADES = int(os.environ.get("TRADER_MIN_CLOSED_TRADES", 10))
 # ─── Strategy Analysis ────────────────────────────────────────
 # Minimum number of trades to classify a strategy
 MIN_TRADES_FOR_STRATEGY = 10
-# Time windows for analysis
-TIME_WINDOWS = {
-    "short": 24,     # hours
-    "medium": 168,    # 1 week
-    "long": 720,      # 30 days
-}
 
 # ─── Strategy Scoring ─────────────────────────────────────────
 # Weight decay factor for older strategy scores (per day)
@@ -514,9 +502,6 @@ TRADE_QUALITY_FEE_EV_GATE_ENABLED = os.environ.get(
 ).lower() in ("true", "1", "yes")
 TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE = float(
     os.environ.get("TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE", 1.5)
-)
-TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS = float(
-    os.environ.get("TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", PAPER_TRADING_SLIPPAGE_MAX_BPS)
 )
 TRADE_QUALITY_SHORT_MIN_CONFIDENCE = float(
     os.environ.get("TRADE_QUALITY_SHORT_MIN_CONFIDENCE", 0.55)
@@ -727,12 +712,6 @@ LIVE_MAKER_ENTRY_FALLBACK_TO_MARKET = _safe_env_bool(
 )
 LIVE_SCHEDULE_CANCEL_ENABLED = _safe_env_bool(
     "LIVE_SCHEDULE_CANCEL_ENABLED", False,
-)
-LIVE_SCHEDULE_CANCEL_ENTRY_TIMEOUT_S = _safe_env_float(
-    "LIVE_SCHEDULE_CANCEL_ENTRY_TIMEOUT_S", 60.0, lo=5.0, hi=86_400.0,
-)
-LIVE_SCHEDULE_CANCEL_WORKING_TIMEOUT_S = _safe_env_float(
-    "LIVE_SCHEDULE_CANCEL_WORKING_TIMEOUT_S", 300.0, lo=5.0, hi=86_400.0,
 )
 
 # ── A1: ATR-aware stop-loss floor ────────────────────────────────────────
@@ -1153,17 +1132,6 @@ COPY_SUBBOOK_EDGE_ENABLED = os.environ.get(
 COPY_SUBBOOK_MIN_SAMPLES = int(os.environ.get("COPY_SUBBOOK_MIN_SAMPLES", "8"))
 COPY_SUBBOOK_MIN_EDGE = float(os.environ.get("COPY_SUBBOOK_MIN_EDGE", "0.50"))
 COPY_SUBBOOK_LOOKBACK_DAYS = float(os.environ.get("COPY_SUBBOOK_LOOKBACK_DAYS", "90"))
-# ── ML deployment discipline: OOS-beats-baseline gate (signal #8 / PR-C, default OFF) ──
-# A model (XGBoost forecaster / alpha pipeline) is only trusted if it beats a
-# naive majority-class baseline out-of-sample under purged walk-forward. When
-# enabled, models that don't clear ML_OOS_MIN_MARGIN are disabled (the consumer
-# falls back to neutral). ML_OOS_EMBARGO purges bars between train and test to
-# prevent horizon-label leakage.
-ML_REQUIRE_OOS_BEATS_BASELINE = os.environ.get(
-    "ML_REQUIRE_OOS_BEATS_BASELINE", "false"
-).lower() in ("true", "1", "yes")
-ML_OOS_MIN_MARGIN = float(os.environ.get("ML_OOS_MIN_MARGIN", "0.0"))
-ML_OOS_EMBARGO = int(os.environ.get("ML_OOS_EMBARGO", "1"))
 # ── Confluence gate (signal #3, default OFF) ──
 # A non-copy entry must have >= N independent confirmations (options flow /
 # multi-exchange volume / regime / cross-venue) to trade. 0 disables the gate.
@@ -2011,18 +1979,6 @@ OPTIONS_FLOW_MIN_NOTIONAL = int(
 OPTIONS_FLOW_MIN_VOL_OI_RATIO = float(
     os.environ.get("OPTIONS_FLOW_MIN_VOL_OI_RATIO", 0.08)
 )
-OPTIONS_FLOW_MIN_CONVICTION_PCT = float(
-    os.environ.get("OPTIONS_FLOW_MIN_CONVICTION_PCT", 30.0)
-)
-ARENA_CHAMPION_MIN_FITNESS = float(
-    os.environ.get("ARENA_CHAMPION_MIN_FITNESS", 0.10)
-)
-ARENA_CHAMPION_MIN_TRADES = int(
-    os.environ.get("ARENA_CHAMPION_MIN_TRADES", 3)
-)
-ARENA_CHAMPION_MIN_WIN_RATE = float(
-    os.environ.get("ARENA_CHAMPION_MIN_WIN_RATE", 0.45)
-)
 POLYMARKET_MIN_VOLUME_THRESHOLD = int(
     os.environ.get("POLYMARKET_MIN_VOLUME_THRESHOLD", 5_000)
 )
@@ -2033,11 +1989,7 @@ POLYMARKET_MIN_LIQUIDITY_THRESHOLD = int(
 # ─── Cross-Venue Hedger ────────────────────────────────────────
 # Default hedge venue is Kraken Futures (futures.kraken.com). Binance/Bybit
 # code paths exist but live execution is NOT implemented for those — leave
-# disabled. dry_run defaults to True; flip to False only after credentials
-# are set and you've reviewed at least one [DRY-RUN] log cycle.
-HEDGER_DRY_RUN = os.environ.get(
-    "HEDGER_DRY_RUN", "true"
-).strip().lower() in ("1", "true", "yes", "on")
+# disabled. The hedger only ever logs what it would do.
 HEDGER_HEDGE_RATIO = float(os.environ.get("HEDGER_HEDGE_RATIO", 0.5))
 HEDGER_CRASH_CONFIDENCE = float(os.environ.get("HEDGER_CRASH_CONFIDENCE", 0.5))
 HEDGER_KRAKEN_ENABLED = os.environ.get(
@@ -2066,11 +2018,6 @@ DISCOVERY_CYCLE_INTERVAL = int(os.environ.get("DISCOVERY_CYCLE_INTERVAL", 86400)
 # Env-overridable so you can change on Railway without redeploying code:
 #   TRADING_CYCLE_INTERVAL=180  → trade every 3 min (high vol)
 #   DISCOVERY_CYCLE_INTERVAL=43200  → discover every 12h
-
-# Legacy (kept for backward compat, not used by new scheduler)
-MAIN_LOOP_INTERVAL = 300
-RESEARCH_CYCLE_INTERVAL = TRADING_CYCLE_INTERVAL
-SCORING_INTERVAL = 86400
 
 # ─── Multi-Exchange Scanner ────────────────────────────────────
 # Enable/disable secondary venues (Hyperliquid is always primary)
@@ -2105,7 +2052,6 @@ LIGHTER_PRICE_DECIMALS_DEFAULT = _safe_env_int("LIGHTER_PRICE_DECIMALS_DEFAULT",
 
 # ─── Predictive Regime Forecaster ──────────────────────────────
 ENABLE_PREDICTIVE_FORECASTER = os.environ.get("ENABLE_PREDICTIVE_FORECASTER", "true").lower() in ("true", "1", "yes")
-FORECASTER_CRASH_THRESHOLD = float(os.environ.get("FORECASTER_CRASH_THRESHOLD", -0.15))
 ARKHAM_API_KEY = os.environ.get("ARKHAM_API_KEY")  # Optional: platform.arkhamintelligence.com
 
 # Arena champion bootstrap controls.
@@ -2145,8 +2091,6 @@ OPTIONS_FLOW_MIN_CONVICTION_PCT = float(
 # ─── XGBoost Forecaster (optional ML upgrade) ─────────────────
 ENABLE_XGBOOST_FORECASTER = os.environ.get("ENABLE_XGBOOST_FORECASTER", "true").lower() in ("true", "1", "yes")
 XGBOOST_MODEL_PATH = "models/regime_xgboost.json"
-XGBOOST_CRASH_THRESHOLD = float(os.environ.get("XGBOOST_CRASH_THRESHOLD", -0.18))
-XGBOOST_MIN_CONFIDENCE = float(os.environ.get("XGBOOST_MIN_CONFIDENCE", 0.52))
 XGBOOST_RETRAIN_INTERVAL = int(os.environ.get("XGBOOST_RETRAIN_INTERVAL", 86400))  # 24h walk-forward
 XGBOOST_SYNTHETIC_MAX_CONFIDENCE = _safe_env_float(
     "XGB_SYNTHETIC_MAX_CONFIDENCE", 0.45, lo=0.0, hi=0.60,
@@ -2285,7 +2229,6 @@ RL_SIZER_SHADOW_LOOKBACK_DAYS = int(
 # ─── Kelly Sizing ─────────────────────────────────────────────
 # Multiplier: 1.0=full, 0.5=half, 0.25=quarter (recommended for crypto)
 KELLY_MULTIPLIER = float(os.environ.get("KELLY_MULTIPLIER", 0.25))
-KELLY_VOL_ADJUSTED = os.environ.get("KELLY_VOL_ADJUSTED", "true").lower() in ("true", "1", "yes")
 
 # ─── Funding Rate Risk ────────────────────────────────────────
 FUNDING_RISK_ENABLED = os.environ.get("FUNDING_RISK_ENABLED", "true").lower() in ("true", "1", "yes")
@@ -2341,14 +2284,6 @@ EVENT_RISK_CONFIDENCE_MULTIPLIER = float(
     os.environ.get("EVENT_RISK_CONFIDENCE_MULTIPLIER", 0.65)
 )
 EVENT_RISK_SIZE_MULTIPLIER = float(os.environ.get("EVENT_RISK_SIZE_MULTIPLIER", 0.60))
-
-# ─── Forecaster External Data ───────────────────────────────
-# How long before external data (Polymarket, Options) is considered stale
-FORECASTER_EXTERNAL_DATA_TTL = int(os.environ.get("FORECASTER_EXTERNAL_DATA_TTL", 600))  # 10 min
-
-# ─── Monte-Carlo Stress Testing ──────────────────────────────
-MONTE_CARLO_PATHS = int(os.environ.get("MONTE_CARLO_PATHS", 5000))
-MONTE_CARLO_INCLUDE_CRASHES = True
 
 # ─── Logging ───────────────────────────────────────────────────
 LOG_DIR = os.path.join(os.path.dirname(__file__), "logs")
@@ -2493,7 +2428,6 @@ def _validate_config_bounds() -> None:
         ("ARENA_MAX_COINS", 1, 100, 3),
         ("ARENA_LOOKBACK_HOURS", 24, 8760, 720),
         ("OPTIONS_FLOW_MIN_CONVICTION_PCT", 0.0, 100.0, 30.0),
-        ("XGBOOST_MIN_CONFIDENCE", 0.0, 1.0, 0.52),
         ("XGBOOST_RETRAIN_INTERVAL", 60, 2_592_000, 86400),
         ("ALPHA_LOOKBACK_DAYS", 7, 3650, 120),
         ("ALPHA_MIN_TRAINING_SAMPLES", 50, 100_000, 250),
@@ -2521,8 +2455,6 @@ def _validate_config_bounds() -> None:
         ("PORTFOLIO_MIN_HOLD_MINUTES", 0, 525_600, 60),
         ("ROTATION_SHADOW_MODE_DAYS", 0, 365, 7),
         ("FORECASTER_CRASH_THRESHOLD", -1.0, 0.0, -0.15),
-        ("XGBOOST_CRASH_THRESHOLD", -1.0, 0.0, -0.18),
-        ("XGB_SYNTHETIC_MAX_CONFIDENCE", 0.0, 0.60, 0.45),
         ("FUNDING_NEGATIVE_THRESHOLD", -1.0, 0.0, -0.001),
         ("FUNDING_POSITIVE_THRESHOLD", 0.0, 1.0, 0.003),
         ("DB_AUDIT_NON_ACTIVE_REGIME_RETENTION_DAYS", 0.0, 3650.0, 7.0),
@@ -2542,8 +2474,6 @@ def _validate_config_bounds() -> None:
         ("LIVE_ANALYTICS_LOOKBACK_TRADES", 10, 5_000, 200),
         ("LIVE_MAKER_ENTRY_OFFSET_BPS", 0.0, 100.0, 1.0),
         ("LIVE_MAKER_ENTRY_TIMEOUT_S", 0.0, 30.0, 2.5),
-        ("LIVE_SCHEDULE_CANCEL_ENTRY_TIMEOUT_S", 5.0, 86_400.0, 60.0),
-        ("LIVE_SCHEDULE_CANCEL_WORKING_TIMEOUT_S", 5.0, 86_400.0, 300.0),
         ("REGIME_REVERSAL_MIN_CONFIDENCE", 0.0, 1.0, 0.70),
         ("REGIME_REVERSAL_REVERSE_CONFIDENCE", 0.0, 1.0, 0.82),
         ("REGIME_REVERSAL_CONFIRM_CYCLES", 1, 100, 3),
@@ -2603,7 +2533,7 @@ def _validate_config_bounds() -> None:
         ("FIREWALL_FORECASTER_SYNTHETIC_WEIGHT", 0.0, 1.0, 0.5),
         ("PAPER_EXECUTION_MAX_TRADES_PER_CYCLE", 0, 100, 3),
         ("TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE", 0.0, 100.0, 1.5),
-        ("TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", 0.0, 1_000.0, PAPER_TRADING_SLIPPAGE_MAX_BPS),
+        ("TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", 0.0, 1_000.0, 5.0),
         ("TRADE_QUALITY_SHORT_MIN_CONFIDENCE", 0.0, 1.0, 0.55),
         ("RISK_POLICY_SHORT_CAUTION_CONFIDENCE_THRESHOLD", 0.0, 1.0, 0.60),
         ("RISK_POLICY_SHORT_CAUTION_MAX_REWARD_MULTIPLE", 1.0, 20.0, 3.0),
