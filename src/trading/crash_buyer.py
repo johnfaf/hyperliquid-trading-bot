@@ -339,7 +339,7 @@ class CrashBuyer:
         if now > self._checked_ms + SLOW_MS:
             trouble = "no price check has worked"
         elif late:
-            trouble = f"it could not sell {', '.join(late)} in time"
+            trouble = f"it could not sell in time: {', '.join(late)}"
         elif account["stopped_ms"]:
             trouble = "it has stopped for good, by the loss limit or the close command"
         elif account["btc_dip"] is None or account["btc_needs"] is None:

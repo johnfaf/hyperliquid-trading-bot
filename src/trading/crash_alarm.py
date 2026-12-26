@@ -71,32 +71,42 @@ class Alarm:
 
     def __init__(self, account: Path):
         self.file = file_for(account)
-        self._next = self._sent = self._well = 0   # Next look, last signal, and when all was well last
+        self._next = self._sent = 0         # Next look, and last signal
+        self._told, self._since = "", 0     # What is wrong according to the last email, and since when
+        self._known = 0                     # When there was nothing else wrong last
 
     def beat(self, now: int, report: Callable[[int], Tuple[str, str]]) -> None:
         """To be called every few seconds, with a function that gives (what is wrong, or ""; what is held).
 
-        It raises nothing: the alarm must never keep the crash buyer from trading.
+        What follows a colon are details.  Only the words before it say whether something else is wrong now,
+        which is worth another email.  It raises nothing: the alarm must never keep the crash buyer from trading.
         """
         if now < self._next:
             return
         self._next = now + MINUTE_MS
         try:
             if not self.file.exists():
-                self._well = now
+                self._known = now
                 return
             address = self.file.read_text().strip()
             trouble, held = report(now)
-            if not trouble or not self._well:
-                self._well = now
-            if now >= self._sent + EVERY_MS and (not trouble or now >= self._well + PATIENCE_MS):
+            what = trouble.split(":")[0]
+            if what in ("", self._told) or not self._known:
+                self._known = now
+            new = now >= self._known + PATIENCE_MS
+            if now >= self._sent + EVERY_MS and (new or what in ("", self._told)):
+                if new and self._told:   # An alarm is only sent for a check that was not down already
+                    send(address, "Something else is wrong now. The next email, DOWN, says what.")
                 if trouble:   # Only the first of these signals causes an email
-                    send(address, f"The crash buyer is running, but something has been wrong since {utc(self._well)}: {trouble}.", "/fail")
+                    since = self._known if new else self._since
+                    send(address, f"The crash buyer is running, but something has been wrong since {utc(since)}: {trouble}.", "/fail")
                 else:
                     text = (f"Last report of the crash buyer, {utc(now)}: all is well, and it holds {held}. "
                             "If the subject says DOWN, nothing was heard after that, so its server may be down.")
                     send(address, text)
                     send(address, text, "/start")
+                if new or not trouble:
+                    self._told, self._since = what, self._known
                 self._sent = now
             os.utime(self.file)   # So the status command can see that signals get through
         except Unsent as exc:

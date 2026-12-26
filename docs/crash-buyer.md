@@ -156,7 +156,7 @@ After that an email comes only when something is wrong. The reason stands at its
 |---|---|---|
 | success signal did not arrive on time | Nothing was heard for an hour. The server, the container or its network is down | Run the installer again, which starts it afresh and keeps the account. If you cannot log in to the server, restart it on your host's website |
 | no price check has worked | It runs, but got no prices for half an hour. Mostly Hyperliquid is down then | Wait for the UP email. If Hyperliquid's website works, run the installer again |
-| it could not sell … in time | Nobody is bidding, or the order book is missing | It tries again every minute. Look at `sudo docker logs --tail 50 hyperliquid-crash-buyer` |
+| it could not sell in time | Nobody is bidding, or the order book is missing | It tries again every minute. Look at `sudo docker logs --tail 50 hyperliquid-crash-buyer` |
 | it has stopped for good | It lost 30%, or you used `close` | Look at its results with `status`, then [remove it](#run-it) and pause the check |
 | too little, or no new, price history | Hyperliquid sends prices but not the past ones it needs | Run the installer again |
 | too small for the exchange's smallest order | The account has lost so much that its buys would be under $10 | It can only sell what it holds. It buys again if the account recovers |
@@ -164,6 +164,7 @@ After that an email comes only when something is wrong. The reason stands at its
 | the key of its API wallet no longer works | It has run out, which happens after 180 days at most, or you removed it, or the test account is empty | Make [another key](#set-it-up). An empty account needs play money first |
 
 - Trouble that lasts less than half an hour causes no email, so a short outage or an update does not wake you.
+- When something else goes wrong while the alarm is on already, two emails come at once: UP, and DOWN with the new reason.
 - If you remove the crash buyer on purpose, pause the check there afterwards. Not before: the next signal would
   start it again.
 - If `status` says that the alarm is not working, Healthchecks.io cannot be reached or no longer knows the address.

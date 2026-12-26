@@ -509,9 +509,9 @@ def cannot_act(buyer, exchange, monkeypatch):
 
 @pytest.mark.parametrize("trouble, words", [
     (goes_on, None),
-    (cannot_sell, "it could not sell ETH, SOL in time"),
+    (cannot_sell, "it could not sell in time: ETH, SOL"),
     (loses_too_much, "it has stopped for good"),
-    (loses_too_much_and_cannot_sell, "it could not sell ETH, SOL in time"),
+    (loses_too_much_and_cannot_sell, "it could not sell in time: ETH, SOL"),
     (buys_half_of_too_little, "too small for the exchange's smallest order, $10"),
     (forgets_its_history, "too little price history"),
     (has_yesterdays_history, None),
@@ -530,6 +530,37 @@ def test_an_email_says_what_is_wrong(watched, service, exchange, monkeypatch, tr
     else:
         ((state, when, text),) = service.emails
         assert state == "DOWN" and words in text and when < now + 100 * MINUTE
+
+
+def test_only_another_kind_of_trouble_causes_another_email(watched, service):
+    """Else something harmless that goes on for a week would hide that a coin cannot be sold."""
+    buyer, now, _ = watched
+    alarm, minute = crash_alarm.Alarm(buyer.path), 0
+
+    def emails(minutes, *troubles):
+        """What was sent while these were reported in turn, one each minute."""
+        nonlocal minute
+        service.emails.clear()
+        for n in range(minutes):
+            service.wait_until(now + minute * MINUTE)
+            alarm.beat(service.now, lambda _: (troubles[n % len(troubles)], "nothing"))
+            minute += 1
+        return [(state, text.split(": ", 1)[1].split(". What")[0] if state == "DOWN" else "") for state, _, text in service.emails]
+
+    locked = "buying is locked: books cost 0.66%", "buying is locked: books cost 0.67%"
+    worse = "it could not sell in time: ETH", "no price check has worked"
+    assert emails(10, "") == [] and emails(29, *locked) == []
+    assert emails(300, *locked) in ([("DOWN", locked[0])], [("DOWN", locked[1])])
+    began = service.now
+    assert emails(29, *worse) == [] and emails(100, *locked) == [] and emails(29, *worse) == []      # Not for half an hour
+    up, down = emails(1, *worse[::-1])
+    assert up == ("UP", "") and down[0] == "DOWN" and down[1] in worse
+    told, other = down[1], worse[1 - worse.index(down[1])]
+    since = f"wrong since {crash_alarm.utc(began + 129 * MINUTE)}: {told}"
+    assert since in service.last and emails(300, told, told, other) == [] and since in service.last
+    ((state, _),) = emails(10, "")
+    assert state == "UP" and "all is well" in service.last
+    assert emails(29, told) == [] and emails(9, told) == [("DOWN", told)]
 
 
 @pytest.mark.parametrize("answer", [
