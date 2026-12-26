@@ -129,7 +129,7 @@ def test_quarantine_contaminated_runtime_data_disconnects_fixture_sources(tmp_pa
             "momentum_long_0x111111",
             "real",
             "momentum_long",
-            json.dumps({"source_wallet": valid_wallet}),
+            json.dumps({"source_wallet": valid_wallet, "coins": ["BTC"]}),
             "2026-01-01",
             0.8,
             1,
@@ -197,7 +197,8 @@ def test_get_active_strategies_filters_missing_or_bot_like_source(tmp_path, monk
     rows = [
         ("unsourced", "momentum_long", "{}"),
         ("bot_sourced", "momentum_long", json.dumps({"source_wallet": valid_wallet, "source_wallet_bot_score": 9})),
-        ("valid_sourced", "momentum_long", json.dumps({"source_wallet": valid_wallet, "source_wallet_bot_score": 0})),
+        ("without_a_coin", "breakout", json.dumps({"source_wallet": valid_wallet, "direction": "long"})),
+        ("valid_sourced", "momentum_long", json.dumps({"source_wallet": valid_wallet, "source_wallet_bot_score": 0, "coins": ["BTC"]})),
     ]
     for name, stype, params in rows:
         conn.execute(
@@ -224,7 +225,8 @@ def test_get_active_strategies_filters_missing_or_bot_like_source(tmp_path, monk
     monkeypatch.setattr(db, "get_connection", _fake_connection)
 
     assert [row["name"] for row in db.get_active_strategies()] == ["valid_sourced"]
-    assert len(db.get_active_strategies(validated_only=False)) == 3
+    assert len(db.get_active_strategies(validated_only=False)) == 4
+    assert db.strategy_quarantine_reason({"name": "x", "strategy_type": "breakout", "parameters": rows[2][2]}) == "names_no_coin"
 
 
 def test_get_active_strategies_filters_synthetic_placeholder_metrics(tmp_path, monkeypatch):
@@ -265,7 +267,7 @@ def test_get_active_strategies_filters_synthetic_placeholder_metrics(tmp_path, m
             """,
             (
                 name,
-                json.dumps({"source_wallet": valid_wallet, "source_wallet_bot_score": 0}),
+                json.dumps({"source_wallet": valid_wallet, "source_wallet_bot_score": 0, "coins": ["BTC"]}),
                 score,
                 trade_count,
                 win_rate,
@@ -317,9 +319,10 @@ def test_recover_valid_inactive_strategies_keeps_quarantine_guard(tmp_path, monk
     )
     valid_wallet = "0x" + "3" * 40
     rows = [
-        ("valid_inactive", json.dumps({"source_wallet": valid_wallet}), 0.7, 0),
+        ("valid_inactive", json.dumps({"source_wallet": valid_wallet, "coins": ["BTC"]}), 0.7, 0),
+        ("without_a_coin", json.dumps({"source_wallet": valid_wallet}), 0.8, 0),
         ("fixture_inactive", "{}", 0.9, 0),
-        ("active_valid", json.dumps({"source_wallet": valid_wallet}), 0.5, 1),
+        ("active_valid", json.dumps({"source_wallet": valid_wallet, "coins": ["ETH"]}), 0.5, 1),
     ]
     for name, params, score, active in rows:
         conn.execute(

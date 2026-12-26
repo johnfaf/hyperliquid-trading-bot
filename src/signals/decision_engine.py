@@ -26,8 +26,10 @@ from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 from collections import deque
 
+from src.analysis.regime_detector import REGIME_STRATEGY_MAP, coin_phase, own_trend
 from src.core import clock_provider
 from src.core.coin_names import strategy_coins
+from src.signals.strategy_side import strategy_parameters, strategy_side, strategy_type
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,7 @@ class DecisionEngine:
 
     def __init__(self, config: Optional[Dict] = None):
         cfg = config or {}
+        self._detect_phase = cfg.get("coin_phase")  # asked for the phase of a coin that regime_data lacks
 
         # Weights for composite ranking score
         self.w_score = cfg.get("w_score", 0.35)          # Strategy score from scorer
@@ -106,39 +109,6 @@ class DecisionEngine:
             "total_missing_direction": 0,
         }
 
-    @staticmethod
-    def _normalise_params(params):
-        if isinstance(params, str):
-            import json
-            try:
-                return json.loads(params)
-            except (json.JSONDecodeError, TypeError):
-                return {}
-        return params if isinstance(params, dict) else {}
-
-    @staticmethod
-    def _normalise_direction(value) -> str:
-        direction = str(value or "").strip().lower()
-        if direction in {"buy", "long"}:
-            return "long"
-        if direction in {"sell", "short"}:
-            return "short"
-        return "neutral"
-
-    @classmethod
-    def _regime_default_direction(cls, params: Dict, regime_data: Optional[Dict]) -> str:
-        regime = str((regime_data or {}).get("overall_regime", "") or "").strip().lower()
-        try:
-            confidence = float((regime_data or {}).get("overall_confidence", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            confidence = 0.0
-        if confidence >= 0.60:
-            if regime in {"trending_down", "bearish", "crash"}:
-                return "short"
-            if regime in {"trending_up", "bullish"}:
-                return "long"
-        return cls._normalise_direction(params.get("direction") or params.get("bias"))
-
     def decide(self, strategies: List[Dict],
                regime_data: Optional[Dict] = None,
                open_positions: Optional[List[Dict]] = None) -> List[Dict]:
@@ -147,7 +117,7 @@ class DecisionEngine:
 
         Args:
             strategies: Cleaned strategies from SignalProcessor (max ~5)
-            regime_data: Current market regime
+            regime_data: The market phase of each coin
             open_positions: Currently open paper trades
 
         Returns:
@@ -177,7 +147,7 @@ class DecisionEngine:
         for s, ref in zip(strategies, refs):
             if ref:
                 s["_coverage_ticket"] = ref
-            params = self._normalise_params(s.get("parameters", {}))
+            params = strategy_parameters(s)
             # Persist parsed version so downstream doesn't re-parse
             s["parameters"] = params
 
@@ -189,14 +159,13 @@ class DecisionEngine:
                 coins = strategy_coins(metrics if isinstance(metrics, dict) else {}) or coins
 
             if not coins or (coins and coins[0].lower() == "unknown"):
-                strategy_type = s.get("strategy_type", s.get("type", ""))
                 s["_decision_skip_reason"] = "missing_asset"
                 decision_coverage.resolve(ref, "blocked", reason="missing_asset")
                 self.stats["total_missing_asset"] += 1
                 logger.info(
                     "Skipping non-executable strategy %s (%s): no asset in parameters/metrics",
                     s.get("name", s.get("id", "?")),
-                    strategy_type,
+                    strategy_type(s),
                 )
                 continue
 
@@ -309,86 +278,31 @@ class DecisionEngine:
         Compute a composite ranking score from multiple factors.
         Returns breakdown dict with individual component scores + total.
         """
-        strategy_type = strategy.get("strategy_type", strategy.get("type", ""))
+        kind = strategy_type(strategy)
         raw_score = strategy.get("current_score", 0)
 
         # 1. Base score (normalized 0-1)
         base = min(raw_score, 1.0)
 
-        # 2. Regime alignment bonus
-        regime_bonus = 0.0
-        if regime_data:
-            guidance = regime_data.get("strategy_guidance", {})
-            activate_list = guidance.get("activate", [])
-            pause_list = guidance.get("pause", [])
-
-            if strategy_type in activate_list:
-                regime_bonus = 1.0
-            elif strategy_type in pause_list:
-                regime_bonus = -0.5  # Penalize (should've been filtered, but safety net)
-            else:
-                regime_bonus = 0.3  # Neutral — neither activated nor paused
-
-        # 3. Diversification bonus — prefer coins we DON'T already have
-        params = self._normalise_params(strategy.get("parameters", "{}"))
+        params = strategy_parameters(strategy)
         coins = strategy_coins(params)
         target_coin = coins[0] if coins else "unknown"
 
         # Store for logging
         strategy["_decision_coin"] = target_coin
 
-        # Infer direction — regime-aware for all non-explicitly-directional types
-        # Only momentum_long/short are unconditionally directional.
-        # breakout, trend_following, swing_trading follow the dominant trend direction
-        # (downside breakout = short in trending_down; upside breakout = long in trending_up).
-        long_types  = {"momentum_long"}
-        short_types = {"momentum_short", "contrarian"}
+        # 2. Does this kind of strategy suit the phase the coin is in?
+        phase, sure = coin_phase(target_coin, regime_data, self._detect_phase)
+        suits = REGIME_STRATEGY_MAP.get(phase, {}) if sure >= 0.55 else {}
+        regime_bonus = 1.0 if kind in suits.get("activate", ()) else -0.5 if kind in suits.get("pause", ()) else 0.3
 
-        # ★ H14 FIX: contrarian-class strategies must NOT follow the trend.
-        # Mean reversion buys dips in trending-down regimes; if we flip its
-        # direction to match the trend, we're trading it opposite to its
-        # documented edge. These types must use their params["direction"]
-        # (set by strategy_identifier) even if the regime is strongly trending.
-        contrarian_types = {"mean_reversion", "contrarian", "fade", "counter_trend"}
-
-        # Derive regime direction bias. If neither the regime nor strategy
-        # explicitly says long/short, stay neutral instead of hiding it as long.
-        regime_default = self._regime_default_direction(params, regime_data)
-
-        # Options flow, Polymarket, whale and model signals say which way they
-        # go themselves, outside the parameters. Without this they counted as
-        # undirected and were never traded, or were ranked the market's way.
-        own_side = self._normalise_direction(strategy.get("side") or strategy.get("direction"))
-
-        if own_side != "neutral":
-            direction = own_side
-        elif strategy_type in long_types:
-            direction = "long"
-        elif strategy_type in short_types:
-            direction = "short"
-        elif strategy_type in contrarian_types:
-            # ★ H14: use the strategy's own direction, never the regime trend.
-            # Fall back to "long" only if direction missing (shouldn't happen
-            # after H17 fix ensures strategy_identifier sets direction).
-            direction = self._normalise_direction(params.get("direction") or params.get("bias"))
-            if direction == "neutral":
-                logger.warning(
-                    "Contrarian strategy %s missing direction param -- "
-                    "marking neutral/no-trade. Check strategy_identifier.",
-                    strategy_type,
-                )
-        else:
-            # breakout, trend_following, swing_trading, concentrated_bet,
-            # scalping, funding_arb, delta_neutral, etc.
-            # — follow the current regime when confident.  Stored direction
-            # is a fallback only, not a permanent long/short bias from an
-            # older market.
-            direction = regime_default
+        direction = strategy_side(strategy, lambda coin: own_trend(coin, regime_data, self._detect_phase))
         strategy["_decision_side"] = direction
         if direction not in {"long", "short"}:
             strategy["_decision_skip_reason"] = "missing_direction"
             self.stats["total_missing_direction"] += 1
 
+        # 3. Diversification bonus — prefer coins we DON'T already have
         diversity_bonus = 1.0 if target_coin not in open_coins else 0.0
 
         # 4. Freshness — prefer recently active strategies
@@ -443,7 +357,7 @@ class DecisionEngine:
                 _src = str(strategy.get("source", "") or "").lower()
                 if _src and not _src.startswith("copy"):
                     from src.analysis.signal_ic import source_ic_weight
-                    _sk = str(strategy.get("source_key") or _src or strategy_type)
+                    _sk = str(strategy.get("source_key") or _src or kind)
                     _w = source_ic_weight(
                         _sk, self._ic_db_path, min_n=self._ic_min_n,
                         gain=self._ic_gain, min_weight=self._ic_min_w,

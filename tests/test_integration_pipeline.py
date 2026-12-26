@@ -86,7 +86,6 @@ class TestIntegrationPipeline:
         # Misc
         container.cross_venue_hedger = None
         container.feature_engine = None
-        container.regime_strategy_filter = None
         container.shadow_tracker = None
         container.arena = None
         container._last_regime_data = None
@@ -125,9 +124,6 @@ class TestIntegrationPipeline:
         # Conservative override: detector was trending_up, but crash override applies
         assert result["overall_regime"] == "volatile"
         assert result.get("regime_override") == "forecaster_crash"
-        # Strategy guidance should suppress bullish activations
-        assert result["strategy_guidance"]["activate"] == []
-        assert "momentum" in result["strategy_guidance"]["pause"]
 
     def test_regime_reconciliation_low_confidence_no_override(self, mock_container):
         """Low-confidence disagreement does NOT trigger override."""

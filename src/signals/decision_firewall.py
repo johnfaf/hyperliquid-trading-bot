@@ -21,6 +21,7 @@ from src.core import clock_provider
 from typing import List, Dict, Optional, Tuple
 from collections import defaultdict
 
+from src.analysis.regime_detector import REGIME_STRATEGY_MAP, coin_phase, phase_side
 from src.analysis.trade_analytics import (
     evaluate_long_side_policy,
     evaluate_short_side_policy,
@@ -143,9 +144,6 @@ class DecisionFirewall:
         self.short_hardening_market_adaptive_override_enabled = bool(
             cfg.get("short_hardening_market_adaptive_override_enabled", True)
         )
-        self.short_hardening_market_adaptive_min_momentum = float(
-            cfg.get("short_hardening_market_adaptive_min_momentum", 0.003)
-        )
         self.short_hardening_market_adaptive_scoped_size_multiplier = min(
             1.0,
             max(
@@ -212,68 +210,18 @@ class DecisionFirewall:
         self.recent_side_block_max_hours = float(
             cfg.get("recent_side_block_max_hours", _rsb_default)
         )
-        # #2 copy-source-floor synthetic relaxation. DEFAULT OFF: the bulk
-        # of "Source allocator requires 45% confidence for copy_trade" is
-        # the AgentScorer correctly down-weighting UNPROVEN copy sources
-        # (a legitimate control). This optional lever only relaxes the
-        # floor for signals whose confidence was capped by a synthetic /
-        # non-authoritative regime read, and only when an operator opts in.
-        try:
-            import config as _cfg_mod2
-            self.copy_source_floor_synthetic_relax_enabled = bool(
-                cfg.get(
-                    "copy_source_floor_synthetic_relax_enabled",
-                    getattr(_cfg_mod2, "COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED", False),
-                )
-            )
-            self.copy_source_floor_synthetic_relax = float(
-                cfg.get(
-                    "copy_source_floor_synthetic_relax",
-                    getattr(_cfg_mod2, "COPY_SOURCE_FLOOR_SYNTHETIC_RELAX", 0.07),
-                )
-            )
-        except Exception:
-            self.copy_source_floor_synthetic_relax_enabled = bool(
-                cfg.get("copy_source_floor_synthetic_relax_enabled", False)
-            )
-            self.copy_source_floor_synthetic_relax = float(
-                cfg.get("copy_source_floor_synthetic_relax", 0.07)
-            )
-        # #1 (default ON): synthetic-capped copy signals are a structural
-        # dead-zone (cap flattens all to 0.50 -> blend pins to a constant
-        # 0.43 < 0.45 floor -> 100% rejected). Exempt them from the source-
-        # confidence floor entirely. Supersedes the #2 relax lever when on.
-        try:
-            import config as _cfg_mod3
-            self.copy_source_floor_synthetic_exempt_enabled = bool(
-                cfg.get(
-                    "copy_source_floor_synthetic_exempt_enabled",
-                    getattr(_cfg_mod3, "COPY_SOURCE_FLOOR_SYNTHETIC_EXEMPT_ENABLED", True),
-                )
-            )
-        except Exception:
-            self.copy_source_floor_synthetic_exempt_enabled = bool(
-                cfg.get("copy_source_floor_synthetic_exempt_enabled", True)
-            )
         self.market_side_guard_enabled = bool(
             cfg.get("market_side_guard_enabled", True)
         )
         self.market_side_guard_min_confidence = float(
             cfg.get("market_side_guard_min_confidence", 0.60)
         )
-        # Market-read inputs (fix: lone regime label vetoing high-conviction
-        # counter-regime entries -- bullish options flow shown, LONG blocked).
+        self._detect_phase = cfg.get("coin_phase")  # asked for the market phase of a coin that regime_data lacks
         self.market_read_uses_options_flow = bool(
             cfg.get("market_read_uses_options_flow", True)
         )
         self.options_flow_read_min_conviction = float(
             cfg.get("options_flow_read_min_conviction", 0.70)
-        )
-        self.options_flow_override_max_regime_conf = float(
-            cfg.get("options_flow_override_max_regime_conf", 0.85)
-        )
-        self.forecaster_synthetic_weight = float(
-            cfg.get("forecaster_synthetic_weight", 0.5)
         )
         # Only enforce strategy-level regime pauses when the regime call itself
         # is confident enough. A 49%-confidence "ranging" call shouldn't pause
@@ -303,9 +251,6 @@ class DecisionFirewall:
         )
         self.entry_location_filter_enabled = bool(
             cfg.get("entry_location_filter_enabled", True)
-        )
-        self.entry_max_atr_extension = float(
-            cfg.get("entry_max_atr_extension", 1.8)
         )
         self.entry_max_price_extension_pct = float(
             cfg.get("entry_max_price_extension_pct", 0.035)
@@ -442,8 +387,6 @@ class DecisionFirewall:
             "rejected_bucketed_confidence": 0,
             "rejected_data_readiness": 0,
             "rejected_ev_gate": 0,
-            # signal #3: confluence gate (min independent confirmations).
-            "rejected_confluence": 0,
             "rejected_coin_side_blocklist": 0,
             # LOW-FIX LOW-1: count audit-log write failures so ops can detect
             # when the audit trail is silently broken (DB full, locked, etc.)
@@ -640,12 +583,6 @@ class DecisionFirewall:
                     self.short_hardening_market_adaptive_override_enabled,
                 )
             )
-            self.short_hardening_market_adaptive_min_momentum = float(
-                overrides.get(
-                    "SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM",
-                    self.short_hardening_market_adaptive_min_momentum,
-                )
-            )
             self.short_hardening_market_adaptive_scoped_size_multiplier = min(
                 1.0,
                 max(
@@ -724,18 +661,6 @@ class DecisionFirewall:
                     self.options_flow_read_min_conviction,
                 )
             )
-            self.options_flow_override_max_regime_conf = float(
-                overrides.get(
-                    "FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF",
-                    self.options_flow_override_max_regime_conf,
-                )
-            )
-            self.forecaster_synthetic_weight = float(
-                overrides.get(
-                    "FIREWALL_FORECASTER_SYNTHETIC_WEIGHT",
-                    self.forecaster_synthetic_weight,
-                )
-            )
             self.cooldown_seconds = int(
                 overrides.get("FIREWALL_COIN_COOLDOWN_SECONDS", self.cooldown_seconds)
             )
@@ -770,12 +695,6 @@ class DecisionFirewall:
                 overrides.get(
                     "FIREWALL_ENTRY_LOCATION_FILTER_ENABLED",
                     self.entry_location_filter_enabled,
-                )
-            )
-            self.entry_max_atr_extension = float(
-                overrides.get(
-                    "FIREWALL_ENTRY_MAX_ATR_EXTENSION",
-                    self.entry_max_atr_extension,
                 )
             )
             self.entry_max_price_extension_pct = float(
@@ -995,239 +914,35 @@ class DecisionFirewall:
         side: str,
         regime_data: Optional[Dict] = None,
     ) -> Dict:
-        """Return whether the requested side agrees with the current market read."""
-        side = str(side or "").strip().lower()
-        regime_payload = regime_data if isinstance(regime_data, dict) else {}
-        context = getattr(signal, "context", {}) if isinstance(getattr(signal, "context", {}), dict) else {}
-        coin = str(getattr(signal, "coin", "") or "").strip().upper()
+        """Which way the coin itself trends now, and whether that agrees with this side.
 
-        bearish_regimes = {
-            "bear",
-            "bearish",
-            "downtrend",
-            "trend_down",
-            "trending_down",
-            "crash",
-            "panic",
-            "risk_off",
-        }
-        bullish_regimes = {
-            "bull",
-            "bullish",
-            "uptrend",
-            "trend_up",
-            "trending_up",
-            "risk_on",
-        }
+        Only the coin's own trend counts.  Refusing shorts in every coin while Bitcoin, or most coins, trended up
+        refused entries that did no worse than the others (docs/entry-rules.md).
+        """
+        phase, sure = coin_phase(signal.coin, regime_data, self._detect_phase)
+        read = {"aligned": False, "direction": phase_side(phase), "source": f"coin:{signal.coin}", "regime": phase,
+                "confidence": sure, "reason": f"{signal.coin} is {phase or 'unknown'} ({sure:.0%} sure)"}
+        if read["direction"] == side and sure >= self.short_hardening_block_override_min_regime_confidence:
+            return {**read, "aligned": True}
 
-        def _float(value: object, default: float = 0.0) -> float:
-            try:
-                out = float(value)
-                return out if out == out else default
-            except (TypeError, ValueError):
-                return default
+        # What options traders pay is independent evidence, so a clear lean may satisfy this check for its own signal.
+        source = getattr(signal, "source", None)
+        if (self.market_read_uses_options_flow
+                and str(getattr(source, "value", source) or "").strip().lower() == "options_flow"
+                and signal.confidence >= self.options_flow_read_min_conviction):
+            return {**read, "aligned": True, "direction": side, "source": "options_flow", "confidence": signal.confidence,
+                    "reason": f"options traders clearly lean {side} ({signal.confidence:.0%})"}
+        return read
 
-        def _item_to_dict(value: object) -> Dict:
-            if isinstance(value, dict):
-                return dict(value)
-            to_dict = getattr(value, "to_dict", None)
-            if callable(to_dict):
-                try:
-                    return dict(to_dict() or {})
-                except Exception:
-                    return {}
-            return {}
+    def _below_average(self, signal: TradeSignal) -> float:
+        """How far the price is below the average of the last 20 hours: 0.05 is 5% below.  0 when that is not known."""
+        average = self._float_or_none((self._signal_context(signal).get("features") or {}).get("average_price"))
+        price = self._signal_reference_price(signal)
+        return max(0.0, 1 - price / average) if average and price else 0.0
 
-        candidates: List[Dict] = []
-        per_coin = regime_payload.get("per_coin", {})
-        if isinstance(per_coin, dict) and coin:
-            coin_payload = _item_to_dict(per_coin.get(coin))
-            if coin_payload:
-                candidates.append(
-                    {
-                        "source": f"coin:{coin}",
-                        "regime": str(coin_payload.get("regime", "") or "").strip().lower(),
-                        "confidence": _float(
-                            coin_payload.get("confidence", coin_payload.get("regime_confidence")),
-                            0.0,
-                        ),
-                        "momentum": _float(coin_payload.get("momentum"), 0.0),
-                        "trend_direction": _float(coin_payload.get("trend_direction"), 0.0),
-                    }
-                )
-
-        candidates.append(
-            {
-                "source": "overall",
-                "regime": str(
-                    regime_payload.get("overall_regime", "") or regime_payload.get("regime", "") or ""
-                ).strip().lower(),
-                "confidence": _float(
-                    regime_payload.get("overall_confidence", regime_payload.get("regime_confidence")),
-                    0.0,
-                ),
-                "momentum": _float(regime_payload.get("momentum"), 0.0),
-                "trend_direction": _float(regime_payload.get("trend_direction"), 0.0),
-            }
-        )
-
-        override = regime_payload.get("global_momentum_override")
-        if isinstance(override, dict):
-            direction = str(override.get("direction", "") or "").strip().lower()
-            if direction in {"up", "down"}:
-                candidates.append(
-                    {
-                        "source": "global_momentum",
-                        "regime": "trending_down" if direction == "down" else "trending_up",
-                        "confidence": max(
-                            self.short_hardening_block_override_min_regime_confidence,
-                            0.65,
-                        ),
-                        "momentum": -self.short_hardening_market_adaptive_min_momentum
-                        if direction == "down"
-                        else self.short_hardening_market_adaptive_min_momentum,
-                        "trend_direction": -1.0 if direction == "down" else 1.0,
-                    }
-                )
-
-        forecaster_regime = str(regime_payload.get("forecaster_regime", "") or "").strip().lower()
-        forecaster_conf = _float(regime_payload.get("forecaster_confidence"), 0.0)
-        forecaster_synthetic = bool(regime_payload.get("forecaster_synthetic_warm_start", False))
-        if forecaster_regime:
-            # A synthetic warm-start forecaster is no longer discarded
-            # outright (that silently removed fresh bullish/bearish
-            # evidence and let a lone regime label veto it).  It now
-            # contributes at a reduced weight so it can help *align* a
-            # counter-regime entry but is not strong enough, alone, to
-            # *block* the opposite side past the guard threshold.
-            if forecaster_synthetic:
-                fc_source = "forecaster_synthetic"
-                fc_conf = forecaster_conf * self.forecaster_synthetic_weight
-            else:
-                fc_source = "forecaster"
-                fc_conf = forecaster_conf
-            candidates.append(
-                {
-                    "source": fc_source,
-                    "regime": forecaster_regime,
-                    "confidence": fc_conf,
-                    "momentum": 0.0,
-                    "trend_direction": 0.0,
-                }
-            )
-
-        context_regime = str(context.get("regime", "") or context.get("overall_regime", "") or "").strip().lower()
-        if context_regime:
-            candidates.append(
-                {
-                    "source": "signal_context",
-                    "regime": context_regime,
-                    "confidence": _float(
-                        context.get("regime_confidence", context.get("overall_confidence")),
-                        0.0,
-                    ),
-                    "momentum": _float(context.get("momentum"), 0.0),
-                    "trend_direction": _float(context.get("trend_direction"), 0.0),
-                }
-            )
-
-        # Options-flow conviction is independent market evidence the guard
-        # otherwise ignored entirely.  A strong fresh net-flow print should
-        # be allowed to satisfy the "current market read" instead of being
-        # silently vetoed by a lone regime label (the bullish-LONG-blocked
-        # bug).  The injected candidate carries the signal's own conviction
-        # side; it is gated by a conviction floor and a hard crash/panic
-        # carve-out so one print can never buy into a confirmed crash.
-        if self.market_read_uses_options_flow:
-            sig_source = getattr(signal, "source", None)
-            sig_source = (
-                sig_source.value if hasattr(sig_source, "value")
-                else str(sig_source or "")
-            ).strip().lower()
-            if sig_source == "options_flow":
-                of_conf = _float(getattr(signal, "confidence", 0.0), 0.0)
-                if of_conf >= self.options_flow_read_min_conviction:
-                    opposite = "short" if side == "long" else "long"
-                    crash_block = False
-                    if opposite == "short":
-                        # Never let one bullish print override a confirmed
-                        # crash/panic.  (A crash regime can't endanger a
-                        # short, so the carve-out is long-only by design.)
-                        for c in candidates:
-                            c_reg = str(c.get("regime", "") or "").strip().lower()
-                            c_cf = _float(c.get("confidence"), 0.0)
-                            if c_reg in {"crash", "panic"} and (
-                                c_cf >= self.options_flow_override_max_regime_conf
-                            ):
-                                crash_block = True
-                                break
-                    if not crash_block:
-                        candidates.append(
-                            {
-                                "source": "options_flow",
-                                "regime": (
-                                    "trending_up" if side == "long"
-                                    else "trending_down"
-                                ),
-                                "confidence": of_conf,
-                                "momentum": 0.0,
-                                "trend_direction": 0.0,
-                            }
-                        )
-
-        min_conf = self.short_hardening_block_override_min_regime_confidence
-        min_momentum = abs(self.short_hardening_market_adaptive_min_momentum)
-        best = {
-            "aligned": False,
-            "direction": "unknown",
-            "source": "",
-            "regime": "",
-            "confidence": 0.0,
-            "momentum": 0.0,
-            "reason": "no current market alignment found",
-        }
-
-        for candidate in candidates:
-            regime = str(candidate.get("regime", "") or "").strip().lower()
-            confidence = _float(candidate.get("confidence"), 0.0)
-            momentum = _float(candidate.get("momentum"), 0.0)
-            trend_direction = _float(candidate.get("trend_direction"), 0.0)
-            direction = "unknown"
-            if regime in bearish_regimes or momentum <= -min_momentum or trend_direction < -min_momentum:
-                direction = "short"
-            elif regime in bullish_regimes or momentum >= min_momentum or trend_direction > min_momentum:
-                direction = "long"
-
-            aligned = direction == side and confidence >= min_conf
-            if aligned:
-                return {
-                    "aligned": True,
-                    "direction": direction,
-                    "source": candidate.get("source", ""),
-                    "regime": regime or direction,
-                    "confidence": confidence,
-                    "momentum": momentum,
-                    "reason": (
-                        f"{candidate.get('source', 'market')} confirms {direction} "
-                        f"(regime={regime or 'momentum'}, confidence={confidence:.0%})"
-                    ),
-                }
-            if confidence > float(best.get("confidence", 0.0) or 0.0):
-                best = {
-                    "aligned": False,
-                    "direction": direction,
-                    "source": candidate.get("source", ""),
-                    "regime": regime,
-                    "confidence": confidence,
-                    "momentum": momentum,
-                    "reason": (
-                        f"best current read is {direction or 'unknown'} from "
-                        f"{candidate.get('source', 'market')} "
-                        f"(regime={regime or 'unknown'}, confidence={confidence:.0%})"
-                    ),
-                }
-
-        return best
+    def _after_steep_fall(self, signal: TradeSignal) -> bool:
+        """Far enough below its average that the price rather recovers: no shorts, and longs even against the trend."""
+        return self._below_average(signal) > self.entry_max_price_extension_pct
 
     def _short_block_override(
         self,
@@ -1303,34 +1018,20 @@ class DecisionFirewall:
         side: str,
         regime_data: Optional[Dict] = None,
     ) -> Tuple[bool, str]:
-        """Block entries that fight a strong current market-side read."""
+        """Refuse entries against a clear trend of the coin itself, except longs after a steep fall."""
         if not self.market_side_guard_enabled:
-            return True, ""
-
-        side = str(side or "").strip().lower()
-        if side not in {"long", "short"}:
             return True, ""
 
         alignment = self._current_market_side_alignment(signal, side, regime_data=regime_data)
         if isinstance(getattr(signal, "context", None), dict):
             signal.context["market_side_alignment"] = dict(alignment)
 
-        if alignment.get("aligned"):
+        opposite = {"long": "short", "short": "long"}.get(side)
+        if (alignment["aligned"] or not opposite or alignment["direction"] != opposite
+                or alignment["confidence"] < self.market_side_guard_min_confidence
+                or (side == "long" and self._after_steep_fall(signal))):
             return True, ""
-
-        market_side = str(alignment.get("direction", "") or "").strip().lower()
-        try:
-            market_conf = float(alignment.get("confidence", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            market_conf = 0.0
-
-        opposite = "short" if side == "long" else "long"
-        if market_side == opposite and market_conf >= self.market_side_guard_min_confidence:
-            return (
-                False,
-                f"Current market read blocks {side}: {alignment.get('reason')}",
-            )
-        return True, ""
+        return False, f"Current market read blocks {side}: {alignment['reason']}"
 
     def _apply_long_hardening(self, signal: TradeSignal) -> Tuple[bool, str]:
         """Mirror of the short_hardening core gate against the long side.
@@ -1682,89 +1383,17 @@ class DecisionFirewall:
             )
         return True, ""
 
-    def _apply_entry_location_filter(
-        self,
-        signal: TradeSignal,
-        regime_data: Optional[Dict] = None,
-    ) -> Tuple[bool, str]:
-        if not self.entry_location_filter_enabled:
+    def _apply_entry_location_filter(self, signal: TradeSignal) -> Tuple[bool, str]:
+        """No short far below the average of the last 20 hours: after such a fall prices rather recover.
+
+        Longs far above that average did better than other longs, so nothing stops them (docs/entry-rules.md).
+        """
+        side = signal.side.value if hasattr(signal.side, "value") else str(signal.side)
+        if not self.entry_location_filter_enabled or side.strip().lower() != "short":
             return True, ""
-
-        side_value = (
-            signal.side.value if hasattr(signal.side, "value") else str(signal.side)
-        ).strip().lower()
-        ctx = self._signal_context(signal)
-        features = ctx.get("features", {})
-        if not isinstance(features, dict):
-            features = {}
-        coin_regime = {}
-        if regime_data and isinstance(regime_data.get("per_coin"), dict):
-            coin_regime = dict(regime_data.get("per_coin", {}).get(signal.coin, {}) or {})
-
-        atr_pct = (
-            self._float_or_none(ctx.get("atr_pct"))
-            or self._float_or_none(features.get("atr_pct"))
-            or self._float_or_none(coin_regime.get("atr_pct"))
-            or self._float_or_none(ctx.get("volatility"))
-            or 0.0
-        )
-        threshold = max(
-            float(self.entry_max_price_extension_pct or 0.0),
-            float(atr_pct or 0.0) * float(self.entry_max_atr_extension or 0.0),
-        )
-        if threshold <= 0:
+        if not self._after_steep_fall(signal):
             return True, ""
-
-        distances = []
-        for key in (
-            "distance_from_vwap_pct",
-            "vwap_distance_pct",
-            "distance_from_ma_pct",
-            "ma_distance_pct",
-            "ema_distance_pct",
-            "price_extension_pct",
-        ):
-            value = self._float_or_none(ctx.get(key))
-            if value is None:
-                value = self._float_or_none(features.get(key))
-            if value is not None:
-                distances.append((key, value))
-
-        current_price = self._signal_reference_price(signal)
-        if current_price and current_price > 0:
-            for key in ("vwap", "moving_average", "ma", "ema", "sma"):
-                anchor = self._float_or_none(ctx.get(key))
-                if anchor is None:
-                    anchor = self._float_or_none(features.get(key))
-                if anchor and anchor > 0:
-                    distances.append((f"price_vs_{key}", (current_price - anchor) / anchor))
-                    break
-
-        zscore = self._float_or_none(ctx.get("zscore"))
-        if zscore is None:
-            zscore = self._float_or_none(features.get("zscore"))
-        if zscore is not None:
-            z_limit = max(1.0, float(self.entry_max_atr_extension or 0.0))
-            if side_value == "long" and zscore > z_limit:
-                return False, f"Entry too extended for long: zscore={zscore:.2f} > {z_limit:.2f}"
-            if side_value == "short" and zscore < -z_limit:
-                return False, f"Entry too extended for short: zscore={zscore:.2f} < -{z_limit:.2f}"
-
-        for key, distance in distances:
-            if side_value == "long" and distance > threshold:
-                return (
-                    False,
-                    f"Entry too extended for long: {key}={distance:.2%} "
-                    f"> {threshold:.2%}",
-                )
-            if side_value == "short" and distance < -threshold:
-                return (
-                    False,
-                    f"Entry too extended for short: {key}={distance:.2%} "
-                    f"< -{threshold:.2%}",
-                )
-
-        return True, ""
+        return False, f"Entry too extended for short: {self._below_average(signal):.1%} below the 20-hour average"
 
     def _apply_event_risk(self, signal: TradeSignal, dry_run: bool = False) -> Tuple[bool, str]:
         if not self.event_risk_enabled or not self.event_scanner:
@@ -1788,7 +1417,6 @@ class DecisionFirewall:
         signal: TradeSignal,
         source_key: str,
         dry_run: bool = False,
-        regime_data: Optional[Dict] = None,
     ) -> Tuple[bool, str, Dict]:
         # Calibration-quality gate. A source above the auto-quarantine
         # ECE bar is treated as paused for live entries — its outcomes
@@ -1847,47 +1475,7 @@ class DecisionFirewall:
                 raise ValueError("invalid source policy bounds")
         except (ValueError, TypeError):
             return False, f"Invalid or zero allocation for {source_key}", policy
-        # #1/#2 synthetic-capped copy handling. copy_trader's synthetic-
-        # regime cap flattens EVERY copy signal's confidence to one value,
-        # which then blends to a constant ~0.43 sitting deterministically
-        # under the 0.45 source floor -> 100% of copy rejected while the
-        # forecaster is synthetic (a structural dead-zone, NOT the
-        # AgentScorer grading merit -- merit was erased upstream). Detect
-        # it authoritatively from regime_data.forecaster_synthetic_warm_
-        # start (always passed on the copy validate path); fall back to
-        # the signal-context marker. (The prior #2 lever gated only on
-        # signal.context, which signal_from_copy_trade never sets -> it
-        # was dead in production; regime_data detection fixes that too.)
-        _is_copy = str(source_key or "").strip().lower().startswith("copy_trade")
-        _synthetic_capped = False
-        if _is_copy and min_conf > 0.0:
-            _rp = regime_data if isinstance(regime_data, dict) else {}
-            if bool(_rp.get("forecaster_synthetic_warm_start")):
-                _synthetic_capped = True
-            else:
-                _ctx = getattr(signal, "context", None)
-                if (
-                    isinstance(_ctx, dict)
-                    and str(_ctx.get("regime_data_quality") or "").strip().lower()
-                    == "synthetic_warm_start"
-                ):
-                    _synthetic_capped = True
-        _floor_exempt = False
-        if _synthetic_capped:
-            if self.copy_source_floor_synthetic_exempt_enabled:
-                # #1 (default ON): the floor cannot meaningfully assess a
-                # signal whose merit the synthetic cap already erased ->
-                # skip it. All other source-policy checks still apply.
-                _floor_exempt = True
-                logger.debug(
-                    "Source-floor exempt: synthetic-capped copy %s "
-                    "(conf=%.0f%%, floor=%.0f%%) -- floor bypassed",
-                    source_key, signal.confidence * 100.0, min_conf * 100.0,
-                )
-            elif self.copy_source_floor_synthetic_relax_enabled:
-                # #2 fallback when exemption disabled: relax, don't skip.
-                min_conf = max(0.0, min_conf - float(self.copy_source_floor_synthetic_relax))
-        if (not _floor_exempt) and signal.confidence + self.confidence_threshold_tolerance < min_conf:
+        if signal.confidence + self.confidence_threshold_tolerance < min_conf:
             # Surface confidence_inputs (if any) so operators can diagnose a
             # stuck-rejection pattern without having to grep the source code.
             # Copy-trader signals carry these via signal.context.confidence_inputs.
@@ -2153,21 +1741,6 @@ class DecisionFirewall:
         if not signal.validate():
             return _reject("rejected_schema", f"Invalid signal schema: {signal.coin} {signal.side.value}")
 
-        # 1b. Confluence gate (signal #3, default OFF): a non-copy entry must
-        # have >= N independent confirmations (options flow / multi-exchange
-        # volume / regime / cross-venue). Lone low-quality signals don't trade;
-        # copy_trade is exempt (the proven edge). No-op when the threshold is 0.
-        try:
-            import config as _cfg
-            _min_conf = int(getattr(_cfg, "FIREWALL_CONFLUENCE_MIN_CONFIRMATIONS", 0) or 0)
-            if _min_conf > 0:
-                from src.signals.confluence import confluence_ok
-                _ok, _why = confluence_ok(signal, _min_conf, regime_data=regime_data)
-                if not _ok:
-                    return _reject("rejected_confluence", _why)
-        except Exception:
-            pass
-
         # 1a. Coins the owner does not want on one side (PER_COIN_SIDE_BLOCKLIST, empty by default).
         try:
             import config as _bl_cfg
@@ -2225,10 +1798,7 @@ class DecisionFirewall:
         if not side_policy_ok:
             return _reject("rejected_side_policy", side_policy_reason)
 
-        entry_location_ok, entry_location_reason = self._apply_entry_location_filter(
-            signal,
-            regime_data=regime_data,
-        )
+        entry_location_ok, entry_location_reason = self._apply_entry_location_filter(signal)
         if not entry_location_ok:
             return _reject("rejected_entry_location", entry_location_reason)
 
@@ -2396,7 +1966,6 @@ class DecisionFirewall:
             signal,
             source_key,
             dry_run=dry_run,
-            regime_data=regime_data,
         )
         if not policy_ok:
             return _reject("rejected_source_policy", policy_reason)
@@ -2561,41 +2130,20 @@ class DecisionFirewall:
                 f"Pyramiding cooldown: {signal.coin} {side_value} traded {remaining}s ago",
             )
 
-        # 8. Regime alignment check
+        # 8. A strategy rests while the coin's own market phase does not suit it, unless it buys after a steep fall
+        kind = (signal.strategy_type or "").strip().lower()
+        phase, sure = coin_phase(signal.coin, regime_data, self._detect_phase)
+        if (sure >= self.regime_pause_min_confidence and kind in REGIME_STRATEGY_MAP.get(phase, {}).get("pause", ())
+                and not (side_value == "long" and self._after_steep_fall(signal))):
+            return _reject("rejected_regime", f"Regime pauses {kind}: {signal.coin} is {phase} (conf {sure:.0%})")
+
         if regime_data:
             guidance = regime_data.get("strategy_guidance", {})
-            paused = set(guidance.get("pause", []))
-            # Only enforce regime-driven pauses when the regime call is
-            # confident. A low-confidence "ranging" read shouldn't kill all
-            # momentum strategies — that produces the 5/5-rejected gridlock.
-            try:
-                regime_conf = float(
-                    regime_data.get("overall_confidence",
-                        regime_data.get("regime_confidence", 0.0)) or 0.0
-                )
-            except (TypeError, ValueError):
-                regime_conf = 0.0
-            if regime_conf >= self.regime_pause_min_confidence:
-                if "all" in paused:
-                    return _reject("rejected_regime",
-                                  f"Regime {regime_data.get('overall_regime', '?')} pauses all trading "
-                                  f"(conf {regime_conf:.0%})")
-                if signal.strategy_type and signal.strategy_type.lower() in paused:
-                    return _reject("rejected_regime",
-                                  f"Regime pauses {signal.strategy_type} "
-                                  f"(regime={regime_data.get('overall_regime', '?')}, conf {regime_conf:.0%})")
-            elif paused and (
-                "all" in paused
-                or (signal.strategy_type and signal.strategy_type.lower() in paused)
-            ):
-                # Low-confidence regime: don't block, just leave a breadcrumb
-                # so we can see in logs that a pause was suppressed.
-                logger.info(
-                    "Regime pause suppressed for %s (regime=%s, conf %.0f%% < %.0f%%)",
-                    signal.strategy_type or "?",
-                    regime_data.get("overall_regime", "?"),
-                    regime_conf * 100,
-                    self.regime_pause_min_confidence * 100,
+            if regime_data.get("regime_override") == "forecaster_crash" and side_value == "long":
+                return _reject(
+                    "rejected_regime",
+                    f"Forecast crash blocks long entries (detector={regime_data.get('detector_regime', '?')}, "
+                    f"forecaster {float(regime_data.get('forecaster_confidence') or 0):.0%} sure)",
                 )
 
             # Apply size modifier from regime
@@ -2606,17 +2154,6 @@ class DecisionFirewall:
                     signal.size *= size_mod
                 if getattr(signal, "position_pct", None):
                     signal.position_pct *= size_mod
-
-            countertrend_block_side = str(
-                regime_data.get("countertrend_block_side", "") or ""
-            ).strip().lower()
-            if countertrend_block_side and side_value == countertrend_block_side:
-                return _reject(
-                    "rejected_regime",
-                    f"Regime disagreement blocks countertrend {side_value} entries "
-                    f"(detector={regime_data.get('detector_regime', regime_data.get('overall_regime', '?'))}, "
-                    f"forecaster={regime_data.get('forecaster_regime', '?')})",
-                )
 
         # 9. Source accuracy check (if we have history)
         if self.min_source_accuracy > 0 and signal.source_accuracy > 0:
@@ -2821,7 +2358,6 @@ class DecisionFirewall:
             "block_losing_averaging": bool(self.block_losing_averaging),
             "averaging_max_loss_roe_pct": float(self.averaging_max_loss_roe_pct),
             "entry_location_filter_enabled": bool(self.entry_location_filter_enabled),
-            "entry_max_atr_extension": float(self.entry_max_atr_extension),
             "entry_max_price_extension_pct": float(self.entry_max_price_extension_pct),
             "max_signals_per_source_per_day": int(self.max_signals_per_source_per_day),
             "source_signal_counts": dict(self._source_signal_counts),

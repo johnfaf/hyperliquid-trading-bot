@@ -438,7 +438,7 @@ def test_paper_trader_preserves_synthetic_source_on_generated_signal(monkeypatch
     assert signal["source_key"] == "polymarket:event_driven"
 
 
-def test_paper_trader_uses_current_regime_before_stale_strategy_direction(monkeypatch):
+def test_paper_trader_puts_the_coins_own_trend_before_the_stored_side(monkeypatch):
     from src.trading.paper_trader import PaperTrader
 
     monkeypatch.setattr(
@@ -456,7 +456,8 @@ def test_paper_trader_uses_current_regime_before_stale_strategy_direction(monkey
             "parameters": {"coins": ["BTC"], "direction": "long"},
         },
         {"BTC": 100_000.0},
-        regime_data={"overall_regime": "trending_down", "overall_confidence": 0.85},
+        regime_data={"overall_regime": "trending_up", "overall_confidence": 0.85,
+                     "per_coin": {"BTC": {"regime": "trending_down", "confidence": 0.85}}},
     )
 
     assert signal["side"] == "short"

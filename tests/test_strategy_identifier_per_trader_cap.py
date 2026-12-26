@@ -2,15 +2,13 @@
 
 Background
 ----------
-``StrategyIdentifier.identify_strategies`` runs 9 detector methods on
+``StrategyIdentifier.identify_strategies`` runs its detector methods on
 each trader profile:
 
   * _detect_momentum
   * _detect_mean_reversion
   * _detect_scalping
   * _detect_swing_trading
-  * _detect_funding_arb
-  * _detect_delta_neutral
   * _detect_concentrated_bet
   * _detect_trend_following
   * _detect_breakout
@@ -35,7 +33,7 @@ secondary trading pattern).  Configurable via
 
   * N=1: single dominant strategy per trader
   * N=2: primary + secondary (the new default)
-  * N>=9: legacy behaviour (no cap)
+  * N=0: no cap
 """
 from __future__ import annotations
 
@@ -152,7 +150,7 @@ def test_cap_1_returns_single_strategy(identifier, monkeypatch):
     assert len(strategies) <= 1
 
 
-# ── N=0 / N>=9 (no cap / legacy) ─────────────────────────────
+# ── N=0 or a high number (no cap) ────────────────────────────
 
 
 def test_cap_zero_disables_cap(identifier, monkeypatch):
@@ -174,7 +172,7 @@ def test_cap_zero_disables_cap(identifier, monkeypatch):
 
 
 def test_cap_legacy_99_is_same_as_no_cap(identifier, monkeypatch):
-    """N=99 (way above the 9 detectors) behaves like no cap."""
+    """N=99 (way above the number of detectors) behaves like no cap."""
     monkeypatch.setattr(config, "STRATEGY_PER_TRADER_CAP", 99, raising=False)
 
     profile = _trader_profile()
@@ -184,7 +182,7 @@ def test_cap_legacy_99_is_same_as_no_cap(identifier, monkeypatch):
     strategies_zero = identifier.identify_strategies(profile)
 
     assert len(strategies_high) == len(strategies_zero), (
-        "N>=9 should produce the same count as N=0 (no cap)"
+        "a cap above the number of detectors should produce the same count as N=0 (no cap)"
     )
 
 

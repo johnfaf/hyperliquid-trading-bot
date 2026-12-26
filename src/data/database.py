@@ -25,7 +25,7 @@ from typing import Dict, Optional
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
-from src.core.coin_names import PER_THOUSAND
+from src.core.coin_names import PER_THOUSAND, strategy_coins
 from src.core.env_utils import safe_env_float
 
 logger = logging.getLogger(__name__)
@@ -205,6 +205,8 @@ def strategy_quarantine_reason(strategy: dict) -> Optional[str]:
         bot_threshold = 3.0
     if bot_score >= bot_threshold:
         return "source_wallet_bot_like"
+    if not strategy_coins(params):
+        return "names_no_coin"  # it can never be traded, and would hold a place that another strategy could use
     return None
 
 

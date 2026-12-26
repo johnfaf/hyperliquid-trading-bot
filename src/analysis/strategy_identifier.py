@@ -97,13 +97,24 @@ STRATEGY_TYPES = {
     "breakout": "Enters positions on price breakouts from consolidation ranges",
     "scalping": "High-frequency small-profit trades with tight stops",
     "swing_trading": "Medium-term directional bets held for days",
-    "funding_arb": "Captures funding rate differentials between long/short positions",
-    "delta_neutral": "Hedged positions capturing yield while minimizing directional risk",
     "trend_following": "Follows established trends across multiple timeframes",
-    "contrarian": "Takes positions against prevailing market sentiment",
     "concentrated_bet": "Large single-asset positions with high conviction",
-    "diversified_portfolio": "Spread across many assets with managed risk",
 }
+
+
+def main_side(positions: List[Dict]) -> Dict:
+    """The side that most of the money in these positions is on, and its coins, the biggest position first.
+
+    The bot trades the first coin.  A strategy without one can never be traded, and a coin that the wallet holds the
+    other way round would be traded against the wallet.
+    """
+    def value(position: Dict) -> float:
+        return abs(position["size"] * position["entry_price"])
+
+    longs, shorts = ([p for p in positions if p["side"] == side] for side in ("long", "short"))
+    side, held = ("long", longs) if sum(map(value, longs)) >= sum(map(value, shorts)) else ("short", shorts)
+    coins = [p["coin"] for p in sorted(held, key=value, reverse=True)]
+    return {"direction": side, "coins": list(dict.fromkeys(coins))}
 
 
 class StrategyIdentifier:
@@ -145,8 +156,6 @@ class StrategyIdentifier:
             self._detect_mean_reversion,
             self._detect_scalping,
             self._detect_swing_trading,
-            self._detect_funding_arb,
-            self._detect_delta_neutral,
             self._detect_concentrated_bet,
             self._detect_trend_following,
             self._detect_breakout,
@@ -167,10 +176,7 @@ class StrategyIdentifier:
 
         # ★ AUDIT FIX (May 2026): cap to top-N strategies per trader.
         #
-        # The 9 detectors (_detect_momentum, _detect_mean_reversion,
-        # _detect_scalping, _detect_swing_trading, _detect_funding_arb,
-        # _detect_delta_neutral, _detect_concentrated_bet,
-        # _detect_trend_following, _detect_breakout) are NOT mutually
+        # The detectors are NOT mutually
         # exclusive -- a single trader can trigger multiple detectors
         # at once.  A momentum trader who also concentrates positions
         # at high leverage routinely trips 3-5 detectors.
@@ -184,7 +190,7 @@ class StrategyIdentifier:
         # trader's DOMINANT trading patterns while pruning lower-
         # confidence overlapping classifications.  Default N=2 keeps
         # primary + secondary pattern; N=1 collapses to a single
-        # strategy per trader; N >= 9 restores the legacy behaviour.
+        # strategy per trader; N=0 means no cap.
         try:
             per_trader_cap = int(
                 getattr(config, "STRATEGY_PER_TRADER_CAP", 2) or 0
@@ -214,7 +220,6 @@ class StrategyIdentifier:
             direction = "long" if "long" in bias else "short"
             confidence = min(0.9, 0.4 + (avg_lev / 20) + (win_rate * 0.3))
 
-            coins = pos_analysis.get("coins", [])
             return {
                 "type": f"momentum_{direction}",
                 "description": STRATEGY_TYPES[f"momentum_{direction}"],
@@ -222,7 +227,7 @@ class StrategyIdentifier:
                 "parameters": {
                     "direction": direction,
                     "avg_leverage": avg_lev,
-                    "coins": coins,
+                    "coins": main_side([p for p in positions if p["side"] == direction])["coins"],
                     "win_rate": win_rate,
                 },
                 "trader_address": address,
@@ -238,12 +243,6 @@ class StrategyIdentifier:
     def _detect_mean_reversion(self, positions, pos_analysis, trade_analysis, address) -> Optional[Dict]:
         """Detect mean reversion strategy (buying dips / selling rips).
 
-        ★ H17 FIX: now sets parameters["direction"] and parameters["coins"]
-        so downstream decision_engine has the data it needs. Without these,
-        decision_engine.decide either skips the strategy (missing coins) or
-        triggers the regime-direction override (missing direction) which
-        can flip a mean-reversion signal the wrong way in trending regimes.
-
         ★ M13 FIX: bands scale by realized volatility (ATR%) instead of
         fixed 2% thresholds. Low-vol days no longer produce zero signals
         and high-vol days no longer classify every entry as mean reversion.
@@ -252,12 +251,8 @@ class StrategyIdentifier:
             return None
 
         # Look for positions entered against recent price moves
-        reversion_signals = 0
+        reverted = []
         total_checked = 0
-        # Track which direction dominates so we can set params["direction"]
-        long_reversions = 0
-        short_reversions = 0
-        reverted_coins: set = set()
 
         for pos in positions:
             coin = pos["coin"]
@@ -275,43 +270,24 @@ class StrategyIdentifier:
 
                     # If long and entry is below current mark (bought the dip)
                     if pos["side"] == "long" and pos["entry_price"] < mark * (1 - band):
-                        reversion_signals += 1
-                        long_reversions += 1
-                        reverted_coins.add(coin)
+                        reverted.append(pos)
                     # If short and entry is above current mark (sold the rip)
                     elif pos["side"] == "short" and pos["entry_price"] > mark * (1 + band):
-                        reversion_signals += 1
-                        short_reversions += 1
-                        reverted_coins.add(coin)
+                        reverted.append(pos)
                     total_checked += 1
 
-        if total_checked > 0 and reversion_signals / total_checked > 0.5:
-            confidence = min(0.85, 0.3 + (reversion_signals / total_checked) * 0.4 +
+        if total_checked > 0 and len(reverted) / total_checked > 0.5:
+            confidence = min(0.85, 0.3 + (len(reverted) / total_checked) * 0.4 +
                            trade_analysis.get("win_rate", 0) * 0.2)
-            # ★ H17: determine dominant direction so downstream code has it
-            # If mix is tilted one way, that's the strategy's bias; if 50/50,
-            # we default to the direction of pos_analysis.bias or "long".
-            if long_reversions > short_reversions:
-                direction = "long"
-            elif short_reversions > long_reversions:
-                direction = "short"
-            else:
-                bias = pos_analysis.get("bias", "")
-                direction = "short" if "short" in bias else "long"
 
             return {
                 "type": "mean_reversion",
                 "description": STRATEGY_TYPES["mean_reversion"],
                 "confidence": confidence,
                 "parameters": {
-                    # ★ H17: coins and direction preserved so decision_engine
-                    # can route this strategy without skipping or flipping it
-                    "direction": direction,
-                    "coins": sorted(reverted_coins),
-                    "reversion_pct": reversion_signals / total_checked,
+                    **main_side(reverted),
+                    "reversion_pct": len(reverted) / total_checked,
                     "avg_leverage": pos_analysis.get("avg_leverage", 1),
-                    "long_reversions": long_reversions,
-                    "short_reversions": short_reversions,
                 },
                 "trader_address": address,
                 "metrics": {
@@ -353,7 +329,7 @@ class StrategyIdentifier:
         frequency = trade_analysis.get("trading_frequency", "")
         avg_lev = pos_analysis.get("avg_leverage", 1)
 
-        if frequency in ("swing_trader", "position_trader") and 1 < avg_lev < 10:
+        if positions and frequency in ("swing_trader", "position_trader") and 1 < avg_lev < 10:
             pf = _profit_factor_confidence_value(trade_analysis.get("profit_factor"))
             confidence = min(0.85, 0.4 + trade_analysis.get("win_rate", 0) * 0.3 +
                            (pf / 5) * 0.2)
@@ -362,6 +338,7 @@ class StrategyIdentifier:
                 "description": STRATEGY_TYPES["swing_trading"],
                 "confidence": confidence,
                 "parameters": {
+                    **main_side(positions),
                     "avg_leverage": avg_lev,
                     "frequency": frequency,
                     "num_positions": pos_analysis.get("num_positions", 0),
@@ -376,82 +353,20 @@ class StrategyIdentifier:
             }
         return None
 
-    def _detect_funding_arb(self, positions, pos_analysis, trade_analysis, address) -> Optional[Dict]:
-        """Detect funding rate arbitrage."""
-        if not positions or not self.market_context:
-            return None
-
-        # Check if positions are in coins with extreme funding rates
-        funding_aligned = 0
-        for pos in positions:
-            coin = pos["coin"]
-            if coin in self.market_context:
-                funding = self.market_context[coin].get("funding", 0)
-                # Short when funding is very positive (earning funding)
-                # Long when funding is very negative (earning funding)
-                if (pos["side"] == "short" and funding > 0.0001) or \
-                   (pos["side"] == "long" and funding < -0.0001):
-                    funding_aligned += 1
-
-        if len(positions) > 0 and funding_aligned / len(positions) > 0.6:
-            confidence = min(0.8, 0.4 + (funding_aligned / len(positions)) * 0.4)
-            return {
-                "type": "funding_arb",
-                "description": STRATEGY_TYPES["funding_arb"],
-                "confidence": confidence,
-                "parameters": {
-                    "funding_aligned_pct": funding_aligned / len(positions),
-                    "positions": [{"coin": p["coin"], "side": p["side"]} for p in positions],
-                },
-                "trader_address": address,
-                "metrics": {
-                    "pnl": trade_analysis.get("total_closed_pnl", 0),
-                    "trade_count": trade_analysis.get("total_trades", 0),
-                    "win_rate": trade_analysis.get("win_rate", 0),
-                },
-            }
-        return None
-
-    def _detect_delta_neutral(self, positions, pos_analysis, trade_analysis, address) -> Optional[Dict]:
-        """Detect delta-neutral strategies (balanced long/short exposure)."""
-        long_pct = pos_analysis.get("long_pct", 0.5)
-        num_pos = pos_analysis.get("num_positions", 0)
-
-        if num_pos >= 2 and 0.4 <= long_pct <= 0.6:
-            confidence = min(0.8, 0.3 + (1 - abs(long_pct - 0.5) * 4) * 0.4 +
-                           min(num_pos / 10, 0.2))
-            return {
-                "type": "delta_neutral",
-                "description": STRATEGY_TYPES["delta_neutral"],
-                "confidence": confidence,
-                "parameters": {
-                    "long_pct": long_pct,
-                    "num_positions": num_pos,
-                },
-                "trader_address": address,
-                "metrics": {
-                    "pnl": trade_analysis.get("total_closed_pnl", 0),
-                    "trade_count": trade_analysis.get("total_trades", 0),
-                    "win_rate": trade_analysis.get("win_rate", 0),
-                },
-            }
-        return None
-
     def _detect_concentrated_bet(self, positions, pos_analysis, trade_analysis, address) -> Optional[Dict]:
         """Detect concentrated high-conviction bets."""
         concentration = pos_analysis.get("concentration", "")
         num_pos = pos_analysis.get("num_positions", 0)
         avg_lev = pos_analysis.get("avg_leverage", 1)
 
-        if concentration == "concentrated" and num_pos <= 2 and avg_lev > 3:
+        if positions and concentration == "concentrated" and num_pos <= 2 and avg_lev > 3:
             confidence = min(0.85, 0.4 + (avg_lev / 20) * 0.3)
-            coins = pos_analysis.get("coins", [])
             return {
                 "type": "concentrated_bet",
                 "description": STRATEGY_TYPES["concentrated_bet"],
                 "confidence": confidence,
                 "parameters": {
-                    "coins": coins,
+                    **main_side(positions),
                     "avg_leverage": avg_lev,
                     "total_notional": pos_analysis.get("total_notional", 0),
                 },
@@ -470,7 +385,7 @@ class StrategyIdentifier:
             return None
 
         # Check if positions align with recent price trends
-        trend_aligned = 0
+        trend_aligned = []
         for pos in positions:
             coin = pos["coin"]
             if coin in self.market_context:
@@ -481,18 +396,19 @@ class StrategyIdentifier:
                     # Long and price went up, or short and price went down
                     if (pos["side"] == "long" and price_change > 0.01) or \
                        (pos["side"] == "short" and price_change < -0.01):
-                        trend_aligned += 1
+                        trend_aligned.append(pos)
 
-        if len(positions) > 0 and trend_aligned / len(positions) > 0.6:
+        if len(trend_aligned) / len(positions) > 0.6:
             pf = _profit_factor_confidence_value(trade_analysis.get("profit_factor"))
-            confidence = min(0.8, 0.3 + (trend_aligned / len(positions)) * 0.3 +
+            confidence = min(0.8, 0.3 + (len(trend_aligned) / len(positions)) * 0.3 +
                            min(pf / 5, 0.2))
             return {
                 "type": "trend_following",
                 "description": STRATEGY_TYPES["trend_following"],
                 "confidence": confidence,
                 "parameters": {
-                    "trend_alignment": trend_aligned / len(positions),
+                    **main_side(trend_aligned),
+                    "trend_alignment": len(trend_aligned) / len(positions),
                     "avg_leverage": pos_analysis.get("avg_leverage", 1),
                 },
                 "trader_address": address,
@@ -511,7 +427,7 @@ class StrategyIdentifier:
         if not positions:
             return None
 
-        recent_entries = 0
+        recent_entries = []
         for pos in positions:
             coin = pos["coin"]
             if coin in self.market_context:
@@ -520,16 +436,17 @@ class StrategyIdentifier:
                 if mark and entry:
                     distance = abs(mark - entry) / mark
                     if distance < 0.03 and pos["unrealized_pnl"] > 0:
-                        recent_entries += 1
+                        recent_entries.append(pos)
 
-        if len(positions) > 0 and recent_entries / len(positions) > 0.5:
-            confidence = min(0.7, 0.3 + (recent_entries / len(positions)) * 0.3)
+        if len(recent_entries) / len(positions) > 0.5:
+            confidence = min(0.7, 0.3 + (len(recent_entries) / len(positions)) * 0.3)
             return {
                 "type": "breakout",
                 "description": STRATEGY_TYPES["breakout"],
                 "confidence": confidence,
                 "parameters": {
-                    "recent_entry_pct": recent_entries / len(positions),
+                    **main_side(recent_entries),
+                    "recent_entry_pct": len(recent_entries) / len(positions),
                 },
                 "trader_address": address,
                 "metrics": {

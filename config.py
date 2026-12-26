@@ -193,18 +193,17 @@ BOOT_DB_AUDIT_BACKGROUND = os.environ.get(
 ).lower() in ("true", "1", "yes")
 
 # ★ AUDIT FIX (May 2026): per-trader cap on strategies identified by
-# ``StrategyIdentifier.identify_strategies``.  The 9 detectors
-# (momentum, mean_reversion, scalping, swing_trading, funding_arb,
-# delta_neutral, concentrated_bet, trend_following, breakout) are NOT
-# mutually exclusive; a single trader routinely trips 3-5 of them.
+# ``StrategyIdentifier.identify_strategies``.  The detectors (momentum,
+# mean_reversion, scalping, swing_trading, concentrated_bet,
+# trend_following, breakout) are NOT mutually exclusive; a single
+# trader routinely trips 3-5 of them.
 # Without a cap, the 2026-05-24 discovery saved 1817 strategies for
 # 775 humans (~2.3 per trader), which bloated /data/bot.db enough to
 # stall safe-repair and audit on boot for 10+ minutes.
 #
 # Default 2 keeps the trader's PRIMARY + SECONDARY trading pattern
 # while pruning lower-confidence overlapping classifications.  Set to
-# 1 to collapse to a single dominant strategy per trader, or >= 9 to
-# restore the legacy behaviour (no cap).
+# 1 to collapse to a single dominant strategy per trader, or 0 for no cap.
 STRATEGY_PER_TRADER_CAP = int(
     os.environ.get("STRATEGY_PER_TRADER_CAP", 2)
 )
@@ -771,20 +770,6 @@ REGIME_REVERSAL_TIGHTEN_ENABLED = _safe_env_bool("REGIME_REVERSAL_TIGHTEN_ENABLE
 REGIME_REVERSAL_CLOSE_ENABLED = _safe_env_bool("REGIME_REVERSAL_CLOSE_ENABLED", False)
 REGIME_REVERSAL_REVERSE_ENABLED = _safe_env_bool("REGIME_REVERSAL_REVERSE_ENABLED", False)
 REGIME_REVERSAL_REVERSE_ON_CRASH = _safe_env_bool("REGIME_REVERSAL_REVERSE_ON_CRASH", False)
-# Regime hysteresis (#7): the overall regime label is consumed as hard
-# truth by ~12 gates; in the logs it flipped bullish/crash/neutral cycle
-# to cycle and poisoned the market-side guard. When enabled, a *changed*
-# label must persist REGIME_HYSTERESIS_MIN_STREAK consecutive cycles (or
-# arrive with >= REGIME_HYSTERESIS_OVERRIDE_CONF confidence, so a genuine
-# crash still flips instantly) before the gates see the new label.
-# DEFAULT OFF -> behavior is byte-identical until an operator opts in.
-REGIME_HYSTERESIS_ENABLED = _safe_env_bool("REGIME_HYSTERESIS_ENABLED", False)
-REGIME_HYSTERESIS_MIN_STREAK = int(
-    os.environ.get("REGIME_HYSTERESIS_MIN_STREAK", 2)
-)
-REGIME_HYSTERESIS_OVERRIDE_CONF = _safe_env_float(
-    "REGIME_HYSTERESIS_OVERRIDE_CONF", 0.85, lo=0.0, hi=1.0
-)
 # Rules that block a side, source, coin or copied wallet for its past losses
 # see no new trades while they block, so the block would never end ("Recent
 # longs are underperforming" for weeks). After this many hours without such a
@@ -803,57 +788,6 @@ FEATURE_COPY_CANDIDATE_COINS_MAX = int(
     # with the new FEATURE_POSITION_SNAPSHOT_COINS_MAX path the
     # data_readiness_missing rejection class drops to near zero.
     os.environ.get("FEATURE_COPY_CANDIDATE_COINS_MAX", 60)
-)
-# Copy-source-floor regime relaxation (#2): DEFAULT ON.
-#
-# History: this lever shipped default-OFF on the assumption that the
-# 45%-floor rejections were AgentScorer correctly down-weighting
-# unproven copy sources. 30 days of audit_trail forensics disproved
-# that. Across 2 different traders on 8 different coins, the rejected
-# confidence value was EXACTLY 43% every time -- a constant. Tracing
-# the cascade against the log:
-#
-#   raw copy confidence (per trader / coin): 0.64, 0.85, 0.89, ..., 0.95
-#   -> all capped to 0.50 by "synthetic regime non-authoritative"
-#   -> source-side guard x 0.75 = 0.375
-#   -> agent-scorer weight-blend with default 0.5 (cold-start constant)
-#     0.375 * 0.6 + 0.5 * 0.4 = 0.425 ~= 0.43
-#   -> below the 0.45 source-allocator warmup floor -> REJECTED
-#   -> source never accrues closed trades -> stays "unproven" forever
-#
-# The merit signal is erased upstream at the synthetic cap, so the 0.45
-# floor isn't filtering bad sources -- it's rejecting a constant. This
-# is a STRUCTURAL deadlock of the same shape as #1, not a tuning
-# preference. Default-OFF was wrong; flipping to default-ON.
-#
-# The relax only fires when (a) source_key starts with "copy_trade" AND
-# (b) regime_data.forecaster_synthetic_warm_start is True -- i.e. only
-# when the cascade can structurally crush a high-confidence trader
-# signal. Non-synthetic-regime merit gating is unchanged.
-#
-# Operator escape hatch: set
-# COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED=false in Railway env vars
-# to revert to the prior conservative behaviour without redeploying.
-COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED = _safe_env_bool(
-    "COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED", True
-)
-COPY_SOURCE_FLOOR_SYNTHETIC_RELAX = _safe_env_float(
-    "COPY_SOURCE_FLOOR_SYNTHETIC_RELAX", 0.07, lo=0.0, hi=0.30
-)
-# Copy-source-floor synthetic EXEMPTION (#1, the real fix). Evidence
-# (logs.1779171559187): every copy signal -- raw 0.64..0.95, all coins,
-# all source traders -- is flattened to 0.50 by the synthetic-regime cap,
-# then blended to a CONSTANT 0.43 that is deterministically 2pts under
-# the 0.45 source floor -> 100% of copy signals rejected forever while
-# the forecaster stays synthetic. That is NOT the AgentScorer grading
-# source merit (the merit signal was erased upstream by the cap); it is a
-# structural dead-zone. So when a copy signal's confidence was capped by
-# a synthetic / non-authoritative regime read, SKIP the source-confidence
-# floor entirely (other source-policy checks -- paused/blocked/
-# quarantine/day-cap -- still apply). DEFAULT ON to break the deadlock;
-# flag-gated so an operator can revert to the legacy floor if desired.
-COPY_SOURCE_FLOOR_SYNTHETIC_EXEMPT_ENABLED = _safe_env_bool(
-    "COPY_SOURCE_FLOOR_SYNTHETIC_EXEMPT_ENABLED", True
 )
 REGIME_REVERSAL_MIN_CONFIDENCE = _safe_env_float(
     "REGIME_REVERSAL_MIN_CONFIDENCE", 0.70, lo=0.0, hi=1.0,
@@ -1121,20 +1055,6 @@ COPY_SUBBOOK_EDGE_ENABLED = os.environ.get(
 COPY_SUBBOOK_MIN_SAMPLES = int(os.environ.get("COPY_SUBBOOK_MIN_SAMPLES", "8"))
 COPY_SUBBOOK_MIN_EDGE = float(os.environ.get("COPY_SUBBOOK_MIN_EDGE", "0.50"))
 COPY_SUBBOOK_LOOKBACK_DAYS = float(os.environ.get("COPY_SUBBOOK_LOOKBACK_DAYS", "90"))
-# ── Confluence gate (signal #3, default OFF) ──
-# A non-copy entry must have >= N independent confirmations (options flow /
-# multi-exchange volume / regime / cross-venue) to trade. 0 disables the gate.
-FIREWALL_CONFLUENCE_MIN_CONFIRMATIONS = int(
-    os.environ.get("FIREWALL_CONFLUENCE_MIN_CONFIRMATIONS", "0")
-)
-# ── Regime routing (signal #4, default OFF) ──
-# When enabled, the regime filter DROPS strategies whose compatibility in the
-# current regime is below REGIME_ROUTING_MIN_COMPAT (emit-where-it-works),
-# rather than merely down-weighting misfits and trading them anyway.
-REGIME_ROUTING_ENABLED = os.environ.get(
-    "REGIME_ROUTING_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-REGIME_ROUTING_MIN_COMPAT = float(os.environ.get("REGIME_ROUTING_MIN_COMPAT", "0.3"))
 # ── Portfolio correlation / net-exposure cap (algo #7, default OFF) ──
 # The DecisionEngine sizes signals independently (diversity is only a 0.05
 # tie-breaker), so on a highly-correlated crypto book it can stack many
@@ -1161,7 +1081,7 @@ CROSS_SECTIONAL_LOOKBACK = int(os.environ.get("CROSS_SECTIONAL_LOOKBACK", "24"))
 CROSS_SECTIONAL_UNIVERSE = os.environ.get(
     "CROSS_SECTIONAL_UNIVERSE",
     "BTC,ETH,SOL,BNB,XRP,DOGE,HYPE,TAO,ZEC,ALGO,HBAR,ZRO,FARTCOIN,"
-    "TRUMP,MOODENG,MORPHO,PENGU,IP,MET,MON,XPL",
+    "TRUMP,MOODENG,MORPHO,PENGU,MET,MON,XPL",
 )
 # ── Meta-labeling size scaling (signal #8 / PR-A, default OFF) ──
 # Scale position size by the calibrated win-probability of the specific trade
@@ -1556,9 +1476,6 @@ SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER = float(
 SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED = os.environ.get(
     "SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED", "true"
 ).lower() in ("true", "1", "yes")
-SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM = float(
-    os.environ.get("SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM", 0.003)
-)
 SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER = float(
     os.environ.get("SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER", 0.25)
 )
@@ -1633,9 +1550,7 @@ FIREWALL_AVERAGING_MAX_LOSS_ROE_PCT = float(
 FIREWALL_ENTRY_LOCATION_FILTER_ENABLED = os.environ.get(
     "FIREWALL_ENTRY_LOCATION_FILTER_ENABLED", "true"
 ).lower() in ("true", "1", "yes")
-FIREWALL_ENTRY_MAX_ATR_EXTENSION = float(
-    os.environ.get("FIREWALL_ENTRY_MAX_ATR_EXTENSION", 1.8)
-)
+# No short further than this below the average of the last 20 hours (docs/entry-rules.md).
 FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT = float(
     os.environ.get("FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.035)
 )
@@ -1790,79 +1705,20 @@ TRAILING_STOP_MIN_STEP_PCT = _safe_env_float(
     "TRAILING_STOP_MIN_STEP_PCT", 0.002, lo=0.0, hi=0.05,
 )
 
-# Cross-asset momentum override: when core majors break out together, block
-# countertrend entries and pause mean-reversion-style fades. Auto-closing
-# countertrend live positions is available but off by default.
-GLOBAL_MOMENTUM_OVERRIDE_ENABLED = _safe_env_bool(
-    "GLOBAL_MOMENTUM_OVERRIDE_ENABLED", True
-)
-GLOBAL_MOMENTUM_CORE_COINS = _parse_coin_list(
-    os.environ.get("GLOBAL_MOMENTUM_CORE_COINS", "BTC,ETH,SOL")
-)
-GLOBAL_MOMENTUM_MIN_AGREEING_COINS = int(
-    os.environ.get("GLOBAL_MOMENTUM_MIN_AGREEING_COINS", 2)
-)
-GLOBAL_MOMENTUM_MIN_CONFIDENCE = float(
-    os.environ.get("GLOBAL_MOMENTUM_MIN_CONFIDENCE", 0.58)
-)
-GLOBAL_MOMENTUM_MIN_MOMENTUM = float(
-    os.environ.get("GLOBAL_MOMENTUM_MIN_MOMENTUM", 0.006)
-)
-GLOBAL_MOMENTUM_MIN_VOLUME_RATIO = float(
-    os.environ.get("GLOBAL_MOMENTUM_MIN_VOLUME_RATIO", 0.75)
-)
-GLOBAL_MOMENTUM_CLOSE_COUNTERTREND = _safe_env_bool(
-    "GLOBAL_MOMENTUM_CLOSE_COUNTERTREND", False
-)
-BTC_MARKET_LEADER_GUARD_ENABLED = _safe_env_bool(
-    "BTC_MARKET_LEADER_GUARD_ENABLED", True
-)
-BTC_MARKET_LEADER_COIN = os.environ.get("BTC_MARKET_LEADER_COIN", "BTC").strip().upper() or "BTC"
-BTC_MARKET_LEADER_MIN_CONFIDENCE = float(
-    os.environ.get("BTC_MARKET_LEADER_MIN_CONFIDENCE", GLOBAL_MOMENTUM_MIN_CONFIDENCE)
-)
-BTC_MARKET_LEADER_MIN_MOMENTUM = float(
-    os.environ.get("BTC_MARKET_LEADER_MIN_MOMENTUM", 0.003)
-)
-BTC_MARKET_LEADER_MIN_VOLUME_RATIO = float(
-    os.environ.get("BTC_MARKET_LEADER_MIN_VOLUME_RATIO", GLOBAL_MOMENTUM_MIN_VOLUME_RATIO)
-)
-
-# Directional market-side guard: blocks/de-risks entries fighting a strong
-# current market read. This closes the old asymmetry where short-side history
-# hardening could make shorts harder than longs during bearish BTC momentum.
+# Market-side guard: no entry against a clear trend of the coin itself, except longs after a steep fall
+# (docs/entry-rules.md has the measurements).
 FIREWALL_MARKET_SIDE_GUARD_ENABLED = _safe_env_bool(
     "FIREWALL_MARKET_SIDE_GUARD_ENABLED", True
 )
 FIREWALL_MARKET_SIDE_GUARD_MIN_CONFIDENCE = float(
     os.environ.get("FIREWALL_MARKET_SIDE_GUARD_MIN_CONFIDENCE", 0.60)
 )
-# Market-read inputs for the market-side guard.  Without these a lone
-# regime label (e.g. trending_down @74%) silently vetoes a high-conviction
-# counter-regime entry -- the "BULLISH options flow shown but LONG blocked,
-# only SHORTs persist" bug.  Letting strong fresh options-flow conviction
-# (and the down-weighted synthetic forecaster) count as market-read
-# candidates lets independent bullish/bearish confluence satisfy the guard
-# instead of being unilaterally overridden.  A hard crash/panic carve-out
-# below still refuses to let one options print buy into a confirmed crash.
+# A clear lean of options traders lets their own signal go against that trend.
 FIREWALL_MARKET_READ_USES_OPTIONS_FLOW = _safe_env_bool(
     "FIREWALL_MARKET_READ_USES_OPTIONS_FLOW", True
 )
-# Minimum options-flow conviction (0-1) before it counts as a market read.
 FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION = float(
     os.environ.get("FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION", 0.70)
-)
-# If an opposite-side crash/panic regime read is at/above this confidence,
-# options flow may NOT grant alignment (never buy a confirmed crash on one
-# print).  Options flow can still override a *moderate* trending_down.
-FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF = float(
-    os.environ.get("FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF", 0.85)
-)
-# Synthetic warm-start forecaster is no longer discarded outright; it
-# contributes at this confidence weight (0 = ignore, 1 = full weight).
-# Default 0.5 keeps it able to *align* but not single-handedly *block*.
-FIREWALL_FORECASTER_SYNTHETIC_WEIGHT = float(
-    os.environ.get("FIREWALL_FORECASTER_SYNTHETIC_WEIGHT", 0.5)
 )
 
 # Per-source capital allocator / throttling.
@@ -1900,22 +1756,6 @@ OPTIONS_FLOW_CAP_MIN_TRADES = int(
 )
 OPTIONS_FLOW_GRADUATED_CAP = int(
     os.environ.get("OPTIONS_FLOW_GRADUATED_CAP", 4)
-)
-# Regime-aware LLM exhaustion guard. The exhaustion-trap block (no
-# shorting RSI<22 / no longing RSI>78) protects against reversal in
-# ranging/volatile/contra-regime contexts, but in a CONFIRMED strong
-# trend it inverts -- shorting RSI<22 while regime==TRENDING_DOWN is
-# trend continuation, the highest-conviction setup. A blanket hard
-# block there deadlocks the core strategy (observed: LLM pass_rate 4%,
-# 0 orders while the bot wanted to short a trending_down market). When
-# enabled, trend-aligned signals are de-risked (confidence *=
-# LLM_EXHAUSTION_TREND_ALIGNED_CONF_MULT) instead of hard-blocked;
-# non-aligned contexts keep the hard block.
-LLM_EXHAUSTION_REGIME_AWARE = os.environ.get(
-    "LLM_EXHAUSTION_REGIME_AWARE", "true"
-).lower() in ("true", "1", "yes")
-LLM_EXHAUSTION_TREND_ALIGNED_CONF_MULT = _safe_env_float(
-    "LLM_EXHAUSTION_TREND_ALIGNED_CONF_MULT", 0.85, lo=0.1, hi=1.0
 )
 SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER = float(
     os.environ.get("SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER", 0.75)
@@ -2466,8 +2306,6 @@ def _validate_config_bounds() -> None:
         ("COPY_TRADER_SOURCE_SIDE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -0.25),
         ("COPY_TRADER_SOURCE_SIDE_CONFIDENCE_MULTIPLIER", 0.0, 1.0, 0.75),
         ("COPY_TRADER_SOURCE_SIDE_SIZE_MULTIPLIER", 0.0, 1.0, 0.50),
-        ("COPY_TRADER_COUNTERTREND_BLOCK_MIN_CONFIDENCE", 0.0, 1.0, 0.58),
-        ("COPY_TRADER_SYNTHETIC_REGIME_CONFIDENCE_CAP", 0.0, 1.0, 0.50),
         ("SHORT_HARDENING_LOOKBACK_TRADES", 10, 5_000, 120),
         ("SHORT_HARDENING_MIN_CLOSED_TRADES", 1, 1_000, 12),
         ("SHORT_HARDENING_DEGRADE_WIN_RATE", 0.0, 1.0, 0.48),
@@ -2478,31 +2316,20 @@ def _validate_config_bounds() -> None:
         ("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE", 0.0, 1.0, 0.70),
         ("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE", 0.0, 1.0, 0.60),
         ("SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER", 0.0, 1.0, 0.35),
-        ("SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM", 0.0, 1.0, 0.003),
         ("SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER", 0.0, 1.0, 0.25),
         ("SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES", 1, 1_000, 3),
         ("SHORT_HARDENING_SOURCE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -0.25),
         ("SHORT_HARDENING_COIN_MIN_CLOSED_TRADES", 1, 1_000, 4),
         ("SHORT_HARDENING_COIN_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -0.25),
         ("FIREWALL_AVERAGING_MAX_LOSS_ROE_PCT", 0.0, 1.0, 0.015),
-        ("FIREWALL_ENTRY_MAX_ATR_EXTENSION", 0.0, 20.0, 1.8),
         ("FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.0, 1.0, 0.035),
         ("FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES", 10, 5_000, 60),
         ("FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES", 5, 5_000, 12),
         ("FIREWALL_SIDE_IMBALANCE_MAX_SHARE", 0.50, 0.98, 0.80),
         ("FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP", 0.0, 0.50, 0.15),
         ("FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER", 0.05, 1.0, 0.50),
-        ("GLOBAL_MOMENTUM_MIN_AGREEING_COINS", 1, 20, 2),
-        ("GLOBAL_MOMENTUM_MIN_CONFIDENCE", 0.0, 1.0, 0.58),
-        ("GLOBAL_MOMENTUM_MIN_MOMENTUM", 0.0, 1.0, 0.006),
-        ("GLOBAL_MOMENTUM_MIN_VOLUME_RATIO", 0.0, 100.0, 0.75),
-        ("BTC_MARKET_LEADER_MIN_CONFIDENCE", 0.0, 1.0, 0.58),
-        ("BTC_MARKET_LEADER_MIN_MOMENTUM", 0.0, 1.0, 0.003),
-        ("BTC_MARKET_LEADER_MIN_VOLUME_RATIO", 0.0, 100.0, 0.75),
         ("FIREWALL_MARKET_SIDE_GUARD_MIN_CONFIDENCE", 0.0, 1.0, 0.60),
         ("FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION", 0.0, 1.0, 0.70),
-        ("FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF", 0.0, 1.0, 0.85),
-        ("FIREWALL_FORECASTER_SYNTHETIC_WEIGHT", 0.0, 1.0, 0.5),
         ("PAPER_EXECUTION_MAX_TRADES_PER_CYCLE", 0, 100, 3),
         ("TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE", 0.0, 100.0, 1.5),
         ("TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", 0.0, 1_000.0, 5.0),

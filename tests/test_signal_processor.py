@@ -1,3 +1,5 @@
+import pytest
+
 from src.signals.signal_processor import SignalProcessor
 
 
@@ -46,54 +48,50 @@ def test_process_never_expands_strategy_count():
     assert len(out) <= len(strategies)
 
 
-def test_regime_following_strategies_flip_short_in_confirmed_downtrend():
-    processor = SignalProcessor({"max_signals_out": 100})
-    strategies = [
-        _strategy("trend", "trend_following", 0.88, ["BTC"]),
-        _strategy("long", "momentum_long", 0.76, ["BTC"]),
-    ]
-
-    out = processor.process(
-        strategies,
-        regime_data={"overall_regime": "trending_down", "overall_confidence": 0.82},
-    )
-
-    assert len(out) == 1
-    assert out[0]["name"] == "trend"
-    assert processor._infer_direction(
-        "trend_following",
-        out[0],
-        regime_data={"overall_regime": "trending_down", "overall_confidence": 0.82},
-    ) == "short"
+def market(coin="BTC", phase="trending_down", sure=0.82, whole="trending_up"):
+    """One coin's own phase, in a market that as a whole does the opposite."""
+    return {"overall_regime": whole, "overall_confidence": 0.9, "per_coin": {coin: {"regime": phase, "confidence": sure}}}
 
 
-def test_crash_regime_conflict_keeps_short_side():
-    processor = SignalProcessor({"dedup_enabled": False, "max_signals_out": 50})
-    strategies = [
-        _strategy("trend", "trend_following", 0.88, ["BTC"]),
-        _strategy("long", "momentum_long", 0.76, ["BTC"]),
-    ]
-
-    resolved = processor._resolve_conflicts(
-        strategies,
-        regime_data={"overall_regime": "crash", "overall_confidence": 0.82},
-    )
-
-    assert len(resolved) == 1
-    assert resolved[0]["name"] == "trend"
-    assert processor._infer_direction(
-        "trend_following",
-        resolved[0],
-        regime_data={"overall_regime": "crash", "overall_confidence": 0.82},
-    ) == "short"
+@pytest.mark.parametrize("dedup", [True, False])
+def test_a_conflict_is_settled_by_the_trend_of_the_coin_itself(dedup):
+    processor = SignalProcessor({"dedup_enabled": dedup})
+    strategies = [_strategy("trend", "trend_following", 0.70, ["BTC"]), _strategy("long", "momentum_long", 0.88, ["BTC"])]
+    kept = processor.process(strategies, regime_data=market())
+    assert [s["name"] for s in kept] == ["trend"]
 
 
-def test_unclear_regime_does_not_default_to_long():
-    processor = SignalProcessor({"max_signals_out": 100})
-    strategy = _strategy("trend", "trend_following", 0.88, ["BTC"])
+def test_a_conflict_without_a_trend_goes_to_the_better_score():
+    strategies = [_strategy("short", "momentum_short", 0.70, ["BTC"]), _strategy("long", "momentum_long", 0.88, ["BTC"])]
+    kept = SignalProcessor().process(strategies, regime_data=market(phase="ranging"))
+    assert [s["name"] for s in kept] == ["long"]
+    assert SignalProcessor({"conflict_resolution": "block_both"}).process(strategies, regime_data=market()) == []
 
-    assert processor._infer_direction(
-        "trend_following",
-        strategy,
-        regime_data={"overall_regime": "ranging", "overall_confidence": 0.82},
-    ) == "neutral"
+
+def test_the_phase_of_a_coin_outside_the_market_view_is_asked_for():
+    asked = []
+    def detect(coin):
+        asked.append(coin)
+        return {"regime": "trending_down", "confidence": 0.9}
+
+    strategies = [_strategy("trend", "trend_following", 0.70, ["PENDLE"]), _strategy("long", "momentum_long", 0.88, ["PENDLE"])]
+    kept = SignalProcessor({"coin_phase": detect}).process(strategies, regime_data=market())
+    assert [s["name"] for s in kept] == ["trend"] and set(asked) == {"PENDLE"}
+
+
+def test_mean_reversion_has_a_lower_bar_only_on_a_coin_without_a_trend():
+    weak = [_strategy("fade", "mean_reversion", 0.20, ["BTC"])]
+    assert SignalProcessor().process(weak, regime_data=market(phase="ranging")) == weak
+    assert SignalProcessor().process(weak, regime_data=market(phase="trending_up", whole="ranging")) == []
+
+
+def test_a_wallet_found_on_two_days_is_one_opinion():
+    def found(name, wallet, score):
+        strategy = _strategy(name, "momentum_long", score, ["BTC"])
+        strategy["parameters"]["source_wallet"] = wallet
+        return strategy
+
+    (alone,) = SignalProcessor().process([found("mon", "0xa", 0.8), found("tue", "0xa", 0.7)])
+    assert (alone["name"], alone["_dedup_count"], alone["current_score"]) == ("mon", 1, 0.8)
+    (agreed,) = SignalProcessor().process([found("mon", "0xa", 0.8), found("tue", "0xb", 0.7)])
+    assert (agreed["_dedup_count"], agreed["current_score"]) == (2, pytest.approx(0.84))

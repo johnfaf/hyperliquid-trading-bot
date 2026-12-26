@@ -43,27 +43,8 @@ KNOWN_MULTIPLIERS = [
      "Long-side hardening when regime is bullish-bearish-divergent."),
     ("short_hardening_confidence_multiplier", (0.50, 0.80, 1.00),
      "Short-side hardening (2 sites — 1484, 1517)."),
-    ("partial_predictive_inputs", (0.50, 0.50, 0.50),
-     "Hardcoded 0.5 when forecaster has only partial inputs."),
-    ("risk_policy_confidence_multiplier", (0.50, 1.00, 1.00),
-     "Per-signal risk policy override."),
-    # llm_filter.py — exhaustion / counter-trend penalties
-    ("llm_filter_exhaustion_severe", (0.60, 0.60, 0.60), "Severe exhaustion."),
-    ("llm_filter_exhaustion_moderate", (0.60, 0.60, 0.60), "Moderate exhaustion."),
-    ("llm_filter_exhaustion_mild", (0.80, 0.80, 0.80), "Mild exhaustion."),
-    ("llm_filter_counter_trend", (0.75, 0.75, 0.75), "Counter-trend penalty."),
-    ("llm_filter_trend_change", (0.70, 0.70, 0.70), "Trend-change penalty."),
-    ("llm_filter_exhaustion_trend_aligned_a", (0.50, 0.70, 1.00),
-     "Trend-aligned exhaustion variant (configurable)."),
-    ("llm_filter_exhaustion_trend_aligned_b", (0.50, 0.70, 1.00),
-     "Same multiplier applied at a second site in llm_filter."),
-    ("llm_filter_regime_misalignment_a", (0.75, 0.75, 0.75),
-     "Regime misalignment a."),
-    ("llm_filter_regime_misalignment_b", (0.75, 0.75, 0.75),
-     "Regime misalignment b."),
-    # alpha_arena.py
-    ("alpha_arena_quorum_a", (0.70, 0.70, 0.70), "Quorum penalty path a."),
-    ("alpha_arena_quorum_b", (0.70, 0.70, 0.70), "Quorum penalty path b."),
+    # llm_filter.py
+    ("llm_filter_opposing_signals", (0.70, 0.70, 0.70), "Other ideas want the opposite side of this coin."),
     # Cascade-relevant non-`*=` reductions (the historical 0.43 trio)
     ("synthetic_regime_cap", (0.50, 0.50, 0.50),
      "Hard cap when regime data is synthetic warm-start."),
@@ -184,13 +165,9 @@ def test_drift_sentinel_grep_matches_registry():
     # must grow to cover them. The current line count is a snapshot;
     # if a new `confidence *= X` appears and registry doesn't grow,
     # this test fails.
-    # Tight ratchet: count must not exceed the snapshot. The pre-fix
-    # bound was `SNAPSHOT_LINE_COUNT + len(KNOWN_MULTIPLIERS)` (= 32),
-    # which left 18 free slots -- a slow regression could land 18 new
-    # `confidence *=` sites without tripping CI. Now the snapshot itself
-    # is the cap; each new site must EXPLICITLY raise SNAPSHOT_LINE_COUNT
-    # (and is audited at PR review time).
-    SNAPSHOT_LINE_COUNT = 14  # measured at A3 ship time
+    # Tight ratchet: the snapshot itself is the cap; each new site must
+    # EXPLICITLY raise SNAPSHOT_LINE_COUNT (and is audited at PR review time).
+    SNAPSHOT_LINE_COUNT = 4
     assert len(hits) <= SNAPSHOT_LINE_COUNT, (
         f"Found {len(hits)} `confidence *=` sites in src/signals/, "
         f"snapshot is {SNAPSHOT_LINE_COUNT}. Either add the new site to "

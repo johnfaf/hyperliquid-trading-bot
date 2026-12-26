@@ -185,8 +185,7 @@ def write_health_report(
         report["regime"] = {
             "overall": regime_data.get("overall_regime", "unknown"),
             "confidence": regime_data.get("confidence", 0),
-            "active_strategies": regime_data.get("strategy_guidance", {}).get("activate", []),
-            "paused_strategies": regime_data.get("strategy_guidance", {}).get("pause", []),
+            "per_coin": {coin: state.get("regime") for coin, state in (regime_data.get("per_coin") or {}).items()},
         }
 
     pipeline = {}

@@ -440,11 +440,6 @@ def _log_module_stats(container):
         _fmt("in={total_in} → out={total_out} (reduction={reduction_rate:.0%})",
              container.signal_processor.get_stats())
     ))
-    _safe_stat("Incubator", lambda: (
-        container.arena_incubator and
-        _fmt("incubating={currently_incubating}, promoted={total_promoted}",
-             container.arena_incubator.get_stats())
-    ))
     _safe_stat("DecisionEngine", lambda: (
         container.decision_engine and
         _fmt("decisions={total_decisions}, prescreened_candidates={total_prescreened_candidates}",

@@ -40,7 +40,6 @@ RUNTIME_OVERRIDE_SPECS: Dict[str, Dict[str, Any]] = {
     "SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE": {"type": "float", "min": 0.0, "max": 1.0},
     "SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER": {"type": "float", "min": 0.0, "max": 1.0},
     "SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED": {"type": "bool"},
-    "SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM": {"type": "float", "min": 0.0, "max": 1.0},
     "SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER": {
         "type": "float",
         "min": 0.0,
@@ -62,10 +61,6 @@ RUNTIME_OVERRIDE_SPECS: Dict[str, Dict[str, Any]] = {
     },
     "FIREWALL_MARKET_SIDE_GUARD_ENABLED": {"type": "bool"},
     "FIREWALL_MARKET_SIDE_GUARD_MIN_CONFIDENCE": {"type": "float", "min": 0.0, "max": 1.0},
-    "BTC_MARKET_LEADER_GUARD_ENABLED": {"type": "bool"},
-    "BTC_MARKET_LEADER_MIN_CONFIDENCE": {"type": "float", "min": 0.0, "max": 1.0},
-    "BTC_MARKET_LEADER_MIN_MOMENTUM": {"type": "float", "min": 0.0, "max": 1.0},
-    "BTC_MARKET_LEADER_MIN_VOLUME_RATIO": {"type": "float", "min": 0.0, "max": 100.0},
     "EVENT_RISK_ENABLED": {"type": "bool"},
 }
 

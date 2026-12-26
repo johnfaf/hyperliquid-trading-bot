@@ -53,6 +53,21 @@ def test_detect_leaderboard_schema_cache_is_thread_safe():
     assert trader_discovery._leaderboard_schema_key == "leaderboardRows"
 
 
+def test_big_trades_are_looked_for_in_the_coins_that_trade_most(monkeypatch):
+    """A fixed list still asked for coins that were renamed or delisted."""
+    asked = []
+    monkeypatch.setattr(trader_discovery.hl, "get_asset_contexts",
+                        lambda: {f"C{i}": {"day_volume": float(i)} for i in range(40)})
+    monkeypatch.setattr(trader_discovery.hl, "get_recent_trades", lambda coin: asked.append(coin) or [
+        {"px": "100", "sz": "300", "users": ["0xbig"]}, {"px": "100", "sz": "1", "users": ["0xsmall"]}])
+    monkeypatch.setattr(trader_discovery.hl, "get_user_state", lambda address: {"account_value": 90_000.0})
+    monkeypatch.setattr(trader_discovery.time, "sleep", lambda _seconds: None)
+    finder = TraderDiscovery.__new__(TraderDiscovery)
+    finder.known_traders = {}
+    assert [(row["address"], row["metadata"]) for row in finder._discover_whales()] == [("0xbig", {"detected_on": "C39"})]
+    assert asked == [f"C{i}" for i in range(39, 14, -1)]
+
+
 def test_parse_leaderboard_masks_display_names():
     payload = {
         "leaderboardRows": [

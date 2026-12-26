@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
 from src.core import clock_provider
 from src.core.coin_names import exchange_coin, strategy_coins
+from src.analysis.regime_detector import own_trend
 from src.analysis.trade_analytics import may_try_again
 from src.data import database as db
 from src.data import decision_journal
@@ -29,6 +30,7 @@ from src.data import decision_coverage
 from src.data import hourly_inputs
 from src.data import hyperliquid_client as hl
 from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource, RiskParams
+from src.signals.strategy_side import strategy_side
 from src.signals.decision_firewall import DecisionFirewall, release
 from src.signals.agent_scoring import AgentScorer
 from src.analysis.features import FeatureEngine
@@ -756,7 +758,6 @@ class PaperTrader:
     def execute_strategy_signals(self, strategies: List[Dict], exchange_agg=None,
                                   options_scanner=None,
                                   regime_data: Optional[Dict] = None,
-                                  arena=None,
                                   execution_open_positions: Optional[List[Dict]] = None) -> List[Dict]:
         """
         Generate and execute paper trades based on top strategies.
@@ -806,8 +807,8 @@ class PaperTrader:
 
         # Build trade signals from strategies
         raw_signals = []
-        _drop_counts = {"existing_position": 0, "no_signal": 0, "volume_reject": 0,
-                        "schema_error": 0, "firewall": 0, "arena": 0, "memory": 0,
+        _drop_counts = {"existing_position": 0, "no_signal": 0,
+                        "schema_error": 0, "firewall": 0, "memory": 0,
                         "llm_filter": 0, "ev_gate": 0, "execution_cap": 0,
                         "missing_asset": 0, "other_error": 0}
         for strategy, ref in evaluations:
@@ -853,17 +854,10 @@ class PaperTrader:
                 if coin in coin_features:
                     features = coin_features[coin]
                     market_score = features["overall_score"]
-                    # If features strongly oppose the signal direction, reduce confidence
-                    if signal["side"] == "long" and market_score < -0.3:
-                        signal["confidence"] *= 0.7
-                        logger.debug(f"Features bearish for long {coin} (score={market_score:+.2f})")
-                    elif signal["side"] == "short" and market_score > 0.3:
-                        signal["confidence"] *= 0.7
-                        logger.debug(f"Features bullish for short {coin} (score={market_score:+.2f})")
-                    elif (signal["side"] == "long" and market_score > 0.3) or \
-                         (signal["side"] == "short" and market_score < -0.3):
-                        signal["confidence"] = min(signal["confidence"] * 1.15, 1.0)
-                        logger.debug(f"Features confirm {signal['side']} {coin}")
+                    # A rising market carries on more often than not.  A low score follows a sharp fall, after which
+                    # prices rather recover, so it says nothing against a long or for a short (docs/entry-rules.md).
+                    if market_score > 0.3:
+                        signal["confidence"] = min(signal["confidence"] * (1.15 if signal["side"] == "long" else 0.7), 1.0)
 
                     # The same keys as trade_memory.SIMILARITY_FEATURES, which the readiness check counts.
                     signal["features"] = dict(features)
@@ -871,18 +865,9 @@ class PaperTrader:
                 # Multi-exchange volume confirmation
                 if exchange_agg:
                     try:
-                        confirmed, strength = exchange_agg.get_volume_confirmation(
-                            signal["coin"], signal["side"]
-                        )
-                        if confirmed is False and strength > 0.25:
-                            decision_coverage.resolve(ref, "blocked", reason="no_volume_confirmation")
-                            _drop_counts["volume_reject"] += 1
-                            logger.info(f"Volume rejects {signal['side']} {signal['coin']} "
-                                        f"(it leans the other way by {strength:.2f})")
-                            continue
-                        if confirmed is False:
-                            signal["confidence"] = signal.get("confidence", 0.5) * 0.75
-                        signal["volume_confirmed"] = confirmed  # None: neutral or no data, which says nothing
+                        # Only a bonus: entries it spoke against did as well as the others (docs/entry-rules.md).
+                        # None: neutral or no data, which says nothing.
+                        signal["volume_confirmed"], _ = exchange_agg.get_volume_confirmation(signal["coin"], signal["side"])
                     except Exception as e:
                         # Don't let an errored confirmation masquerade as
                         # "confirmed". Mark explicitly unconfirmed + log so
@@ -1031,7 +1016,7 @@ class PaperTrader:
                     # ``firewall_decision=pending`` forever. Without this,
                     # every signal that passes the dry-run prescreen and
                     # then drops out further downstream (rotation cap,
-                    # arena reject, ev gate, etc.) leaves a stale
+                    # ev gate, etc.) leaves a stale
                     # "pending" row that pollutes every per-source/per-
                     # bucket query.
                     decision_id = self._decision_id_for_signal(trade_signal, sig)
@@ -1086,49 +1071,6 @@ class PaperTrader:
                             firewall_decision="unavailable",
                         )
                         continue
-
-                # Arena consensus vote (multi-agent debate).  Arena is an
-                # optional quality layer; while it is cold-starting, do not let
-                # zero-history agents veto otherwise firewall-approved signals.
-                if arena:
-                    try:
-                        ready = True
-                        if hasattr(arena, "is_consensus_ready"):
-                            ready = bool(arena.is_consensus_ready())
-                        if ready:
-                            feature_ctx = sig.get("features", {})
-                            approved, consensus_conf = arena.get_consensus_on_signal(
-                                trade_signal, features=feature_ctx
-                            )
-                            if not approved:
-                                _drop_counts["arena"] += 1
-                                logger.info(f"Arena consensus REJECTED {sig['side']} {sig['coin']}")
-                                self._journal_signal_final(
-                                    trade_signal,
-                                    sig,
-                                    final_status="arena_rejected",
-                                    stage="arena_consensus",
-                                    reason="consensus_rejected",
-                                    metadata={"consensus_confidence": consensus_conf},
-                                )
-                                continue
-                            # Use consensus-adjusted confidence
-                            trade_signal.confidence = consensus_conf
-                            self._journal_signal_stage(
-                                trade_signal,
-                                sig,
-                                stage="arena_consensus",
-                                status="approved",
-                                metadata={"consensus_confidence": consensus_conf},
-                            )
-                        else:
-                            logger.info(
-                                "Arena consensus bootstrap not ready; skipping optional vote for %s %s",
-                                sig["side"],
-                                sig["coin"],
-                            )
-                    except Exception as e:
-                        logger.debug(f"Arena consensus error: {e}")
 
                 # What this source's confidence has been worth so far, for the journal.  The firewall uses it to judge
                 # whether the trade pays and quarantines a source whose confidence means nothing.
@@ -1650,12 +1592,9 @@ class PaperTrader:
             strategy["_decision_skip_reason"] = f"score_too_low: {score:.2f} < 0.30"
             return None
 
-        # Use pre-computed coin from decision engine when available
-        pre_decided_coin = strategy.get("_decision_coin", "")
-
-        # Get target coins from strategy parameters
-        coins = strategy_coins(params)
-
+        # The coin that the ranking chose; its side would be wrong for another coin of the same strategy.
+        ranked = strategy.get("_decision_coin")
+        coins = [ranked] if ranked else strategy_coins(params)
         if not coins:
             strategy["_decision_skip_reason"] = "missing_asset"
             logger.info(
@@ -1664,81 +1603,28 @@ class PaperTrader:
             )
             return None
 
-        # Pick the first available coin with a price
-        target_coin = None
-        target_price = 0
-
-        # If decision engine pre-selected a coin, use it
-        if pre_decided_coin and pre_decided_coin in mids:
-            target_coin = pre_decided_coin
-            target_price = float(mids[pre_decided_coin])
-        else:
-            # Fallback to strategy coins
-            for coin in coins:
-                if coin in mids:
-                    target_coin = coin
-                    target_price = float(mids[coin])
-                    break
-
-        if not target_coin or target_price == 0:
+        target_coin = next((coin for coin in coins if float(mids.get(coin) or 0) > 0), None)
+        if not target_coin:
+            strategy["_decision_skip_reason"] = "missing_price"
             logger.info(
                 "Skipping strategy %s: none of its assets have a valid mid price (%s)",
                 strategy.get("name", strategy.get("id", "?")),
                 ",".join(str(c) for c in coins),
             )
             return None
+        target_price = float(mids[target_coin])
 
-        # Determine direction — regime-aware for ambiguous types.
-        # Use pre-computed side from decision engine when available.
-        pre_decided = strategy.get("side", strategy.get("_decision_side", ""))
-
-        # Regime direction bias: when regime is confident use it as the default
-        # for undirected strategies instead of blindly defaulting to "long".
-        _regime_str  = str((regime_data or {}).get("overall_regime", "unknown") or "unknown").strip().lower()
-        _regime_conf = (regime_data or {}).get("overall_confidence", 0.0)
-        if _regime_str in {"trending_down", "bearish", "crash"} and _regime_conf >= 0.6:
-            regime_default = "short"
-        elif _regime_str in {"trending_up", "bullish"} and _regime_conf >= 0.6:
-            regime_default = "long"
-        else:
-            regime_default = str(params.get("direction") or params.get("bias") or "").strip().lower()
-            if regime_default in {"buy", "long"}:
-                regime_default = "long"
-            elif regime_default in {"sell", "short"}:
-                regime_default = "short"
-            else:
-                regime_default = ""
-
-        if pre_decided in ("long", "short"):
-            side = pre_decided
-        elif strategy_type == "momentum_long":
-            side = "long"
-        elif strategy_type in ("momentum_short", "contrarian"):
-            side = "short"
-        elif strategy_type == "funding_arb":
-            side = "short"  # Typically short to earn positive funding
-        elif strategy_type in ("mean_reversion", "fade", "counter_trend"):
-            side = str(params.get("direction") or params.get("bias") or "").strip().lower()
-            if side in {"buy", "long"}:
-                side = "long"
-            elif side in {"sell", "short"}:
-                side = "short"
-            else:
-                side = ""
-        else:
-            # breakout, trend_following, swing_trading, concentrated_bet,
-            # scalping, delta_neutral, etc.
-            # — follow the current regime when confident.  Stored direction
-            # is only the fallback when the market read is unclear.
-            side = regime_default
+        # The ranking has already chosen the side, unless the strategy did not come through it.
+        decided = str(strategy.get("_decision_side") or "")
+        side = decided if decided in ("long", "short") else strategy_side(
+            strategy, lambda coin: own_trend(coin, regime_data))
 
         if side not in {"long", "short"}:
             strategy["_decision_skip_reason"] = "missing_direction"
             logger.info(
-                "Skipping strategy %s: no executable side for %s in regime=%s",
+                "Skipping strategy %s: neither it nor the trend of %s says long or short",
                 strategy.get("name", strategy.get("id", "?")),
                 target_coin,
-                _regime_str,
             )
             return None
 

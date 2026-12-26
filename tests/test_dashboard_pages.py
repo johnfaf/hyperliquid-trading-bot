@@ -149,17 +149,17 @@ def test_jobs_beside_the_bot(monkeypatch):
 def test_refusals_are_counted_by_rule_and_named_in_plain_words(client):
     refuse("Low confidence 14% < 40%")
     refuse("Low confidence 31% < 40%", source="options_flow")
-    refuse("Current market read blocks long: best read is short")
+    refuse("Current market read blocks long: BTC is trending_down (74% sure)")
     refuse(None, trade=3)
     refuse("Low confidence 14% < 40%", hours_ago=60)
     seen = refusal_report.report(24)
     assert (seen["total"], seen["refused"], seen["executed"]) == (4, 3, 1)
-    assert [(rule["title"], rule["count"]) for rule in seen["rules"]] == [("Too little confidence", 2), ("Against the market", 1)]
+    assert [(rule["title"], rule["count"]) for rule in seen["rules"]] == [("Too little confidence", 2), ("Against the coin's trend", 1)]
     assert seen["rules"][0]["verdict"] == ("Not checked yet", "neutral")
     assert client.get("/refusals?hours=168").text.count("Too little confidence") >= 1
     assert 'href="/refusals?hours=24" aria-current="true"' in client.get("/refusals?hours=5").text
     overview = client.get("/").text
-    assert "Why ideas did not become trades" in overview and "Against the market" in overview
+    assert "Why ideas did not become trades" in overview and "Against the coin&#39;s trend" in overview
 
 
 @pytest.mark.parametrize("kind, played, words", [

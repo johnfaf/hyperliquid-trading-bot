@@ -17,7 +17,9 @@ from src.data import database as db
 from src.data import hyperliquid_client
 from src.data.hourly_inputs import HOUR_MS
 from src.signals.agent_scoring import AgentScorer
+from src.signals.decision_engine import DecisionEngine
 from src.signals.decision_firewall import DecisionFirewall
+from src.signals.signal_processor import SignalProcessor
 from src.trading.copy_trader import CopyTrader
 from src.trading.paper_risk import PaperEntryBlocked
 from src.trading.paper_trader import PaperTrader
@@ -110,6 +112,30 @@ def test_a_decent_signal_becomes_a_paper_trade(bot, route, coin):
     assert 0 < planned <= 10_000 * config.PAPER_MAX_PLANNED_STOP_LOSS_PCT * 1.001
     meta = trade["metadata"] if isinstance(trade["metadata"], dict) else json.loads(trade["metadata"])
     assert meta["source_key"]
+
+
+@pytest.mark.parametrize("own, whole, side", [
+    ("trending_up", "trending_down", "long"), ("trending_down", "trending_up", "short"),
+])
+def test_a_coin_that_goes_its_own_way_is_traded_against_the_market(bot, own, whole, side):
+    """The market as a whole forbade one side for every coin, in 83% of all hours (docs/entry-rules.md)."""
+    market = {"overall_regime": whole, "overall_confidence": 0.9, "strategy_guidance": {}, "per_coin": {
+        "BTC": {"regime": whole, "confidence": 0.9}, "ETH": {"regime": own, "confidence": 0.8}}}
+    found = {"id": None, "name": "found on a trader", "strategy_type": "trend_following", "current_score": 0.7, "total_pnl": 900.0,
+             "trade_count": 40, "win_rate": 0.6, "parameters": json.dumps({"coins": ["ETH"], "avg_leverage": 2, "direction": "long"})}
+    chosen = DecisionEngine().decide(SignalProcessor().process([found], market), regime_data=market, open_positions=[])
+    bot.paper_trader.execute_strategy_signals(chosen, regime_data=market)
+    assert [(t["coin"], t["side"]) for t in db.get_open_paper_trades()] == [("ETH", side)], verdicts()
+
+
+def test_a_ranked_coin_without_a_price_is_not_swapped_for_another(bot):
+    """The side was chosen for the first coin.  The next one in the list may move the other way."""
+    idea = {"id": None, "name": "x", "strategy_type": "breakout", "current_score": 0.7, "_decision_coin": "SOL",
+            "_decision_side": "short", "parameters": {"coins": ["BTC", "SOL"]}}
+    assert bot.paper_trader._generate_signal(idea, {"BTC": "105"}, dict(CALM)) is None
+    assert idea["_decision_skip_reason"] == "missing_price"
+    signal = bot.paper_trader._generate_signal(idea, {"BTC": "105", "SOL": "50"}, dict(CALM))
+    assert (signal["coin"], signal["side"]) == ("SOL", "short")
 
 
 def test_a_cheap_coin_keeps_its_own_stop_and_a_weak_strategy_is_named(bot):

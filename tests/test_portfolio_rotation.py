@@ -38,6 +38,17 @@ def _open_trade(trade_id: int, confidence: float, minutes_ago: int, side: str = 
     }
 
 
+def test_a_trade_with_its_coins_own_trend_is_worth_more():
+    """The bonus was always zero: it looked for names of market phases that the detector never gives."""
+    manager = PortfolioRotationManager({})
+    market = {"overall_regime": "trending_up", "per_coin": {"ETH": {"regime": "trending_down", "confidence": 0.8}}}
+    bonus = manager._regime_alignment_bonus
+    assert bonus > 0
+    assert manager._alignment_bonus("ETH", "short", market) == bonus
+    assert manager._alignment_bonus("ETH", "long", market) == -bonus
+    assert manager._alignment_bonus("SOL", "long", market) == manager._alignment_bonus("ETH", "long", None) == 0.0
+
+
 def test_rotation_uses_reserved_slots_for_high_conviction_only():
     manager = PortfolioRotationManager({
         "target_positions": 8,

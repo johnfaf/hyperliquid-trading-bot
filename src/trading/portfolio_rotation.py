@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import config
+from src.analysis.regime_detector import own_trend
 
 logger = logging.getLogger(__name__)
 
@@ -175,9 +176,7 @@ class PortfolioRotationManager:
         source_accuracy = self._clamp(float(getattr(signal, "source_accuracy", 0.0)), 0.0, 1.0)
         score += source_accuracy * self._source_accuracy_weight
         score += self._alignment_bonus(
-            side=self._side_value(getattr(signal, "side", "")),
-            regime_data=regime_data,
-        )
+            getattr(signal, "coin", ""), getattr(signal, "side", ""), regime_data)
         # CRIT-FIX HIGH-3: clamp to [0.0, 1.0] — source_accuracy_weight (+0.22)
         # and alignment_bonus (+0.08) can push score above 1.0, breaking threshold
         # comparisons and is_high_conviction() checks.
@@ -193,7 +192,7 @@ class PortfolioRotationManager:
         metadata = self._metadata(trade)
         confidence = self._clamp(float(metadata.get("confidence", 0.35) or 0.35), 0.0, 1.0)
         source_quality = self._clamp(float(metadata.get("source_accuracy", 0.0) or 0.0), 0.0, 1.0)
-        alignment_bonus = self._alignment_bonus(trade.get("side", ""), regime_data)
+        alignment_bonus = self._alignment_bonus(trade.get("coin", ""), trade.get("side", ""), regime_data)
         alignment_score = self._clamp(0.5 + alignment_bonus, 0.0, 1.0)
 
         unrealized_pct = self._return_pct(trade)
@@ -212,8 +211,8 @@ class PortfolioRotationManager:
         crowding_score = self._clamp(1.0 - crowding_penalty, 0.0, 1.0)
 
         regime_drift_penalty = self._regime_drift_penalty(
-            trade_side=trade.get("side", ""),
             entry_regime=str(metadata.get("regime", "") or ""),
+            alignment_bonus=alignment_bonus,
             regime_data=regime_data,
         )
         regime_stability = self._clamp(1.0 - regime_drift_penalty, 0.0, 1.0)
@@ -568,26 +567,22 @@ class PortfolioRotationManager:
         # the same price move; no leverage bias in rotation decisions.
         return pnl / notional
 
-    def _alignment_bonus(self, side: str, regime_data: Optional[Dict]) -> float:
-        regime = str((regime_data or {}).get("overall_regime", "")).lower()
-        side = self._side_value(side)
-        if regime in {"bull", "bullish"}:
-            return self._regime_alignment_bonus if side == "long" else -self._regime_alignment_bonus
-        if regime in {"bear", "bearish", "crash"}:
-            return self._regime_alignment_bonus if side == "short" else -self._regime_alignment_bonus
-        return 0.0
+    def _alignment_bonus(self, coin: str, side: str, regime_data: Optional[Dict]) -> float:
+        """More for a trade that goes with the coin's own trend, less for one that goes against it."""
+        trend = own_trend(coin, regime_data)
+        if not trend:
+            return 0.0
+        return self._regime_alignment_bonus if self._side_value(side) == trend else -self._regime_alignment_bonus
 
-    def _regime_drift_penalty(self, trade_side: str, entry_regime: str, regime_data: Optional[Dict]) -> float:
+    @staticmethod
+    def _regime_drift_penalty(entry_regime: str, alignment_bonus: float, regime_data: Optional[Dict]) -> float:
         current_regime = str((regime_data or {}).get("overall_regime", "")).lower()
         entry_regime = str(entry_regime or "").lower()
         if not current_regime:
             return 0.0
         if entry_regime and entry_regime != current_regime:
             return 0.10
-        align_now = self._alignment_bonus(trade_side, regime_data)
-        if align_now < 0:
-            return 0.12
-        return 0.0
+        return 0.12 if alignment_bonus < 0 else 0.0
 
     def _age_decay(self, age_minutes: float) -> float:
         if age_minutes <= self._age_decay_start_minutes:

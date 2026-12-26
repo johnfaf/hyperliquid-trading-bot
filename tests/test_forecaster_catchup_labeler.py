@@ -84,7 +84,6 @@ def _make_container(forecaster=None):
         calibration=None,
         llm_filter=None,
         signal_processor=None,
-        arena_incubator=None,
         decision_engine=None,
         multi_scanner=None,
         agent_scorer=None,

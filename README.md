@@ -24,11 +24,11 @@ The bot runs a 3-tier scheduling loop:
 
 **Tier 1 — Fast (60s):** Position management, stop-loss/take-profit checks, copy-trade scanning.
 
-**Tier 2 — Trading (5 min):** Market regime detection, strategy scoring, signal processing through a 6-layer pipeline (scorer, regime filter, signal processor, decision engine, firewall, paper trader).
+**Tier 2 — Trading (15 min):** Market regime detection, strategy scoring, signal processing through a 5-layer pipeline (scorer, signal processor, decision engine, firewall, paper trader).
 
 **Tier 3 — Discovery (24h):** Leaderboard scanning of top 2000 traders, bot detection, strategy identification, golden wallet evaluation.
 
-The signal pipeline is deliberately aggressive: of the ~900 strategies generated per cycle, only 1-3 make it through to execution. Each signal passes through schema validation, confidence checks, exposure limits, regime alignment, conflict detection, cooldown enforcement, funding rate risk, and predictive de-risking before it can trade.
+Most ideas are refused, on purpose. Each one has to pass checks on its data, its size, the limits for losses and open trades, waiting times, funding, and the coin's own trend. [Which price rules are used, and how they did on real prices since 2020](docs/entry-rules.md). Every refusal has a name: the dashboard page **Refusals** counts them and shows an hour later whether each kind was right.
 
 ## Crash Buyer
 
@@ -60,7 +60,6 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 ├── .gitattributes                   # Enforces LF in-repo (kills CRLF diff churn)
 ├── scripts/
 │   ├── seed_and_replay.py           # Seed DB + run backtest (one command)
-│   ├── diagnose_rejections.py       # Debug why signals are rejected
 │   ├── prune_low_evidence_traders.py # Dry-run-first prune of 0-evidence/0-ROI trader rows
 │   └── run_crash_monte_carlo.py     # Stress testing
 ├── src/
@@ -97,8 +96,6 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── strategy_identifier.py   # Classify trader strategies
 │   │   ├── strategy_scorer.py       # 5-dimension scoring + time decay
 │   │   ├── regime_detector.py       # Market regime (trending/ranging/volatile)
-│   │   ├── regime_stability.py      # Regime hysteresis/debounce (opt-in)
-│   │   ├── regime_strategy_filter.py # Filter strategies by regime
 │   │   ├── features.py              # Feature engineering
 │   │   ├── sharpe_calculator.py     # Sharpe ratio computation
 │   │   └── shadow_tracker.py        # Top trader shadowing
@@ -211,7 +208,6 @@ python -m scripts.polymarket_rewards close         # Pull all offers, sell every
 python scripts/seed_and_replay.py              # Seed sample data + backtest
 python scripts/seed_and_replay.py --seed-only  # Just populate DB
 python scripts/seed_and_replay.py --sweep      # Seed + parameter sweep
-python scripts/diagnose_rejections.py          # Debug signal rejections
 python scripts/prune_low_evidence_traders.py             # Dry-run: list 0-evidence/0-ROI trader rows
 python scripts/prune_low_evidence_traders.py --apply --i-understand-the-risks  # Apply (backs up, reversible)
 python scripts/replay_decision_cycle.py        # Replay recent approve/reject outcomes
@@ -338,27 +334,23 @@ A deterministic replay harness (`src/backtest/replay/`) reconstructs the full de
 
 ## Signal Pipeline
 
-Signals flow through 6 layers before execution. Each layer can reject:
+Signals flow through 5 layers before execution. Each layer can reject:
 
 ```
-Strategy Scorer (914 strategies/cycle)
+Strategy Scorer
   │  5-dimension scoring: PnL (30%), win rate (25%), Sharpe (20%),
   │  consistency (15%), risk-adjusted return (10%)
-  │  + sample-size penalty + time decay
-  ▼
-Regime Strategy Filter
-  │  5 regimes: trending_up, trending_down, ranging, volatile, low_liquidity
-  │  Compatibility matrix adjusts scores ±50% based on regime fit
+  │  + sample-size penalty + time decay; the best 25 stay active
   ▼
 Signal Processor
   │  Step 1: Cull below min_score_threshold (0.30)
   │  Step 2: Dedup by (coin, direction) — merge agreeing strategies
-  │  Step 3: Resolve conflicts — regime-aligned side wins
+  │  Step 3: Resolve conflicts — the side of the coin's own trend wins
   │  Step 4: Compress to top 8 candidates
   ▼
 Decision Engine
-  │  Composite ranking: score (35%) + regime (25%) + diversity (20%)
-  │                     + freshness (10%) + consensus (10%)
+  │  Composite ranking: score (35%) + fit to the coin's market phase (25%)
+  │                     + freshness (10%) + consensus (10%) + diversity (5%)
   │  Min composite threshold: 0.20
   │  Max 3 trades per cycle
   ▼
@@ -368,17 +360,16 @@ Decision Firewall (multi-gate validation)
   │  Risk: aggregate leveraged-notional exposure cap + absolute
   │        $ floor (FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD) · margin
   │        cap · funding-rate risk · daily drawdown · EV gate
-  │  Direction: market-side guard (regime + options-flow + forecaster
-  │        read) · regime hysteresis (opt-in) · long/short hardening
-  │        with a recent-side-block deadlock escape
+  │  Direction: not against the coin's own trend · no short after a
+  │        steep fall · strategies rest in a phase that does not suit
+  │        them · long/short hardening, with one small try a day
   │  Sources: per-source/day cap · calibration quarantine · source
-  │        confidence floor (synthetic-cap exemption for copy) ·
-  │        low-evidence trader gate
+  │        confidence floor · low-evidence trader gate
   │  Live-only: account-basis is the real live wallet, never the
   │        paper balance (require_live_balance) · cold-start clamps
   ▼
 Paper Trader / Live Execution
-   Feature enrichment, arena consensus, Kelly sizing, trade memory.
+   Feature enrichment, Kelly sizing, trade memory.
    Live mirroring re-sizes against the real wallet (account_basis).
 ```
 
@@ -478,11 +469,8 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `FIREWALL_CANARY_MODE` | `false` | Enable firewall canary constraints |
 | `FIREWALL_CANARY_MAX_POSITIONS` | `2` | Max open positions enforced when firewall canary mode is on |
 | `FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD` | `5000` | Absolute $ floor for the leveraged-notional exposure cap so a tiny live wallet isn't structurally deadlocked (margin cap stays the real capital-at-risk control) |
-| `FIREWALL_MARKET_READ_USES_OPTIONS_FLOW` | `true` | Let strong options-flow + forecaster feed the market-side guard's "current read" so a lone regime label can't veto high-conviction entries |
+| `FIREWALL_MARKET_READ_USES_OPTIONS_FLOW` | `true` | Let an idea that comes from what options traders pay, and that is sure enough, go against the coin's own trend |
 | `FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS` | `24` | What is blocked for past losses (a side, source, coin or copied wallet) may try one reduced paper trade after this many hours without such a trade; 0 = never, and never with real money |
-| `REGIME_HYSTERESIS_ENABLED` | `false` | Debounce a changed overall-regime label N cycles before the ~12 gates act on it (high-strength change still flips instantly) |
-| `COPY_SOURCE_FLOOR_SYNTHETIC_EXEMPT_ENABLED` | `true` | Exempt synthetic-regime-capped copy signals from the source-confidence floor (the cap erases per-signal merit, pinning every copy to a constant below the floor) |
-| `COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED` | `true` | Softer fallback to the exemption: relax (not skip) the copy source floor for synthetic-capped signals |
 | `FEATURE_COPY_CANDIDATE_COINS_MAX` | `60` | Fold this many recent copy-candidate coins into the feature-precompute universe so copy signals stop dying on `data_readiness_missing` |
 | `ATR_STOP_FLOOR_ENABLED` | `false` | A1: enforce an ATR-aware minimum stop-loss distance (flag-gated pending backtest) |
 | `METRICS_ENABLED` | `true` | Expose Prometheus `/metrics` (graceful no-op if `prometheus_client` absent) |
@@ -513,8 +501,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `mean_reversion` | Fades extended moves, expecting reversion |
 | `scalping` | High-frequency small profits with tight stops |
 | `swing_trading` | Multi-day directional bets |
-| `funding_arb` | Captures funding rate differentials |
-| `delta_neutral` | Hedged positions capturing yield |
 | `trend_following` | Follows trends across timeframes |
 | `breakout` | Enters on breakouts from consolidation |
 | `concentrated_bet` | Large single-asset high-conviction positions |
@@ -549,7 +535,7 @@ docker run -p 8080:8080 -v $(pwd)/data:/data hl-bot
 
 ## Troubleshooting
 
-**"Passed: 0 | Rejected: N signals"** — Signal confidence is below the firewall threshold. Run `python scripts/diagnose_rejections.py` to see which check is blocking. During bootstrap, this is expected until the strategy DB accumulates enough history.
+**"Passed: 0 | Rejected: N signals"** — Open **Refusals** in the dashboard: it names every reason in plain words, how often it was given, and whether refusing turned out to be right.
 
 **"No fills found"** — The golden wallet pipeline hasn't run yet. Run `python main.py --bootstrap` or seed with `python scripts/seed_and_replay.py`.
 

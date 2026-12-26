@@ -37,6 +37,7 @@ class MarketFeatures:
     volatility_rank: float = 0.0   # Percentile rank vs last 50 periods (0-1)
     bollinger_width: float = 0.0   # BB width as % of price
     bollinger_position: float = 0.0  # Where price sits in BB (-1=lower, 0=mid, +1=upper)
+    average_price: float = 0.0     # Mean close of the last 20 candles
 
     # Momentum
     rsi: float = 50.0              # RSI (0-100)
@@ -112,6 +113,7 @@ class FeatureEngine:
 
         # Bollinger Bands
         bb_upper, bb_mid, bb_lower = self._bollinger_bands(closes, period=20, std_dev=2)
+        features.average_price = float(bb_mid)
         if bb_upper > bb_lower:
             features.bollinger_width = (bb_upper - bb_lower) / bb_mid if bb_mid > 0 else 0
             features.bollinger_position = (closes[-1] - bb_mid) / (bb_upper - bb_mid) if bb_upper != bb_mid else 0.0

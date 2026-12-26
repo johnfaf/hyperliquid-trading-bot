@@ -485,13 +485,9 @@ class TraderDiscovery:
         Finds traders not on the leaderboard but moving serious size.
         """
         traders = []
-        # Expanded to 25 coins for much wider coverage
-        whale_coins = [
-            "BTC", "ETH", "SOL", "DOGE", "ARB", "OP", "SUI", "APT",
-            "AVAX", "LINK", "INJ", "SEI", "TIA", "JUP", "WIF",
-            "PEPE", "ONDO", "RENDER", "FET", "NEAR", "AAVE",
-            "MKR", "PENDLE", "STX", "WLD",
-        ]
+        # A fixed list goes stale: the old one still asked for coins that were renamed or delisted.
+        markets = hl.get_asset_contexts() or {}
+        whale_coins = sorted(markets, key=lambda coin: markets[coin]["day_volume"], reverse=True)[:25]
 
         seen_addrs = set()
         for coin in whale_coins:

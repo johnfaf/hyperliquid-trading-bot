@@ -36,6 +36,7 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 import config
+from src.analysis.regime_detector import phase_side
 from src.core import clock_provider
 from src.core.live_execution import get_live_trader, is_live_trading_active
 from src.data import database as db
@@ -49,42 +50,12 @@ logger = logging.getLogger(__name__)
 _against_cycle_counters: Dict[Tuple[str, str], int] = {}
 
 
-_BULLISH_TOKENS = {"up", "bullish", "trending_up", "uptrend", "rally"}
-_BEARISH_TOKENS = {"down", "bearish", "trending_down", "downtrend", "crash"}
-
-
 def _coin_direction(coin_data: Dict[str, Any]) -> str:
-    """Normalise the per-coin regime read into ``up`` / ``down`` / ``""``.
-
-    Mirrors the logic in ``trading_cycle._direction_from_coin_item`` but
-    without the volume/momentum thresholds -- we want the *regime
-    classifier's* direction, not the entry filter's stricter rule.
-    """
+    """``up`` or ``down`` when this coin is in a trend, else ""."""
     if not isinstance(coin_data, dict):
         return ""
-    explicit = str(
-        coin_data.get("direction")
-        or coin_data.get("regime")
-        or coin_data.get("predicted_regime")
-        or ""
-    ).strip().lower()
-    if explicit in _BULLISH_TOKENS:
-        return "up"
-    if explicit in _BEARISH_TOKENS:
-        return "down"
-    # Fall back to a numeric momentum / trend_direction sign with a small
-    # tolerance so jitter around 0 doesn't flip us.
-    try:
-        momentum = float(coin_data.get("momentum", 0) or 0)
-        trend = float(coin_data.get("trend_direction", 0) or 0)
-        signal = momentum if abs(momentum) >= abs(trend) else trend
-    except (TypeError, ValueError):
-        signal = 0.0
-    if signal > 0.01:
-        return "up"
-    if signal < -0.01:
-        return "down"
-    return ""
+    phase = str(coin_data.get("direction") or coin_data.get("regime") or coin_data.get("predicted_regime") or "").strip().lower()
+    return phase if phase in ("up", "down") else {"long": "up", "short": "down"}.get(phase_side(phase), "")
 
 
 def _coin_confidence(coin_data: Dict[str, Any]) -> float:

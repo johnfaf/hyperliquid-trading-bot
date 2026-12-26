@@ -51,7 +51,7 @@ def test_decision_engine_prescreens_more_than_execution_cap():
     assert [item["_decision_coin"] for item in result] == ["BTC", "ETH", "SOL"]
 
 
-def test_decision_engine_uses_current_regime_before_stale_strategy_direction():
+def test_the_coins_own_trend_comes_before_the_side_stored_when_a_strategy_was_found():
     engine = DecisionEngine({"min_decision_score": 0.0})
 
     result = engine.decide(
@@ -65,7 +65,8 @@ def test_decision_engine_uses_current_regime_before_stale_strategy_direction():
                 "metrics": {},
             }
         ],
-        regime_data={"overall_regime": "trending_down", "overall_confidence": 0.85},
+        regime_data={"overall_regime": "trending_up", "overall_confidence": 0.85,
+                     "per_coin": {"BTC": {"regime": "trending_down", "confidence": 0.85}}},
         open_positions=[],
     )
 

@@ -7,7 +7,6 @@ Runs every ~5 minutes to react to market changes quickly.
 
 Extracted from ``HyperliquidResearchBot._run_trading_cycle``.
 """
-import copy
 import json
 import logging
 import math
@@ -253,22 +252,10 @@ def _reconcile_regimes(regime_data: dict, container) -> dict:
                 "applying crash-protective override",
                 det_regime, det_conf * 100, pred_regime, pred_conf * 100,
             )
+            # The firewall then lets no new longs in.  Shorts stay possible: refusing them, as this once did while
+            # the market still went up, helps nobody when a crash is expected.
             regime_data["overall_regime"] = "volatile"
             regime_data["regime_override"] = "forecaster_crash"
-            # Treat detector/forecaster disagreement as defensive, not as
-            # permission to invert the trade book.  Dedicated hedge logic can
-            # reduce risk; ordinary entry signals should not open fresh
-            # counter-trend shorts while the technical detector still shows a
-            # high-confidence uptrend.
-            if det_regime == "trending_up":
-                regime_data["countertrend_block_side"] = "short"
-            elif det_regime == "trending_down":
-                regime_data["countertrend_block_side"] = "long"
-            # Suppress bullish strategy activation
-            guidance = copy.deepcopy(regime_data.get("strategy_guidance", {}))
-            guidance["pause"] = list(set(guidance.get("pause", []) + guidance.get("activate", [])))
-            guidance["activate"] = []
-            regime_data["strategy_guidance"] = guidance
         else:
             logger.info(
                 "  REGIME DISAGREEMENT: detector=%s (%.0f%%) vs forecaster=%s (%.0f%%) -- "
@@ -280,200 +267,6 @@ def _reconcile_regimes(regime_data: dict, container) -> dict:
             "  Regime consensus: detector=%s <-> forecaster=%s (both confident)",
             det_regime, pred_regime,
         )
-
-    return regime_data
-
-
-def _float_or_default(value, default=0.0) -> float:
-    try:
-        out = float(value)
-        return out if out == out else float(default)
-    except (TypeError, ValueError):
-        return float(default)
-
-
-_BULLISH_REGIMES = {"trending_up", "bullish", "bull", "uptrend", "trend_up", "risk_on"}
-_BEARISH_REGIMES = {
-    "trending_down",
-    "bearish",
-    "bear",
-    "downtrend",
-    "trend_down",
-    "crash",
-    "panic",
-    "risk_off",
-}
-
-
-def _normalise_coin_regime(item: dict) -> str:
-    return str(
-        item.get("regime")
-        or item.get("predicted_regime")
-        or item.get("overall_regime")
-        or ""
-    ).strip().lower()
-
-
-def _direction_from_coin_item(
-    item: dict,
-    *,
-    min_conf: float,
-    min_momentum: float,
-    min_volume_ratio: float,
-) -> str:
-    confidence = _float_or_default(item.get("confidence"), 0.0)
-    if confidence <= 0:
-        confidence = _float_or_default(item.get("regime_confidence"), 0.0)
-    momentum = _float_or_default(item.get("momentum"), 0.0)
-    trend_direction = _float_or_default(item.get("trend_direction"), 0.0)
-    volume_ratio = _float_or_default(item.get("volume_ratio"), 1.0)
-    regime = _normalise_coin_regime(item)
-
-    if confidence < min_conf or volume_ratio < min_volume_ratio:
-        return ""
-    if momentum >= min_momentum or trend_direction >= min_momentum or regime in _BULLISH_REGIMES:
-        return "up"
-    if momentum <= -min_momentum or trend_direction <= -min_momentum or regime in _BEARISH_REGIMES:
-        return "down"
-    return ""
-
-
-def _apply_directional_strategy_guidance(
-    regime_data: dict,
-    *,
-    direction: str,
-    block_side: str,
-    agreeing: list[str],
-    min_agree: int,
-    reason: str,
-) -> dict:
-    guidance = copy.deepcopy(regime_data.get("strategy_guidance", {}) or {})
-    pause = set(guidance.get("pause", []) or [])
-    activate = set(guidance.get("activate", []) or [])
-    if direction == "up":
-        pause.update({"momentum_short", "contrarian", "mean_reversion", "scalping", "short_momentum"})
-        activate.update({"momentum_long", "trend_following", "breakout"})
-    else:
-        pause.update({"momentum_long", "trend_following", "breakout", "contrarian", "mean_reversion", "scalping"})
-        activate.update({"momentum_short", "short_momentum"})
-
-    guidance["pause"] = sorted(pause)
-    guidance["activate"] = sorted(activate)
-    regime_data["strategy_guidance"] = guidance
-    regime_data["countertrend_block_side"] = block_side
-    regime_data["global_momentum_override"] = {
-        "direction": direction,
-        "block_side": block_side,
-        "agreeing_coins": agreeing,
-        "min_agreeing_coins": min_agree,
-        "reason": reason,
-    }
-
-    logger.warning(
-        "  GLOBAL MOMENTUM OVERRIDE: %s across %s -- blocking %s entries (%s)",
-        direction.upper(),
-        ",".join(agreeing),
-        block_side,
-        reason,
-    )
-    return regime_data
-
-
-def _apply_global_momentum_override(container, regime_data: dict) -> dict:
-    """Block countertrend entries when the major coins agree directionally."""
-    if not getattr(config, "GLOBAL_MOMENTUM_OVERRIDE_ENABLED", True):
-        return regime_data
-    if not regime_data or not isinstance(regime_data, dict):
-        return regime_data
-
-    per_coin = regime_data.get("per_coin", {})
-    if not isinstance(per_coin, dict) or not per_coin:
-        return regime_data
-
-    core_coins = [
-        str(coin).upper()
-        for coin in getattr(config, "GLOBAL_MOMENTUM_CORE_COINS", ["BTC", "ETH", "SOL"])
-        if str(coin).strip()
-    ]
-    min_agree = int(getattr(config, "GLOBAL_MOMENTUM_MIN_AGREEING_COINS", 2))
-    min_conf = float(getattr(config, "GLOBAL_MOMENTUM_MIN_CONFIDENCE", 0.55))
-    min_momentum = float(getattr(config, "GLOBAL_MOMENTUM_MIN_MOMENTUM", 0.003))
-    min_volume_ratio = float(getattr(config, "GLOBAL_MOMENTUM_MIN_VOLUME_RATIO", 0.80))
-
-    bullish = []
-    bearish = []
-    for coin in core_coins:
-        item = dict(per_coin.get(coin, {}) or {})
-        if not item:
-            continue
-        item_direction = _direction_from_coin_item(
-            item,
-            min_conf=min_conf,
-            min_momentum=min_momentum,
-            min_volume_ratio=min_volume_ratio,
-        )
-        if item_direction == "up":
-            bullish.append(coin)
-        elif item_direction == "down":
-            bearish.append(coin)
-
-    direction = ""
-    agreeing = []
-    block_side = ""
-    if len(bullish) >= min_agree and len(bullish) > len(bearish):
-        direction = "up"
-        agreeing = bullish
-        block_side = "short"
-    elif len(bearish) >= min_agree and len(bearish) > len(bullish):
-        direction = "down"
-        agreeing = bearish
-        block_side = "long"
-
-    reason = "core_coin_consensus"
-    if not direction and bool(getattr(config, "BTC_MARKET_LEADER_GUARD_ENABLED", True)):
-        leader_coin = str(getattr(config, "BTC_MARKET_LEADER_COIN", "BTC") or "BTC").strip().upper()
-        leader_item = dict(per_coin.get(leader_coin, {}) or {})
-        if leader_item:
-            leader_direction = _direction_from_coin_item(
-                leader_item,
-                min_conf=float(getattr(config, "BTC_MARKET_LEADER_MIN_CONFIDENCE", min_conf)),
-                min_momentum=float(getattr(config, "BTC_MARKET_LEADER_MIN_MOMENTUM", 0.003)),
-                min_volume_ratio=float(
-                    getattr(config, "BTC_MARKET_LEADER_MIN_VOLUME_RATIO", min_volume_ratio)
-                ),
-            )
-            if leader_direction in {"up", "down"}:
-                direction = leader_direction
-                agreeing = [leader_coin]
-                block_side = "short" if leader_direction == "up" else "long"
-                reason = "btc_market_leader"
-
-    if not direction:
-        return regime_data
-
-    regime_data = _apply_directional_strategy_guidance(
-        regime_data,
-        direction=direction,
-        block_side=block_side,
-        agreeing=agreeing,
-        min_agree=min_agree,
-        reason=reason,
-    )
-
-    if (
-        bool(getattr(config, "GLOBAL_MOMENTUM_CLOSE_COUNTERTREND", False))
-        and is_live_trading_active(container)
-        and getattr(container, "live_trader", None)
-    ):
-        try:
-            for pos in get_execution_open_positions(container):
-                coin = str(pos.get("coin") or "").upper()
-                side = str(pos.get("side") or "").strip().lower()
-                if coin and side == block_side:
-                    container.live_trader.close_position(coin)
-                    logger.warning("  GLOBAL MOMENTUM: closed countertrend %s %s", side, coin)
-        except Exception as exc:
-            logger.warning("  Global momentum close-countertrend failed: %s", exc)
 
     return regime_data
 
@@ -870,8 +663,6 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
         if container.event_scanner:
             container.event_scanner.scan_events()
 
-        regime_data = _apply_global_momentum_override(container, regime_data)
-
         # ── Phase 3d4: Regime-Flip Exit (default OFF) ──
         # Closes existing live positions when the bot's regime + forecaster
         # agree that the trade thesis has flipped against them.  Runs AFTER
@@ -922,20 +713,9 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
         # ── Phase 3e: Multi-Exchange Scan ──
         cross_venue_data, funding_arbs = _run_multi_exchange_scan(container)
 
-        # ── Phase 4: Paper Trading (regime-aware) ──
-        logger.info("Phase 4: Paper Trading (regime-aware)")
+        # ── Phase 4: Paper Trading ──
+        logger.info("Phase 4: Paper Trading")
         top_strategies = container.scorer.get_top_strategies() if container.scorer else []
-
-        # Regime-aware filtering
-        if regime_data and container.regime_strategy_filter:
-            try:
-                top_strategies = container.regime_strategy_filter.filter(top_strategies, regime_data)
-            except Exception:
-                if container.regime_detector:
-                    top_strategies = container.regime_detector.filter_strategies_by_regime(
-                        top_strategies, regime_data
-                    )
-            logger.info("  Post-regime filter: %d strategies active", len(top_strategies))
 
         # Signal processing
         if container.signal_processor:
@@ -1087,7 +867,7 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
             executed = container.paper_trader.execute_strategy_signals(
                 top_strategies, exchange_agg=container.exchange_agg,
                 options_scanner=container.options_scanner,
-                regime_data=regime_data, arena=container.arena,
+                regime_data=regime_data,
                 execution_open_positions=open_trades,
             )
             logger.info("  Executed %d new paper trades", len(executed))

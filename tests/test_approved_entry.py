@@ -158,18 +158,14 @@ class Volume:
 
 
 @pytest.mark.parametrize("bias, score, confirmed, confidence", [
-    (None, 0, None, 0.8), ("neutral", 0.05, None, 0.8), ("bullish", 0.2, True, 0.8), ("bearish", -0.2, False, 0.6),
-    ("bearish", -0.4, None, None),
+    (None, 0, None, 0.8), ("neutral", 0.05, None, 0.8), ("bullish", 0.2, True, 0.8), ("bearish", -0.4, False, 0.8),
 ])
-def test_missing_volume_data_costs_no_confidence(paper, bias, score, confirmed, confidence):
-    """Without data the confidence lost a quarter and the trade still counted as confirmed by volume."""
+def test_what_other_exchanges_do_is_noted_but_refuses_nothing(paper, bias, score, confirmed, confidence):
+    """Entries it spoke against did as well as the others.  Without data the trade counted as confirmed."""
     trader = PaperTrader()
     paper.setattr(trader.rotation_manager, "decide", lambda *a, **k: RotationDecision("open", "test", 0.8))
     paper.setattr(config, "TRADE_QUALITY_FEE_EV_GATE_ENABLED", False)
     trader.execute_strategy_signals([strategy()], regime_data={}, exchange_agg=Volume(bias, score))
-    if confidence is None:
-        assert db.get_open_paper_trades() == []
-        return
     _, meta = opened()
     assert meta["confidence"] == pytest.approx(confidence) and meta["volume_confirmed"] is confirmed
 

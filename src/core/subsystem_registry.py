@@ -41,10 +41,10 @@ FULL_PROFILE = FUNDABLE_CORE | {
     "copy_trader", "live_trader", "options_flow", "polymarket",
     "predictive_forecaster", "xgboost_forecaster", "alpha_pipeline", "multi_scanner", "event_scanner",
     "kelly_sizer", "trade_memory", "calibration",
-    "llm_filter", "risk_policy_engine", "signal_processor", "arena_incubator", "decision_engine",
+    "llm_filter", "risk_policy_engine", "signal_processor", "decision_engine",
     "alpha_arena", "position_monitor", "dashboard", "telegram",
     "cross_venue_hedger", "shadow_tracker", "adaptive_bot_detector",
-    "regime_strategy_filter", "exchange_aggregator",
+    "exchange_aggregator",
     "lstm_agent", "rl_sizer", "whale_scanner",
 }
 
@@ -55,7 +55,7 @@ FULL_PROFILE = FUNDABLE_CORE | {
 #   - DROPS heavy / ML / live-execution / discovery: alpha_pipeline,
 #     lstm_agent, xgboost_forecaster, rl_sizer, live_trader, copy_trader,
 #     llm_filter, position_monitor, dashboard, telegram, discovery,
-#     arena_incubator, alpha_arena.
+#     alpha_arena.
 #   - The harness then OVERWRITES these container slots with neutral stub
 #     subsystems (see src/backtest/replay/stub_subsystems.py):
 #     polymarket, options_flow, event_scanner,
@@ -71,7 +71,7 @@ REPLAY_PROFILE = {
     "copy_trader",
     "regime_detector", "feature_engine", "agent_scorer",
     "decision_engine", "signal_processor", "risk_policy_engine",
-    "kelly_sizer", "trade_memory", "calibration", "regime_strategy_filter",
+    "kelly_sizer", "trade_memory", "calibration",
     "shadow_tracker",
     # Stub-target slots (built minimally; harness will overwrite):
     "polymarket", "options_flow", "event_scanner",
@@ -118,11 +118,9 @@ class SubsystemContainer:
     llm_filter: Any = None
     risk_policy_engine: Any = None
     signal_processor: Any = None
-    arena_incubator: Any = None
     decision_engine: Any = None
     arena: Any = None
     adaptive_bot_detector: Any = None
-    regime_strategy_filter: Any = None
     lstm_agent: Any = None
     rl_sizer: Any = None
     whale_scanner: Any = None
@@ -405,6 +403,7 @@ def build_subsystems(
         "decision_firewall",
         lambda: DecisionFirewall({
             "forecaster": c.predictive_forecaster,
+            "coin_phase": getattr(c.regime_detector, "detect_regime", None),
             "agent_scorer": c.agent_scorer,
             "event_scanner": c.event_scanner,
             "event_risk_enabled": bool(getattr(_fw_cfg, "EVENT_RISK_ENABLED", True)),
@@ -496,9 +495,6 @@ def build_subsystems(
             "short_hardening_market_adaptive_override_enabled": bool(
                 getattr(_fw_cfg, "SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED", True)
             ),
-            "short_hardening_market_adaptive_min_momentum": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM", 0.003)
-            ),
             "short_hardening_market_adaptive_scoped_size_multiplier": float(
                 getattr(_fw_cfg, "SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER", 0.25)
             ),
@@ -532,12 +528,6 @@ def build_subsystems(
             "options_flow_read_min_conviction": float(
                 getattr(_fw_cfg, "FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION", 0.70)
             ),
-            "options_flow_override_max_regime_conf": float(
-                getattr(_fw_cfg, "FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF", 0.85)
-            ),
-            "forecaster_synthetic_weight": float(
-                getattr(_fw_cfg, "FIREWALL_FORECASTER_SYNTHETIC_WEIGHT", 0.5)
-            ),
             "cooldown_seconds": int(getattr(_fw_cfg, "FIREWALL_COIN_COOLDOWN_SECONDS", 180)),
             "same_side_cooldown_seconds": int(
                 getattr(_fw_cfg, "FIREWALL_SAME_SIDE_COOLDOWN_SECONDS", 900)
@@ -553,9 +543,6 @@ def build_subsystems(
             ),
             "entry_location_filter_enabled": bool(
                 getattr(_fw_cfg, "FIREWALL_ENTRY_LOCATION_FILTER_ENABLED", True)
-            ),
-            "entry_max_atr_extension": float(
-                getattr(_fw_cfg, "FIREWALL_ENTRY_MAX_ATR_EXTENSION", 1.8)
             ),
             "entry_max_price_extension_pct": float(
                 getattr(_fw_cfg, "FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.035)
@@ -739,13 +726,20 @@ def build_subsystems(
         )
 
     if "signal_processor" in profile:
-        from src.signals.signal_processor import SignalProcessor, ArenaIncubator
-        c.signal_processor = _safe_init("signal_processor", SignalProcessor, health)
-        c.arena_incubator = _safe_init("arena_incubator", ArenaIncubator, health, affects_trading=False)
+        from src.signals.signal_processor import SignalProcessor
+        c.signal_processor = _safe_init(
+            "signal_processor",
+            lambda: SignalProcessor({"coin_phase": getattr(c.regime_detector, "detect_regime", None)}),
+            health,
+        )
 
     if "decision_engine" in profile:
         from src.signals.decision_engine import DecisionEngine
-        c.decision_engine = _safe_init("decision_engine", DecisionEngine, health)
+        c.decision_engine = _safe_init(
+            "decision_engine",
+            lambda: DecisionEngine({"coin_phase": getattr(c.regime_detector, "detect_regime", None)}),
+            health,
+        )
 
     if "alpha_arena" in profile:
         from src.signals.alpha_arena import AlphaArena
@@ -974,12 +968,6 @@ def build_subsystems(
             "adaptive_bot_detector", AdaptiveBotDetector, health, affects_trading=False,
         )
 
-    if "regime_strategy_filter" in profile:
-        from src.analysis.regime_strategy_filter import RegimeStrategyFilter
-        c.regime_strategy_filter = _safe_init(
-            "regime_strategy_filter", RegimeStrategyFilter, health,
-        )
-
     # ─── Position monitor (WebSocket) ─────────────────────────
     # The fast cycle tells it which wallets to follow.
     if "position_monitor" in profile and c.copy_trader:
@@ -1015,7 +1003,6 @@ def build_subsystems(
                 calibration=c.calibration,
                 llm_filter=c.llm_filter,
                 signal_processor=c.signal_processor,
-                arena_incubator=c.arena_incubator,
                 decision_engine=c.decision_engine,
                 multi_scanner=c.multi_scanner,
                 event_scanner=c.event_scanner,
@@ -1092,7 +1079,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "llm_filter":             "llm_filter",
     "risk_policy_engine":     "risk_policy_engine",
     "signal_processor":       "signal_processor",
-    "arena_incubator":        "arena_incubator",
     "decision_engine":        "decision_engine",
     "arena":                  "alpha_arena",
     "options_scanner":        "options_flow",
@@ -1107,7 +1093,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "cross_venue_hedger":     "cross_venue_hedger",
     "shadow_tracker":         "shadow_tracker",
     "adaptive_bot_detector":  "adaptive_bot_detector",
-    "regime_strategy_filter": "regime_strategy_filter",
     "position_monitor":       "position_monitor",
     "lstm_agent":             "lstm_agent",
     "rl_sizer":               "rl_sizer",

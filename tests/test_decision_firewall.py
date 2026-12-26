@@ -136,67 +136,74 @@ def test_regime_size_modifier_scales_size_and_position_pct(mock_db):
     assert signal.position_pct == pytest.approx(0.04)
 
 
-@patch("src.signals.decision_firewall.db")
-def test_regime_disagreement_blocks_countertrend_side(mock_db):
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 1000000}
-    mock_db.audit_log = MagicMock()
+def _own(phase, sure=0.74, coin="BTC", whole="ranging", **more):
+    """The market phase of one coin, whatever the market as a whole does."""
+    return {"overall_regime": whole, "overall_confidence": 0.9, "per_coin": {coin: {"regime": phase, "confidence": sure}}, **more}
 
+
+def _judge(signal, regime_data, **cfg):
+    """The whole firewall without the parts that need prices or money."""
     from src.signals.decision_firewall import DecisionFirewall
 
-    fw = DecisionFirewall({
-        "enable_predictive_derisk": False,
-        "funding_risk_enabled": False,
-        "cooldown_seconds": 0,
-        "same_side_cooldown_seconds": 0,
-    })
-    signal = MockSignal(side_val="short", confidence=0.8, strategy_type="options_momentum")
-
-    passed, reason = fw.validate(
-        signal,
-        regime_data={
-            "overall_regime": "volatile",
-            "detector_regime": "trending_up",
-            "forecaster_regime": "crash",
-            "countertrend_block_side": "short",
-            "strategy_guidance": {"size_modifier": 1.0, "pause": [], "activate": []},
-        },
-        open_positions=[],
-        account_balance=1000000,
-    )
-
-    assert passed is False
-    assert "countertrend" in reason.lower()
+    fw = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False, "cooldown_seconds": 0,
+                           "same_side_cooldown_seconds": 0, **cfg})
+    with patch("src.signals.decision_firewall.db") as mock_db:
+        mock_db.get_open_paper_trades.return_value = []
+        mock_db.get_paper_account.return_value = {"balance": 1000000}
+        mock_db.get_paper_trade_history.return_value = []
+        mock_db.audit_log = MagicMock()
+        return fw.validate(signal, regime_data=regime_data, open_positions=[], account_balance=1000000)
 
 
-@patch("src.signals.decision_firewall.db")
-def test_market_side_guard_blocks_longs_in_bearish_regime(mock_db):
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 1000000}
-    mock_db.audit_log = MagicMock()
+@pytest.mark.parametrize("side, phase, whole, allowed", [
+    ("long", "trending_down", "trending_up", False), ("short", "trending_up", "trending_down", False),
+    # The market as a whole refuses nothing: coins without a trend of their own did not follow it.
+    ("long", "ranging", "trending_down", True), ("short", "ranging", "trending_up", True),
+    ("long", "trending_up", "trending_down", True), ("short", "trending_down", "trending_up", True),
+])
+def test_only_the_coins_own_trend_speaks_against_a_side(side, phase, whole, allowed):
+    signal = MockSignal(side_val=side, confidence=0.8)
+    passed, reason = _judge(signal, _own(phase, whole=whole))
+    assert passed is allowed, reason
+    assert signal.context["market_side_alignment"]["regime"] == phase
+    if not allowed:
+        assert reason == f"Current market read blocks {side}: BTC is {phase} (74% sure)"
 
-    from src.signals.decision_firewall import DecisionFirewall
 
-    fw = DecisionFirewall({
-        "enable_predictive_derisk": False,
-        "funding_risk_enabled": False,
-        "cooldown_seconds": 0,
-        "same_side_cooldown_seconds": 0,
-        "market_side_guard_enabled": True,
-        "market_side_guard_min_confidence": 0.60,
-    })
-    signal = MockSignal(side_val="long", confidence=0.8, strategy_type="momentum_long")
+def test_an_unsure_trend_refuses_nothing():
+    assert _judge(MockSignal(side_val="long"), _own("trending_down", sure=0.55))[0] is True
 
-    passed, reason = fw.validate(
-        signal,
-        regime_data={"overall_regime": "bearish", "overall_confidence": 0.74},
-        open_positions=[],
-        account_balance=1000000,
-    )
 
-    assert passed is False
-    assert "blocks long" in reason.lower()
-    assert signal.context["market_side_alignment"]["direction"] == "short"
+def test_the_phase_of_a_coin_outside_the_market_view_is_asked_for():
+    asked = []
+    def detect(coin):
+        asked.append(coin)
+        return {"regime": "trending_up", "confidence": 0.9}
+
+    passed, reason = _judge(MockSignal(coin="PENDLE", side_val="short"), _own("trending_down"), coin_phase=detect)
+    assert (passed, set(asked)) == (False, {"PENDLE"}) and "PENDLE is trending_up" in reason
+
+
+@pytest.mark.parametrize("price, allowed", [(95, True), (98, False)])
+def test_a_long_after_a_steep_fall_may_go_against_the_trend(price, allowed):
+    """More than 3.5% below the 20-hour average, longs did better than all others; a little below, worse."""
+    signal = MockSignal(side_val="long", entry_price=price, strategy_type="mean_reversion",
+                        context={"features": {"average_price": 100.0}})
+    passed, reason = _judge(signal, _own("trending_down"))
+    assert passed is allowed, reason
+
+
+@pytest.mark.parametrize("kind, side, phase, sure, allowed", [
+    ("breakout", "long", "ranging", 0.80, False), ("trend_following", "long", "ranging", 0.80, False),
+    ("momentum_long", "long", "ranging", 0.80, False), ("mean_reversion", "short", "ranging", 0.80, True),
+    ("mean_reversion", "long", "trending_up", 0.80, False), ("breakout", "long", "trending_up", 0.80, True),
+    ("concentrated_bet", "long", "trending_up", 0.80, True), ("breakout", "long", "ranging", 0.40, True),
+])
+def test_a_strategy_rests_by_the_phase_of_its_coin(kind, side, phase, sure, allowed):
+    """The market as a whole trends up here.  That neither lets a strategy trade nor makes it rest."""
+    passed, reason = _judge(MockSignal(side_val=side, strategy_type=kind), _own(phase, sure=sure, whole="trending_up"))
+    assert passed is allowed, reason
+    assert passed or reason == f"Regime pauses {kind}: BTC is {phase} (conf {sure:.0%})"
 
 
 def _msg_guard_fw(**extra):
@@ -211,98 +218,29 @@ def _msg_guard_fw(**extra):
     return DecisionFirewall(cfg)
 
 
-def _of_signal(side_val, confidence):
-    s = MockSignal(side_val=side_val, confidence=confidence,
-                    strategy_type="options")
-    s.source = "options_flow"
-    return s
+@pytest.mark.parametrize("side, phase", [("long", "trending_down"), ("short", "trending_up")])
+@pytest.mark.parametrize("conviction, allowed", [(1.0, True), (0.5, False)])
+def test_a_clear_lean_of_options_traders_may_go_against_the_trend(side, phase, conviction, allowed):
+    signal = MockSignal(side_val=side, confidence=conviction, strategy_type="options")
+    signal.source = "options_flow"
+    ok, reason = _msg_guard_fw()._apply_market_side_guard(signal, side, regime_data=_own(phase))
+    assert ok is allowed, reason
+    if allowed:
+        assert signal.context["market_side_alignment"]["source"] == "options_flow"
+    else:
+        assert f"blocks {side}" in reason
 
 
-def test_options_flow_long_overrides_moderate_downtrend():
-    """The bug: bullish options-flow LONG was vetoed by a lone
-    trending_down@74% read. Strong conviction must now satisfy the guard."""
-    fw = _msg_guard_fw()
-    sig = _of_signal("long", 1.0)  # 100% conviction
-    ok, reason = fw._apply_market_side_guard(
-        sig, "long",
-        regime_data={"overall_regime": "trending_down", "overall_confidence": 0.74},
-    )
-    assert ok is True, reason
-    assert sig.context["market_side_alignment"]["source"] == "options_flow"
-
-
-def test_options_flow_long_still_blocked_by_confirmed_crash():
-    """Crash carve-out: one bullish print must NOT buy a confirmed crash."""
-    fw = _msg_guard_fw()
-    sig = _of_signal("long", 1.0)
-    ok, reason = fw._apply_market_side_guard(
-        sig, "long",
-        regime_data={"overall_regime": "crash", "overall_confidence": 0.90},
-    )
-    assert ok is False
-    assert "blocks long" in reason.lower()
-
-
-def test_low_conviction_options_flow_does_not_override():
-    """Below the conviction floor (0.70) options flow is not a market read."""
-    fw = _msg_guard_fw()
-    sig = _of_signal("long", 0.50)
-    ok, reason = fw._apply_market_side_guard(
-        sig, "long",
-        regime_data={"overall_regime": "trending_down", "overall_confidence": 0.74},
-    )
-    assert ok is False
-    assert "blocks long" in reason.lower()
-
-
-def test_bearish_options_flow_short_overrides_uptrend():
-    """Symmetry: a strong bearish print isn't vetoed by an uptrend read."""
-    fw = _msg_guard_fw()
-    sig = _of_signal("short", 1.0)
-    ok, reason = fw._apply_market_side_guard(
-        sig, "short",
-        regime_data={"overall_regime": "trending_up", "overall_confidence": 0.74},
-    )
-    assert ok is True, reason
-
-
-def test_synthetic_forecaster_now_contributes_when_weighted():
-    """Synthetic warm-start forecaster is no longer discarded outright:
-    weighted >0 it can align a counter-regime entry; weight 0 reverts."""
-    rd = {
-        "overall_regime": "trending_down", "overall_confidence": 0.74,
-        "forecaster_regime": "trending_up", "forecaster_confidence": 1.0,
-        "forecaster_synthetic_warm_start": True,
-    }
-    sig = MockSignal(side_val="long", confidence=0.8, strategy_type="momentum")
-
-    fw_on = _msg_guard_fw(
-        short_hardening_block_override_min_regime_confidence=0.40,
-        forecaster_synthetic_weight=0.5,
-    )
-    ok_on, _ = fw_on._apply_market_side_guard(sig, "long", regime_data=dict(rd))
-    assert ok_on is True  # 1.0 * 0.5 = 0.5 >= 0.40 -> aligns the long
-
-    fw_off = _msg_guard_fw(
-        short_hardening_block_override_min_regime_confidence=0.40,
-        forecaster_synthetic_weight=0.0,
-    )
-    ok_off, reason_off = fw_off._apply_market_side_guard(
-        sig, "long", regime_data=dict(rd))
-    assert ok_off is False and "blocks long" in reason_off.lower()
-
-
-def test_non_options_signal_market_guard_unchanged():
-    """Regression: a non-options signal still blocked by a strong opposite
-    regime read (existing market-side-guard behavior preserved)."""
-    fw = _msg_guard_fw()
-    sig = MockSignal(side_val="long", confidence=0.8, strategy_type="momentum_long")
-    ok, reason = fw._apply_market_side_guard(
-        sig, "long",
-        regime_data={"overall_regime": "trending_down", "overall_confidence": 0.74},
-    )
-    assert ok is False
-    assert "blocks long" in reason.lower()
+@pytest.mark.parametrize("source", ["test", "options_flow"])
+@pytest.mark.parametrize("side, allowed", [("long", False), ("short", True)])
+def test_a_forecast_crash_lets_no_new_longs_in(side, allowed, source):
+    """It also paused every strategy of the phase, and stopped shorts while the market still went up."""
+    signal = MockSignal(side_val=side, confidence=1.0, strategy_type="breakout")
+    signal.source = source
+    passed, reason = _judge(signal, _own("volatile", sure=0.3, regime_override="forecaster_crash",
+                                         detector_regime="trending_up", forecaster_confidence=0.8))
+    assert passed is allowed, reason
+    assert passed or reason == "Forecast crash blocks long entries (detector=trending_up, forecaster 80% sure)"
 
 
 @patch("src.signals.decision_firewall.db")
@@ -525,34 +463,49 @@ def test_firewall_allows_losing_scale_in_with_new_information(mock_db):
     assert reason == "approved"
 
 
+@pytest.mark.parametrize("side, price, allowed", [
+    ("short", 95, False), ("short", 97, True), ("short", 105, True), ("long", 105, True), ("long", 95, True),
+])
 @patch("src.signals.decision_firewall.db")
-def test_firewall_rejects_chasing_extended_entry_location(mock_db):
+def test_no_short_far_below_the_20_hour_average(mock_db, side, price, allowed):
+    """After such a fall prices rather recover; a long far above the average did better than other longs."""
     mock_db.get_open_paper_trades.return_value = []
     mock_db.get_paper_account.return_value = {"balance": 1000000}
     mock_db.audit_log = MagicMock()
 
     from src.signals.decision_firewall import DecisionFirewall
 
-    fw = DecisionFirewall(
-        {
-            "entry_location_filter_enabled": True,
-            "entry_max_price_extension_pct": 0.03,
-            "entry_max_atr_extension": 1.5,
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-        }
-    )
-    signal = MockSignal(
-        coin="BTC",
-        side_val="long",
-        context={"distance_from_vwap_pct": 0.05, "atr_pct": 0.01},
-    )
+    fw = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False})
+    signal = MockSignal(coin="BTC", side_val=side, entry_price=price, context={"features": {"average_price": 100.0}})
 
     passed, reason = fw.validate(signal)
 
-    assert passed is False
-    assert "entry too extended" in reason.lower()
-    assert fw.get_stats()["rejected_entry_location"] == 1
+    assert passed is allowed, reason
+    assert fw.get_stats()["rejected_entry_location"] == (0 if allowed else 1)
+    if not allowed:
+        assert reason == "Entry too extended for short: 5.0% below the 20-hour average"
+
+
+@pytest.mark.parametrize("phase, blocked", [
+    ("ranging", None), ("low_liquidity", None), ("unknown", None), ("trending_up", "short"), ("trending_down", "long"),
+])
+@pytest.mark.parametrize("move", [0.02, -0.02])
+@patch("src.signals.decision_firewall.db")
+def test_only_a_trend_speaks_against_a_side(mock_db, phase, blocked, move):
+    """"91% sure that there is no trend" was read as "91% sure that it goes up" after a move of 0.3%."""
+    mock_db.get_open_paper_trades.return_value = []
+    mock_db.get_paper_account.return_value = {"balance": 1000000}
+    mock_db.audit_log = MagicMock()
+
+    from src.signals.decision_firewall import DecisionFirewall
+
+    market = {"overall_regime": "ranging", "overall_confidence": 0.7,
+              "per_coin": {"ETH": {"regime": phase, "confidence": 0.91, "momentum": move, "trend_direction": move}}}
+    for side in ("long", "short"):
+        fw = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False})
+        passed, reason = fw.validate(MockSignal(coin="ETH", side_val=side), regime_data=market)
+        assert passed is (side != blocked), reason
+        assert passed or f"current market read blocks {side}" in reason.lower()
 
 
 @patch("src.signals.decision_firewall.db")
@@ -973,7 +926,7 @@ def test_firewall_allows_high_confidence_shorts_in_bearish_regime(mock_db):
 
     passed, reason = fw.validate(
         signal,
-        regime_data={"overall_regime": "trending_down", "overall_confidence": 0.75},
+        regime_data=_own("trending_down", sure=0.75),
     )
 
     assert passed is True

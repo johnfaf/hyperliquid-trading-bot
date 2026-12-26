@@ -112,18 +112,6 @@ def test_copy_trader_rotation_prescreen_bypasses_capacity(monkeypatch):
     assert closed == [(1, "rotation_out:BTC")]
 
 
-def test_copy_trader_crash_weight_preserves_strong_signal_above_firewall_floor():
-    class CrashForecaster:
-        def predict_regime(self, coin):
-            return {"regime": "crash"}
-
-    trader = CopyTrader(regime_forecaster=CrashForecaster())
-    weighted = trader._apply_regime_weight({"confidence": 0.9}, "BTC")
-
-    assert weighted["confidence"] == pytest.approx(0.54)
-    assert weighted["confidence"] >= getattr(config, "FIREWALL_MIN_CONFIDENCE", 0.45)
-
-
 def test_copy_trader_execution_cap_does_not_starve_after_rejected_candidate(monkeypatch):
     monkeypatch.setattr(config, "COPY_TRADER_ENABLED", True, raising=False)
     monkeypatch.setattr(config, "COPY_TRADER_MAX_CONCURRENT_TRADES", 5, raising=False)

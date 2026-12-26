@@ -20,11 +20,8 @@ fast pre-filter.  Only signals that pass rules are sent to Claude for
 deeper reasoning.  This keeps API costs low (~1 call per surviving signal).
 
 Filter checks (rule-based):
-  1. Regime contradiction — signal opposes current regime
-  2. Memory warning — similar past trades lost money
-  3. Multi-signal conflict — different sources disagree
-  4. Exhaustion trap — signal is chasing an already-extended move
-  5. Risk cluster — too many positions in correlated assets
+  1. Multi-signal conflict — different sources disagree
+  2. Risk cluster — too many positions in correlated assets
 """
 import logging
 import os
@@ -34,19 +31,7 @@ from typing import Dict, Optional, Tuple
 
 from src.data import signal_log
 
-try:
-    import config as _config
-except Exception:  # pragma: no cover - config always importable in app
-    _config = None
-
 logger = logging.getLogger(__name__)
-
-
-def _cfg_default(name: str, fallback):
-    """Read an env-backed default from the config module if present."""
-    if _config is None:
-        return fallback
-    return getattr(_config, name, fallback)
 
 
 class LLMFilter:
@@ -62,33 +47,9 @@ class LLMFilter:
         cfg = config or {}
 
         # Enable/disable individual checks
-        self.check_regime = cfg.get("check_regime", True)
         self.check_conflicts = cfg.get("check_conflicts", True)
-        self.check_exhaustion = cfg.get("check_exhaustion", True)
         self.check_correlation = cfg.get("check_correlation", True)
 
-        # Thresholds
-        self.exhaustion_rsi_long = cfg.get("exhaustion_rsi_long", 78)  # Don't long above this RSI
-        self.exhaustion_rsi_short = cfg.get("exhaustion_rsi_short", 22)  # Don't short below this RSI
-        # Regime-aware exhaustion. The exhaustion-trap guard protects
-        # against shorting an oversold *bounce* / longing an overbought
-        # *fade* -- a real risk in ranging / volatile / contra-regime
-        # contexts. But in a CONFIRMED strong trend it inverts: a short
-        # into RSI<22 while regime==TRENDING_DOWN is trend *continuation*
-        # (oversold stays oversold in strong downtrends), not exhaustion.
-        # A blanket hard block there makes the highest-conviction setup
-        # impossible (observed: pass_rate 4%, 0 orders for hours while
-        # the bot wanted to short a trending_down market). When the
-        # trade is trend-aligned we de-risk (confidence haircut) instead
-        # of hard-blocking; non-aligned contexts keep the hard block.
-        self.exhaustion_regime_aware = bool(cfg.get(
-            "exhaustion_regime_aware",
-            _cfg_default("LLM_EXHAUSTION_REGIME_AWARE", True),
-        ))
-        self.exhaustion_trend_aligned_conf_mult = float(cfg.get(
-            "exhaustion_trend_aligned_conf_mult",
-            _cfg_default("LLM_EXHAUSTION_TREND_ALIGNED_CONF_MULT", 0.85),
-        ))
         self.max_correlated_positions = cfg.get("max_correlated_positions", 3)
 
         # Correlated asset groups
@@ -118,9 +79,6 @@ class LLMFilter:
         self.stats = {
             "total_filtered": 0,
             "passed": 0,
-            "blocked_regime": 0,
-            "blocked_conflict": 0,
-            "blocked_exhaustion": 0,
             "blocked_correlation": 0,
             "blocked_llm": 0,
             "llm_calls": 0,
@@ -210,29 +168,10 @@ class LLMFilter:
         coin = signal.get("coin", "")
         side = signal.get("side", "")
         confidence = signal.get("confidence", 0.5)
-        features = signal.get("features", {})
 
         reasons = []
 
-        # Resolve regime once -- both the regime-contradiction check and
-        # the regime-aware exhaustion check below need it, and Check 3
-        # must work even if check_regime is disabled.
-        regime_data = context.get("regime_data", {}) or {}
-        regime = str(regime_data.get("overall_regime", "") or "").upper()
-
-        # ─── Check 1: Regime Contradiction ───────────────────────
-        if self.check_regime:
-            if regime == "TRENDING_UP" and side == "short":
-                confidence *= 0.6
-                reasons.append("contra-regime: shorting in TRENDING_UP")
-            elif regime == "TRENDING_DOWN" and side == "long":
-                confidence *= 0.6
-                reasons.append("contra-regime: longing in TRENDING_DOWN")
-            elif regime == "VOLATILE":
-                confidence *= 0.8
-                reasons.append("volatile regime: reduced confidence")
-
-        # ─── Check 2: Multi-Signal Conflict ──────────────────────
+        # ─── Check 1: Multi-Signal Conflict ──────────────────────
         if self.check_conflicts:
             all_signals = context.get("all_signals", [])
             opposing = [
@@ -243,49 +182,7 @@ class LLMFilter:
                 confidence *= 0.7
                 reasons.append(f"signal conflict: {len(opposing)} opposing signals for {coin}")
 
-        # ─── Check 3: Exhaustion Trap ────────────────────────────
-        if self.check_exhaustion:
-            rsi = features.get("rsi", 50)
-            bb_pos = features.get("bollinger_position", 0)
-            # Trade is trend-aligned when its direction matches a
-            # confirmed trend regime -> the "exhaustion" RSI extreme is
-            # trend continuation, not a reversal trap.
-            trend_aligned_short = side == "short" and regime == "TRENDING_DOWN"
-            trend_aligned_long = side == "long" and regime == "TRENDING_UP"
-
-            if side == "long" and rsi > self.exhaustion_rsi_long:
-                if self.exhaustion_regime_aware and trend_aligned_long:
-                    confidence *= self.exhaustion_trend_aligned_conf_mult
-                    reasons.append(
-                        f"extended-but-trend-aligned long "
-                        f"(RSI={rsi:.0f}>{self.exhaustion_rsi_long}, "
-                        f"TRENDING_UP): de-risk not block"
-                    )
-                else:
-                    self.stats["blocked_exhaustion"] += 1
-                    return False, 0, f"Exhaustion block: longing with RSI={rsi:.0f} (>{self.exhaustion_rsi_long})"
-
-            if side == "short" and rsi < self.exhaustion_rsi_short:
-                if self.exhaustion_regime_aware and trend_aligned_short:
-                    confidence *= self.exhaustion_trend_aligned_conf_mult
-                    reasons.append(
-                        f"extended-but-trend-aligned short "
-                        f"(RSI={rsi:.0f}<{self.exhaustion_rsi_short}, "
-                        f"TRENDING_DOWN): de-risk not block"
-                    )
-                else:
-                    self.stats["blocked_exhaustion"] += 1
-                    return False, 0, f"Exhaustion block: shorting with RSI={rsi:.0f} (<{self.exhaustion_rsi_short})"
-
-            # Bollinger extreme warning
-            if side == "long" and bb_pos > 0.9:
-                confidence *= 0.75
-                reasons.append(f"near upper Bollinger (pos={bb_pos:.2f})")
-            elif side == "short" and bb_pos < -0.9:
-                confidence *= 0.75
-                reasons.append(f"near lower Bollinger (pos={bb_pos:.2f})")
-
-        # ─── Check 4: Correlation Cluster ────────────────────────
+        # ─── Check 2: Correlation Cluster ────────────────────────
         if self.check_correlation:
             open_positions = context.get("open_positions", [])
             coin_group = self._get_correlation_group(coin)

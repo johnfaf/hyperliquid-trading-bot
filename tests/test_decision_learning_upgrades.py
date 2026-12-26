@@ -128,8 +128,6 @@ def test_decision_snapshot_records_why_entered_metadata(monkeypatch):
         regime_data={
             "overall_regime": "bearish",
             "overall_confidence": 0.74,
-            "countertrend_block_side": "long",
-            "global_momentum_override": {"reason": "btc_market_leader"},
             "per_coin": {"BTC": {"regime": "crash", "confidence": 0.72}},
         },
         final_status="firewall_validation",
@@ -144,7 +142,6 @@ def test_decision_snapshot_records_why_entered_metadata(monkeypatch):
 
     assert metadata["why_entered"]["strategy_type"] == "momentum_long"
     assert metadata["market_read"]["overall_regime"] == "bearish"
-    assert metadata["market_read"]["global_momentum_override"]["reason"] == "btc_market_leader"
     assert metadata["market_read"]["market_side_alignment"]["direction"] == "short"
 
 

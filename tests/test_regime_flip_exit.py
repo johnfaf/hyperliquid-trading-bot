@@ -120,9 +120,7 @@ def _stub_old_paper_trade(monkeypatch):
     ({"direction": "DOWN"}, "down"),
     ({"regime": "trending_up"}, "up"),
     ({"regime": "crash"}, "down"),
-    ({"momentum": 0.05}, "up"),
-    ({"momentum": -0.05}, "down"),
-    ({"momentum": 0.005}, ""),     # below noise floor
+    ({"regime": "ranging", "momentum": 0.05}, ""),  # only a trend has a direction
     ({}, ""),
     ({"direction": ""}, ""),
 ])

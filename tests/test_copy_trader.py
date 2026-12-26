@@ -2,7 +2,7 @@
 Tests for CopyTrader — V2 copy trading engine.
 Covers:
   - Confidence model (_calculate_signal_confidence)
-  - Regime weighting (_apply_regime_weight)
+  - A forecast against the copy (_forecast_against)
   - Metadata deduplication (_build_trade_metadata)
   - Position cache TTL eviction (scan_top_traders)
   - Silent risk policy failure handling (_resolve_copy_trade_risk)
@@ -11,6 +11,8 @@ import logging
 import time
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -18,9 +20,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from src.trading.copy_trader import (
     CopyTrader,
     _SIGNAL_CONFIDENCE_MODEL,
-    _CRASH_COPY_CONFIDENCE_MULTIPLIER,
-    _NEUTRAL_COPY_CONFIDENCE_MULTIPLIER,
-    _BULLISH_COPY_CONFIDENCE_MULTIPLIER,
     _POSITION_CACHE_TTL_SECONDS,
 )
 
@@ -68,166 +67,36 @@ class TestCalculateSignalConfidence:
         assert conf <= _SIGNAL_CONFIDENCE_MODEL["copy_open"]["max"] + 1e-6
 
 
-# ─── Regime weighting ────────────────────────────────────────────
+# ─── A forecast against the copy ─────────────────────────────────
 
-class TestApplyRegimeWeight:
-    def _make_trader(self):
-        ct = CopyTrader()
-        ct.regime_forecaster = MagicMock()
-        return ct
+class TestForecastAgainst:
+    @pytest.mark.parametrize("side, forecast, refused", [
+        ("long", {"regime": "crash", "confidence": 0.9}, "forecaster_crash_blocks_long:0.90"),
+        ("short", {"regime": "bullish", "confidence": 0.6}, "forecaster_bullish_blocks_short:0.60"),
+        ("short", {"regime": "crash", "confidence": 0.9}, ""),       # speaks for it
+        ("long", {"regime": "neutral", "confidence": 0.9}, ""),      # speaks for no side
+        ("long", {"regime": "crash", "confidence": 0.5}, ""),        # not sure enough
+        ("long", {"regime": "crash"}, ""),
+        ("long", {}, ""),
+        # Learned from made-up prices.  It used to hold every copy at the same confidence, whoever was copied.
+        ("long", {"regime": "crash", "confidence": 0.9, "synthetic_warm_start": True}, ""),
+    ])
+    def test_only_a_sure_forecast_from_real_prices_refuses_a_copy(self, side, forecast, refused):
+        trader = CopyTrader()
+        trader.regime_forecaster = MagicMock()
+        trader.regime_forecaster.predict_regime.return_value = forecast
+        signal = {"coin": "BTC", "side": side, "confidence": 0.80}
+        assert trader._forecast_against(signal) == refused
+        assert signal["confidence"] == 0.80
 
-    def test_crash_reduces_confidence(self):
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {"regime": "crash"}
-        signal = {"confidence": 0.80}
-        result = ct._apply_regime_weight(signal, "BTC")
-        expected = 0.80 * _CRASH_COPY_CONFIDENCE_MULTIPLIER
-        assert abs(result["confidence"] - expected) < 0.001
+    def test_without_a_forecaster_nothing_is_refused(self):
+        assert CopyTrader()._forecast_against({"coin": "BTC", "side": "long"}) == ""
 
-    def test_neutral_reduces_confidence(self):
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {"regime": "neutral"}
-        signal = {"confidence": 0.80}
-        result = ct._apply_regime_weight(signal, "BTC")
-        expected = 0.80 * _NEUTRAL_COPY_CONFIDENCE_MULTIPLIER
-        assert abs(result["confidence"] - expected) < 0.001
-
-    def test_bullish_boosts_size_for_long_signals(self):
-        # Bullish + long signal: size up, confidence held at calibrated value.
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {"regime": "bullish"}
-        signal = {"side": "long", "confidence": 0.80}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert abs(result["confidence"] - 0.80) < 0.001
-        expected_mod = _BULLISH_COPY_CONFIDENCE_MULTIPLIER  # starting from 1.0
-        assert abs(result["regime_size_modifier"] - expected_mod) < 0.001
-
-    def test_bullish_does_not_boost_size_for_short_signals(self):
-        # Counter-trend short in a bullish regime: confidence is reduced and
-        # NO size boost is applied. This was a latent asymmetry bug — the
-        # old code boosted ANY copy signal's size in bullish regimes, even
-        # shorts.
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {"regime": "bullish"}
-        signal = {"side": "short", "confidence": 0.80}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert "regime_size_modifier" not in result
-        assert result["confidence"] < 0.80  # de-risked, not boosted
-
-    def test_bearish_boosts_size_for_short_signals(self):
-        # The new bearish branch — symmetric mirror of bullish.
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {"regime": "bearish"}
-        signal = {"side": "short", "confidence": 0.80}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert abs(result["confidence"] - 0.80) < 0.001
-        # Bearish multiplier mirrors bullish at 1.20x.
-        assert result["regime_size_modifier"] > 1.0
-        assert result["regime_size_modifier"] <= 2.0
-
-    def test_bearish_de_risks_long_signals(self):
-        # Counter-trend long in bearish regime — confidence cut.
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {"regime": "bearish"}
-        signal = {"side": "long", "confidence": 0.80}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert "regime_size_modifier" not in result
-        assert result["confidence"] < 0.80
-
-    def test_detector_countertrend_block_beats_copy_signal(self):
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {"regime": "bullish", "confidence": 0.99}
-        signal = {"side": "long", "confidence": 0.80}
-        result = ct._apply_regime_weight(
-            signal,
-            "BTC",
-            regime_data={
-                "overall_regime": "trending_down",
-                "overall_confidence": 0.72,
-            },
-        )
-        assert result["regime_block_reason"] == "detector_trending_down_blocks_long"
-
-    def test_synthetic_regime_blocks_high_conf_countertrend_long(self):
-        # Asymmetric safety brake: synthetic regime data normally just caps
-        # confidence, but at high forecaster confidence (>= 0.70) a
-        # countertrend direction now blocks the entry. This is the gate that
-        # would have caught the 2026-05 HYPE long during a trending_down
-        # regime where the cycle-regime data was stale at decision time.
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {
-            "regime": "crash",
-            "confidence": 0.90,
-            "training_source": "synthetic",
-            "synthetic_warm_start": True,
-        }
-        signal = {"side": "long", "confidence": 0.80}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert result["regime_block_reason"].startswith("synthetic_forecaster_crash_blocks_long")
-        assert result["regime_data_quality"] == "synthetic_warm_start"
-
-    def test_synthetic_regime_caps_below_directional_block_threshold(self):
-        # Below the directional-block threshold (< 0.70) synthetic regime
-        # still falls back to confidence-cap-only behaviour so calibration
-        # data keeps flowing for low-confidence forecasts.
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {
-            "regime": "crash",
-            "confidence": 0.55,
-            "training_source": "synthetic",
-            "synthetic_warm_start": True,
-        }
-        signal = {"side": "long", "confidence": 0.80}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert "regime_block_reason" not in result
-        assert result["confidence"] == 0.50
-        assert result["regime_data_quality"] == "synthetic_warm_start"
-
-    def test_synthetic_regime_non_countertrend_still_caps_only(self):
-        # Synthetic bullish forecast for a long signal is not countertrend, so
-        # no block fires regardless of forecaster confidence — but synthetic
-        # data still never *confirms* the trade, so confidence is capped.
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {
-            "regime": "bullish",
-            "confidence": 0.90,
-            "training_source": "synthetic",
-            "synthetic_warm_start": True,
-        }
-        signal = {"side": "long", "confidence": 0.80}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert "regime_block_reason" not in result
-        assert result["confidence"] == 0.50
-        assert result["regime_data_quality"] == "synthetic_warm_start"
-
-    def test_bullish_size_modifier_clamped(self):
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {"regime": "bullish"}
-        signal = {"side": "long", "confidence": 0.95, "regime_size_modifier": 1.9}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert result["regime_size_modifier"] <= 2.0
-        assert abs(result["confidence"] - 0.95) < 0.001
-
-    def test_unknown_regime_unchanged(self):
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.return_value = {"regime": "sideways"}
-        signal = {"confidence": 0.70}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert abs(result["confidence"] - 0.70) < 0.001
-
-    def test_no_forecaster_returns_signal_unchanged(self):
-        ct = CopyTrader()  # No regime_forecaster
-        signal = {"confidence": 0.70}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert abs(result["confidence"] - 0.70) < 0.001
-
-    def test_forecaster_exception_returns_signal_unchanged(self):
-        ct = self._make_trader()
-        ct.regime_forecaster.predict_regime.side_effect = RuntimeError("network error")
-        signal = {"confidence": 0.70}
-        result = ct._apply_regime_weight(signal, "BTC")
-        assert abs(result["confidence"] - 0.70) < 0.001, \
-            "Exception in forecaster should not modify signal"
+    def test_a_forecaster_that_fails_refuses_nothing(self):
+        trader = CopyTrader()
+        trader.regime_forecaster = MagicMock()
+        trader.regime_forecaster.predict_regime.side_effect = RuntimeError("network error")
+        assert trader._forecast_against({"coin": "BTC", "side": "long"}) == ""
 
 
 # ─── Metadata helper ─────────────────────────────────────────────

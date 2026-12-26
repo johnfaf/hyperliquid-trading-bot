@@ -508,7 +508,6 @@ Examples:
         print("You can now explore the results in the dashboard or run further experiments.")
     else:
         print("\nReplay complete but no trades were generated.")
-        print("Run `python scripts/diagnose_rejections.py` to debug.")
 
 
 if __name__ == "__main__":

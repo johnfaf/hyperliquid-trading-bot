@@ -22,6 +22,7 @@ from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
 from src.data import hyperliquid_client as hl
+from src.analysis.regime_detector import phase_side
 from src.discovery.wallet_automation_evidence import COPY_OBSERVATION, copy_wallet_receipt
 from src.analysis.trade_analytics import evaluate_side_source_policy, evaluate_source_policy, may_try_again
 from src.backtest.copy_risk_replay import STAGE as COPY_RISK_SNAPSHOT, code_digest as copy_risk_code
@@ -44,35 +45,7 @@ logger = logging.getLogger(__name__)
 
 _TRUNCATED_ETH_ADDRESS_RE = re.compile(r"^0x[0-9a-f]{1,39}$", re.IGNORECASE)
 
-_CRASH_COPY_CONFIDENCE_MULTIPLIER = 0.60
-_NEUTRAL_COPY_CONFIDENCE_MULTIPLIER = 0.70
-_BULLISH_COPY_CONFIDENCE_MULTIPLIER = 1.20
-# Mirror of the bullish boost. Previously the if/elif chain in
-# _apply_regime_weight had no `bearish` branch at all, so a confirmed
-# downtrend gave SHORT copy signals zero size advantage while LONG copy
-# signals in a bullish regime got a 1.20x size boost. Adding the symmetric
-# bearish branch removes one of the structural reasons the bot ran 88-90%
-# long.
-_BEARISH_COPY_CONFIDENCE_MULTIPLIER = 1.20
-_COUNTERTREND_COPY_BLOCK_MIN_CONFIDENCE = float(
-    getattr(config, "COPY_TRADER_COUNTERTREND_BLOCK_MIN_CONFIDENCE", 0.58)
-)
-_SYNTHETIC_REGIME_CONFIDENCE_CAP = float(
-    getattr(config, "COPY_TRADER_SYNTHETIC_REGIME_CONFIDENCE_CAP", 0.50)
-)
-# Threshold above which a synthetic regime forecast is still used as a one-way
-# *safety brake*: when synthetic confidently flags a countertrend direction we
-# block the entry rather than just capping confidence. Asymmetric on purpose —
-# synthetic data never confirms or boosts a trade, but a high-confidence
-# bearish/crash synthetic read is better than ignoring it entirely (this is the
-# pattern that allowed the 2026-05 HYPE long during a trending_down regime).
-_SYNTHETIC_REGIME_DIRECTIONAL_BLOCK_MIN_CONFIDENCE = float(
-    getattr(
-        config,
-        "COPY_TRADER_SYNTHETIC_REGIME_DIRECTIONAL_BLOCK_MIN_CONFIDENCE",
-        0.70,
-    )
-)
+_FORECAST_SURE = 0.58  # from here on a forecast against a copy refuses it
 
 # Signal confidence model — explicit baselines and caps per signal type.
 # Rationale:
@@ -909,179 +882,20 @@ class CopyTrader:
             logger.warning("Could not compare open copies with %s: %s", address[:10], exc)
         return sorted(gone)
 
-    def _apply_regime_weight(
-        self,
-        signal: Dict,
-        coin: str,
-        regime_data: Optional[Dict] = None,
-    ) -> Dict:
+    def _forecast_against(self, signal: Dict) -> str:
+        """Why the forecaster speaks against this copy, or "" when it does not.
+
+        Only a forecast learned from real prices counts.  What the coin does right now is judged by the firewall.
         """
-        Apply regime-aware copy-trade policy.
-
-        The trading-cycle regime/global-momentum view is authoritative for
-        hard countertrend blocks. The XGBoost warm-start forecaster is only a
-        weak hint; synthetic output may cap confidence but cannot hard-veto or
-        boost size as if it were an observed-label model.
-        """
-        original_confidence = float(signal.get("confidence", 0.5) or 0.5)
-        side_raw = str(signal.get("side", "") or "").strip().lower()
-        signal_side = "long" if side_raw in {"long", "buy"} else (
-            "short" if side_raw in {"short", "sell"} else ""
-        )
-        regime_data = regime_data or {}
-
-        block_side = str(regime_data.get("countertrend_block_side", "") or "").strip().lower()
-        overall_regime = str(regime_data.get("overall_regime", "") or "").strip().lower()
         try:
-            overall_conf = float(regime_data.get("overall_confidence", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            overall_conf = 0.0
-
-        if signal_side and block_side == signal_side:
-            signal["regime_block_reason"] = f"cycle_countertrend_block:{block_side}"
-            return signal
-        if overall_conf >= _COUNTERTREND_COPY_BLOCK_MIN_CONFIDENCE:
-            if signal_side == "long" and overall_regime in {"trending_down", "bearish", "crash"}:
-                signal["regime_block_reason"] = f"detector_{overall_regime}_blocks_long"
-                return signal
-            if signal_side == "short" and overall_regime in {"trending_up", "bullish"}:
-                signal["regime_block_reason"] = f"detector_{overall_regime}_blocks_short"
-                return signal
-
-        if not self.regime_forecaster:
-            return signal
-
-        try:
-            regime_info = self.regime_forecaster.predict_regime(coin)
-        except Exception as e:
-            logger.debug("Failed to fetch regime data for %s: %s", coin, e)
-            return signal
-
-        regime = str(regime_info.get("regime", "neutral") or "neutral").strip().lower()
-        try:
-            regime_conf = float(regime_info.get("confidence", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            regime_conf = 0.0
-        training_source = str(regime_info.get("training_source", "") or "").strip().lower()
-        synthetic_regime = bool(regime_info.get("synthetic_warm_start", False)) or (
-            "synthetic" in training_source
-        )
-
-        if synthetic_regime:
-            # Asymmetric safety brake: synthetic data never confirms or boosts a
-            # trade, but at high forecaster confidence a countertrend synthetic
-            # read is treated as a one-way block. Symmetric to the cycle-regime
-            # block at lines above, but with a stricter confidence floor since
-            # the underlying data is warm-start synthetic.
-            if regime_conf >= _SYNTHETIC_REGIME_DIRECTIONAL_BLOCK_MIN_CONFIDENCE:
-                if signal_side == "long" and regime in {"trending_down", "bearish", "crash"}:
-                    signal["regime_block_reason"] = (
-                        f"synthetic_forecaster_{regime}_blocks_long:{regime_conf:.2f}"
-                    )
-                    signal["regime_data_quality"] = "synthetic_warm_start"
-                    return signal
-                if signal_side == "short" and regime in {"trending_up", "bullish"}:
-                    signal["regime_block_reason"] = (
-                        f"synthetic_forecaster_{regime}_blocks_short:{regime_conf:.2f}"
-                    )
-                    signal["regime_data_quality"] = "synthetic_warm_start"
-                    return signal
-
-            capped = min(original_confidence, _SYNTHETIC_REGIME_CONFIDENCE_CAP)
-            if capped < original_confidence:
-                logger.info(
-                    "REGIME WEIGHT: %s synthetic regime for %s is non-authoritative; "
-                    "capping copy confidence %.2f -> %.2f",
-                    regime,
-                    coin,
-                    original_confidence,
-                    capped,
-                )
-                signal["confidence"] = capped
-            signal["regime_data_quality"] = "synthetic_warm_start"
-            return signal
-
-        if regime == "crash":
-            if signal_side == "long" and regime_conf >= _COUNTERTREND_COPY_BLOCK_MIN_CONFIDENCE:
-                signal["regime_block_reason"] = f"forecaster_crash_blocks_long:{regime_conf:.2f}"
-                return signal
-            if signal_side == "short":
-                existing_mod = float(signal.get("regime_size_modifier", 1.0))
-                signal["regime_size_modifier"] = max(
-                    0.0, min(existing_mod * _BEARISH_COPY_CONFIDENCE_MULTIPLIER, 2.0)
-                )
-                return signal
-            adjusted_confidence = original_confidence * _CRASH_COPY_CONFIDENCE_MULTIPLIER
-            logger.info(
-                "REGIME WEIGHT: crash detected for %s, reducing copy confidence %.2f -> %.2f",
-                coin,
-                original_confidence,
-                adjusted_confidence,
-            )
-            signal["confidence"] = adjusted_confidence
-        elif regime == "neutral":
-            adjusted_confidence = original_confidence * _NEUTRAL_COPY_CONFIDENCE_MULTIPLIER
-            logger.debug(
-                "REGIME WEIGHT: neutral regime for %s, reducing copy confidence %.2f -> %.2f",
-                coin,
-                original_confidence,
-                adjusted_confidence,
-            )
-            signal["confidence"] = adjusted_confidence
-        elif regime == "bullish":
-            if signal_side == "short" and regime_conf >= _COUNTERTREND_COPY_BLOCK_MIN_CONFIDENCE:
-                signal["regime_block_reason"] = f"forecaster_bullish_blocks_short:{regime_conf:.2f}"
-                return signal
-            if signal_side == "long":
-                existing_mod = float(signal.get("regime_size_modifier", 1.0))
-                new_mod = max(0.0, min(existing_mod * _BULLISH_COPY_CONFIDENCE_MULTIPLIER, 2.0))
-                signal["regime_size_modifier"] = new_mod
-                logger.info(
-                    "REGIME WEIGHT: bullish detected for %s, boosting LONG regime size modifier %.2fx -> %.2fx "
-                    "(confidence held at %.2f to keep calibration honest)",
-                    coin,
-                    existing_mod,
-                    new_mod,
-                    original_confidence,
-                )
-            elif signal_side == "short":
-                adjusted_confidence = original_confidence * _NEUTRAL_COPY_CONFIDENCE_MULTIPLIER
-                logger.info(
-                    "REGIME WEIGHT: bullish regime for %s but signal is short, "
-                    "reducing copy confidence %.2f -> %.2f (counter-trend)",
-                    coin,
-                    original_confidence,
-                    adjusted_confidence,
-                )
-                signal["confidence"] = adjusted_confidence
-        elif regime == "bearish":
-            if signal_side == "long" and regime_conf >= _COUNTERTREND_COPY_BLOCK_MIN_CONFIDENCE:
-                signal["regime_block_reason"] = f"forecaster_bearish_blocks_long:{regime_conf:.2f}"
-                return signal
-            if signal_side == "short":
-                existing_mod = float(signal.get("regime_size_modifier", 1.0))
-                new_mod = max(0.0, min(existing_mod * _BEARISH_COPY_CONFIDENCE_MULTIPLIER, 2.0))
-                signal["regime_size_modifier"] = new_mod
-                logger.info(
-                    "REGIME WEIGHT: bearish detected for %s, boosting SHORT regime size modifier %.2fx -> %.2fx "
-                    "(confidence held at %.2f to keep calibration honest)",
-                    coin,
-                    existing_mod,
-                    new_mod,
-                    original_confidence,
-                )
-            elif signal_side == "long":
-                adjusted_confidence = original_confidence * _NEUTRAL_COPY_CONFIDENCE_MULTIPLIER
-                logger.info(
-                    "REGIME WEIGHT: bearish regime for %s but signal is long, "
-                    "reducing copy confidence %.2f -> %.2f (counter-trend)",
-                    coin,
-                    original_confidence,
-                    adjusted_confidence,
-                )
-                signal["confidence"] = adjusted_confidence
-
-        return signal
+            forecast = self.regime_forecaster.predict_regime(signal["coin"]) if self.regime_forecaster else {}
+        except Exception as exc:
+            logger.debug("No forecast for %s: %s", signal["coin"], exc)
+            return ""
+        regime, sure = str(forecast.get("regime") or "").lower(), float(forecast.get("confidence") or 0.0)
+        if forecast.get("synthetic_warm_start") or sure < _FORECAST_SURE or phase_side(regime) in ("", signal["side"]):
+            return ""
+        return f"forecaster_{regime}_blocks_{signal['side']}:{sure:.2f}"
 
     def _journal_entry_result(self, signal: TradeSignal, stage: str, status: str, reason: str,
                               firewall_decision: Optional[str] = None) -> None:
@@ -1296,15 +1110,10 @@ class CopyTrader:
                         )
                         reject("copy_candidate_cap")
                         continue
-                    signal = self._apply_regime_weight(signal, signal["coin"], regime_data=regime_data)
-                    if signal.get("regime_block_reason"):
-                        logger.info(
-                            "  Copy regime blocked %s %s: %s",
-                            signal["side"],
-                            signal["coin"],
-                            signal["regime_block_reason"],
-                        )
-                        reject(signal["regime_block_reason"])
+                    forecast_block = self._forecast_against(signal)
+                    if forecast_block:
+                        logger.info("  Copy refused %s %s: %s", signal["side"], signal["coin"], forecast_block)
+                        reject(forecast_block)
                         continue
                     source_side_ok, source_side_reason = self._apply_source_side_guard(signal)
                     if not source_side_ok:

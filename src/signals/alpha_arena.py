@@ -1,28 +1,18 @@
 """
-Alpha Arena — Competitive Agent Evaluation & Evolution System
-=============================================================
-A Darwinian arena where trading agents compete, evolve, and get capital-allocated
-based on live + backtested performance.
-
-Three layers:
+Alpha Arena — ten fixed trading agents that compete on the same rules
+======================================================================
   1. TOURNAMENT   — Agents compete in rounds, scored on risk-adjusted returns.
-                    Bottom performers eliminated, top performers promoted.
-  2. CAPITAL      — Dynamic capital flows from underperformers to outperformers.
-                    Good agents grow, bad agents starve.
-  3. CONSENSUS    — Before execution, top agents vote/debate on each signal.
-                    Weighted by track record. Majority or weighted-avg decides.
-
-Plus:
-  - SPAWNER      — Generates new mutant agents (tweaked parameters, combined signals)
-  - BACKTESTER   — Tests agents on historical data with strict temporal isolation
+  2. CAPITAL      — Every agent gets the same share.
+  3. BACKTESTER   — Tests agents on historical data with strict temporal isolation
                     (walk-forward, no future data leakage)
+
+Agents that did well enough may trade on paper themselves.  They do not vote on the trades of others: a vote knew the
+side and the agents' own records but never looked at the coin, and still cut the confidence of every approved trade.
 """
 import logging
 import json
-import copy
-import random
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Any
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 
@@ -181,16 +171,6 @@ class TournamentRound:
     summary: str = ""
 
 
-@dataclass
-class ConsensusVote:
-    """A single agent's vote on a trade signal."""
-    agent_id: str
-    vote: str              # "approve", "reject", "abstain"
-    confidence: float      # 0-1
-    reasoning: str         # Short explanation
-    weight: float = 1.0    # Based on agent's track record
-
-
 # ═══════════════════════════════════════════════════════════════
 #  1. TOURNAMENT ENGINE
 # ═══════════════════════════════════════════════════════════════
@@ -338,446 +318,7 @@ class CapitalAllocator:
 
 
 # ═══════════════════════════════════════════════════════════════
-#  3. CONSENSUS ENGINE
-# ═══════════════════════════════════════════════════════════════
-
-class ConsensusEngine:
-    """
-    Multi-agent debate system. Before any trade executes,
-    relevant agents vote on whether to approve or reject.
-
-    Voting is weighted by each agent's ELO + track record.
-    A signal needs >50% weighted approval to pass.
-
-    ★ H12 FIX: previously fell open to APPROVE with 70% confidence when
-    voters < MIN_VOTERS or total_weight <= 0. For live trading this meant
-    fresh deployments (all agents with <3 trades) produced 100% auto-approval
-    on every signal. Now fails CLOSED by default; can be overridden with
-    fail_open=True for explicit testing.
-    """
-
-    APPROVAL_THRESHOLD = 0.50   # Need 50%+ weighted votes to approve
-    MIN_VOTERS = 3              # Need at least 3 agents to form consensus
-
-    def __init__(self, fail_open: bool = False):
-        self.vote_history: List[Dict] = []
-        # ★ H12: default to fail-CLOSED (reject when quorum not reached).
-        # Set fail_open=True only for paper-mode testing or bootstrap periods.
-        self.fail_open = bool(fail_open)
-        self.insufficient_quorum_count = 0
-
-    def get_consensus(self, signal: TradeSignal,
-                       agents: List[ArenaAgent],
-                       features: Optional[Dict] = None) -> Tuple[bool, float, List[ConsensusVote]]:
-        """
-        Gather votes from relevant agents on a trade signal.
-
-        Returns: (approved: bool, consensus_confidence: float, votes: List[ConsensusVote])
-        """
-        # Select relevant agents (same strategy type or universal agents)
-        voters = self._select_voters(signal, agents)
-
-        if len(voters) < self.MIN_VOTERS:
-            # ★ H12 FIX: fail CLOSED by default. Previously returned
-            # (True, 0.7 * confidence) which silently approved every signal
-            # during bootstrap periods with no track-record voters.
-            self.insufficient_quorum_count += 1
-            if self.fail_open:
-                logger.warning(
-                    "Consensus: insufficient voters (%d < %d) for %s %s -- "
-                    "fail_open=True, approving with reduced confidence",
-                    len(voters), self.MIN_VOTERS,
-                    signal.side.value, signal.coin,
-                )
-                return True, signal.confidence * 0.7, []
-            logger.info(
-                "Consensus: insufficient voters (%d < %d) for %s %s -- "
-                "rejecting (fail-closed)",
-                len(voters), self.MIN_VOTERS,
-                signal.side.value, signal.coin,
-            )
-            return False, 0.0, []
-
-        votes = []
-        for agent in voters:
-            vote = self._agent_vote(agent, signal, features)
-            votes.append(vote)
-
-        # Compute weighted consensus
-        total_weight = sum(v.weight for v in votes)
-        if total_weight <= 0:
-            # ★ H12 FIX: fail CLOSED when all voters have zero weight
-            self.insufficient_quorum_count += 1
-            if self.fail_open:
-                logger.warning(
-                    "Consensus: zero total weight for %s %s -- "
-                    "fail_open=True, approving with reduced confidence",
-                    signal.side.value, signal.coin,
-                )
-                return True, signal.confidence * 0.7, votes
-            logger.info(
-                "Consensus: zero total weight for %s %s -- "
-                "rejecting (fail-closed)",
-                signal.side.value, signal.coin,
-            )
-            return False, 0.0, votes
-
-        weighted_approve = sum(
-            v.weight * v.confidence for v in votes if v.vote == "approve"
-        )
-        weighted_reject = sum(
-            v.weight * v.confidence for v in votes if v.vote == "reject"
-        )
-
-        approval_ratio = weighted_approve / (weighted_approve + weighted_reject + 0.001)
-        approved = approval_ratio >= self.APPROVAL_THRESHOLD
-
-        # Consensus confidence: higher when agents agree strongly
-        agreement = abs(approval_ratio - 0.5) * 2  # 0 = split, 1 = unanimous
-        consensus_conf = signal.confidence * (0.5 + agreement * 0.5)
-
-        # Log the debate
-        approve_count = sum(1 for v in votes if v.vote == "approve")
-        reject_count = sum(1 for v in votes if v.vote == "reject")
-
-        self.vote_history.append({
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "coin": signal.coin,
-            "side": signal.side.value,
-            "approved": approved,
-            "approval_ratio": round(approval_ratio, 3),
-            "votes_for": approve_count,
-            "votes_against": reject_count,
-            "consensus_confidence": round(consensus_conf, 3),
-        })
-        # Keep last 500 votes
-        self.vote_history = self.vote_history[-500:]
-
-        logger.info(f"Consensus {'APPROVED' if approved else 'REJECTED'} "
-                   f"{signal.side.value} {signal.coin}: "
-                   f"{approve_count} for / {reject_count} against "
-                   f"(ratio={approval_ratio:.0%}, conf={consensus_conf:.0%})")
-
-        return approved, consensus_conf, votes
-
-    def _select_voters(self, signal: TradeSignal,
-                        agents: List[ArenaAgent]) -> List[ArenaAgent]:
-        """Select agents eligible to vote on this signal."""
-        eligible = []
-        for agent in agents:
-            if agent.status == AgentStatus.ELIMINATED:
-                continue
-            if agent.total_trades < 3:
-                continue
-            # Agents with matching strategy type vote with full weight
-            # Others can still vote but with reduced weight
-            eligible.append(agent)
-
-        # Sort by ELO (highest-rated agents first), take top 10
-        eligible.sort(key=lambda a: a.elo_rating, reverse=True)
-        return eligible[:10]
-
-    def _agent_vote(self, agent: ArenaAgent, signal: TradeSignal,
-                     features: Optional[Dict] = None) -> ConsensusVote:
-        """
-        An agent casts its vote on a signal.
-
-        Logic is deterministic based on agent's strategy type and parameters:
-        - Momentum agents approve trending signals, reject ranging
-        - Mean reversion agents approve when RSI extreme, reject trends
-        - etc.
-        """
-        # Weight based on ELO and accuracy
-        weight = (agent.elo_rating / 1000) * (0.5 + agent.accuracy * 0.5)
-        weight = max(0.1, min(weight, 3.0))
-
-        # Determine if this agent's strategy aligns with the signal
-        stype = agent.strategy_type.lower()
-        side = signal.side.value
-
-        # Base vote: each strategy type has preferences
-        vote = "approve"
-        confidence = 0.5
-        reasoning = ""
-
-        if stype in ("momentum_long", "trend_following"):
-            if side == "long":
-                vote = "approve"
-                confidence = 0.6 + agent.accuracy * 0.3
-                reasoning = "Momentum/trend aligns with long signal"
-            else:
-                vote = "reject" if agent.accuracy > 0.5 else "abstain"
-                confidence = 0.4
-                reasoning = "Momentum agent skeptical of short"
-
-        elif stype in ("momentum_short",):
-            if side == "short":
-                vote = "approve"
-                confidence = 0.6 + agent.accuracy * 0.3
-                reasoning = "Short momentum aligns"
-            else:
-                vote = "reject" if agent.accuracy > 0.5 else "abstain"
-                confidence = 0.4
-                reasoning = "Short momentum agent skeptical of long"
-
-        elif stype in ("mean_reversion", "contrarian"):
-            # Mean reversion likes signals against the trend
-            vote = "approve"
-            confidence = 0.5 + agent.accuracy * 0.2
-            reasoning = "Mean reversion considers entry"
-
-        elif stype in ("scalping",):
-            # Scalpers approve high-confidence short-term signals
-            if signal.confidence >= 0.6:
-                vote = "approve"
-                confidence = signal.confidence * 0.8
-                reasoning = "High confidence → scalp opportunity"
-            else:
-                vote = "abstain"
-                confidence = 0.3
-                reasoning = "Low confidence — not a scalp setup"
-
-        elif stype in ("funding_arb", "delta_neutral"):
-            # Conservative strategies are cautious
-            vote = "approve" if signal.confidence >= 0.7 else "reject"
-            confidence = 0.4
-            reasoning = "Conservative strategy evaluating risk"
-
-        elif stype == "lstm_direction":
-            # LSTM agent votes based on signal confidence and its own track record
-            if signal.confidence >= 0.55:
-                vote = "approve"
-                confidence = 0.5 + agent.accuracy * 0.4
-                reasoning = "LSTM: high-confidence signal aligns"
-            elif agent.accuracy > 0.55 and signal.confidence >= 0.4:
-                vote = "approve"
-                confidence = 0.45
-                reasoning = "LSTM: moderate signal, good track record"
-            else:
-                vote = "abstain"
-                confidence = 0.3
-                reasoning = "LSTM: insufficient signal clarity"
-
-        else:
-            # Generic: vote based on accuracy history
-            if agent.accuracy >= 0.55:
-                vote = "approve"
-                confidence = 0.5 + agent.accuracy * 0.3
-            elif agent.accuracy < 0.40 and agent.total_trades >= 10:
-                vote = "reject"
-                confidence = 0.4
-            else:
-                vote = "approve"
-                confidence = 0.5
-
-            reasoning = f"Generic vote based on {agent.accuracy:.0%} accuracy"
-
-        # Feature-based adjustments
-        if features and isinstance(features, dict):
-            score = features.get("overall_score", 0)
-
-            # Strong feature alignment boosts confidence
-            if (side == "long" and score > 0.3) or (side == "short" and score < -0.3):
-                confidence = min(confidence * 1.2, 1.0)
-                reasoning += " + features aligned"
-            elif (side == "long" and score < -0.3) or (side == "short" and score > 0.3):
-                confidence *= 0.7
-                if vote == "approve":
-                    vote = "abstain"
-                reasoning += " + features opposed"
-
-        # Match weight for strategy-specific relevance
-        if stype == signal.strategy_type:
-            weight *= 1.5  # Same strategy type = higher authority
-
-        return ConsensusVote(
-            agent_id=agent.agent_id,
-            vote=vote,
-            confidence=round(confidence, 3),
-            reasoning=reasoning,
-            weight=round(weight, 3),
-        )
-
-
-# ═══════════════════════════════════════════════════════════════
-#  4. AGENT SPAWNER (Genetic Mutation)
-# ═══════════════════════════════════════════════════════════════
-
-class AgentSpawner:
-    """
-    Creates new agents by:
-    1. Cloning + mutating top performers (genetic approach)
-    2. Combining two parents (crossover)
-    3. Creating random explorers (diversity)
-
-    Mutation targets: confidence thresholds, position sizes, SL/TP ratios,
-    leverage preferences, regime preferences, entry/exit timing.
-    """
-
-    # Mutable parameter ranges
-    PARAM_RANGES = {
-        "confidence_threshold": (0.20, 0.90),
-        "position_pct": (0.02, 0.15),
-        "stop_loss_pct": (0.02, 0.10),
-        "take_profit_pct": (0.05, 0.25),
-        "max_leverage": (1.0, 5.0),
-        "trailing_stop_pct": (0.01, 0.05),
-        "regime_sensitivity": (0.0, 1.0),     # How much to adjust for regime
-        "momentum_weight": (0.0, 1.0),
-        "mean_reversion_weight": (0.0, 1.0),
-        "volume_confirmation_required": (0.0, 1.0),  # 0 = never, 1 = always
-        "options_flow_weight": (0.0, 1.0),
-        "entry_patience": (0.0, 1.0),         # 0 = market order, 1 = very patient limit
-    }
-
-    STRATEGY_TYPES = [
-        "momentum_long", "momentum_short", "mean_reversion", "breakout",
-        "scalping", "swing_trading", "funding_arb", "trend_following",
-        "contrarian", "concentrated_bet", "diversified_portfolio",
-        "lstm_direction",
-    ]
-
-    MUTATION_RATE = 0.3    # 30% of params get mutated
-    MUTATION_SCALE = 0.2   # Mutations change param by ±20%
-
-    def __init__(self):
-        self._spawn_count = 0
-
-    def spawn_mutant(self, parent: ArenaAgent) -> ArenaAgent:
-        """Clone a parent agent and mutate its parameters."""
-        self._spawn_count += 1
-
-        child_params = copy.deepcopy(parent.params)
-
-        # Mutate random subset of parameters
-        for param, (lo, hi) in self.PARAM_RANGES.items():
-            if param in child_params and random.random() < self.MUTATION_RATE:
-                current = child_params[param]
-                delta = current * self.MUTATION_SCALE * random.uniform(-1, 1)
-                child_params[param] = max(lo, min(hi, current + delta))
-
-        child_id = f"mutant_{parent.strategy_type}_{self._spawn_count}"
-        child = ArenaAgent(
-            agent_id=child_id,
-            name=f"{parent.name}_mut{self._spawn_count}",
-            strategy_type=parent.strategy_type,
-            status=AgentStatus.INCUBATING,
-            params=child_params,
-            generation=parent.generation + 1,
-            parent_id=parent.agent_id,
-        )
-
-        logger.info(f"Spawned mutant: {child.name} from {parent.name} (gen {child.generation})")
-        return child
-
-    def spawn_crossover(self, parent_a: ArenaAgent,
-                          parent_b: ArenaAgent) -> ArenaAgent:
-        """Combine parameters from two parents (crossover)."""
-        self._spawn_count += 1
-
-        child_params = {}
-        all_params = set(list(parent_a.params.keys()) + list(parent_b.params.keys()))
-
-        for param in all_params:
-            a_val = parent_a.params.get(param)
-            b_val = parent_b.params.get(param)
-
-            if a_val is not None and b_val is not None:
-                # Blend with random weight
-                blend = random.uniform(0.3, 0.7)
-                if isinstance(a_val, (int, float)) and isinstance(b_val, (int, float)):
-                    child_params[param] = a_val * blend + b_val * (1 - blend)
-                else:
-                    child_params[param] = random.choice([a_val, b_val])
-            else:
-                child_params[param] = a_val or b_val
-
-        # Strategy type: inherit from the better parent
-        better = parent_a if parent_a.fitness_score >= parent_b.fitness_score else parent_b
-        strategy = better.strategy_type
-
-        child_id = f"cross_{strategy}_{self._spawn_count}"
-        child = ArenaAgent(
-            agent_id=child_id,
-            name=f"X({parent_a.name[:8]}+{parent_b.name[:8]})",
-            strategy_type=strategy,
-            status=AgentStatus.INCUBATING,
-            params=child_params,
-            generation=max(parent_a.generation, parent_b.generation) + 1,
-            parent_id=f"{parent_a.agent_id}+{parent_b.agent_id}",
-        )
-
-        logger.info(f"Spawned crossover: {child.name}")
-        return child
-
-    def spawn_random(self) -> ArenaAgent:
-        """Create a completely random explorer agent."""
-        self._spawn_count += 1
-
-        strategy = random.choice(self.STRATEGY_TYPES)
-        params = {}
-        for param, (lo, hi) in self.PARAM_RANGES.items():
-            params[param] = lo + random.random() * (hi - lo)
-
-        agent_id = f"explorer_{strategy}_{self._spawn_count}"
-        agent = ArenaAgent(
-            agent_id=agent_id,
-            name=f"Explorer_{strategy[:6]}_{self._spawn_count}",
-            strategy_type=strategy,
-            status=AgentStatus.INCUBATING,
-            params=params,
-            generation=0,
-        )
-
-        logger.info(f"Spawned random explorer: {agent.name} ({strategy})")
-        return agent
-
-    def spawn_generation(self, agents: List[ArenaAgent],
-                          target_count: int = 5) -> List[ArenaAgent]:
-        """
-        Spawn a new generation of agents:
-        - 40% mutants from top performers
-        - 30% crossovers from random top pairs
-        - 30% random explorers
-        """
-        champions = [a for a in agents if a.status == AgentStatus.CHAMPION]
-        active = [a for a in agents if a.status in (AgentStatus.ACTIVE, AgentStatus.CHAMPION)]
-
-        if not active:
-            # All explorers if no active agents
-            return [self.spawn_random() for _ in range(target_count)]
-
-        new_agents = []
-        n_mutants = max(1, int(target_count * 0.4))
-        n_cross = max(1, int(target_count * 0.3))
-        n_random = target_count - n_mutants - n_cross
-
-        # Mutants from top performers
-        pool = champions if champions else active
-        for _ in range(n_mutants):
-            parent = random.choice(pool)
-            new_agents.append(self.spawn_mutant(parent))
-
-        # Crossovers
-        if len(active) >= 2:
-            for _ in range(n_cross):
-                a, b = random.sample(active, 2)
-                new_agents.append(self.spawn_crossover(a, b))
-        else:
-            n_random += n_cross
-
-        # Random explorers
-        for _ in range(n_random):
-            new_agents.append(self.spawn_random())
-
-        logger.info(f"Spawned generation: {n_mutants} mutants, {n_cross} crossovers, "
-                   f"{n_random} explorers = {len(new_agents)} new agents")
-
-        return new_agents
-
-
-# ═══════════════════════════════════════════════════════════════
-#  5. BACKTESTER (Walk-Forward, No Leakage)
+#  3. BACKTESTER (Walk-Forward, No Leakage)
 # ═══════════════════════════════════════════════════════════════
 
 class Backtester:
@@ -1270,7 +811,7 @@ class Backtester:
 
 
 # ═══════════════════════════════════════════════════════════════
-#  6. ALPHA ARENA (Orchestrator)
+#  4. ALPHA ARENA (Orchestrator)
 # ═══════════════════════════════════════════════════════════════
 
 class AlphaArena:
@@ -1278,15 +819,12 @@ class AlphaArena:
     The Alpha Arena orchestrator. Ties together:
     - Tournament rounds
     - Capital allocation
-    - Consensus voting
-    - Agent spawning
     - Backtesting
 
     Lifecycle:
     1. Initialize with seed agents (one per strategy type)
-    2. Each cycle: agents generate signals → consensus → execute
-    3. Periodically: run tournament round → reallocate capital → spawn new agents
-    4. On spawn: backtest new agents on historical data → only promote survivors
+    2. Periodically: test them on past prices → run tournament round → reallocate capital
+    3. Each cycle: those that did well enough may signal trades of their own
     """
 
     SEED_STRATEGY_TYPES = [
@@ -1297,8 +835,6 @@ class AlphaArena:
 
     MAX_AGENTS = len(SEED_STRATEGY_TYPES)
     TOURNAMENT_INTERVAL = 5      # Run tournament every N cycles
-    SPAWN_INTERVAL = 0           # Disabled — no new agents spawned
-    SPAWN_COUNT = 0              # Disabled; only fixed seed agents
 
     def __init__(
         self,
@@ -1308,8 +844,6 @@ class AlphaArena:
         self.agents: Dict[str, ArenaAgent] = {}
         self.tournament = TournamentEngine()
         self.allocator = CapitalAllocator()
-        self.consensus = ConsensusEngine()
-        self.spawner = AgentSpawner()
         self.lstm_agent = lstm_agent
         self.risk_policy_engine = risk_policy_engine
         self.backtester = Backtester(
@@ -1666,15 +1200,6 @@ class AlphaArena:
         except Exception as exc:
             logger.warning("Arena trade event save error: %s", exc)
 
-    def is_consensus_ready(self) -> bool:
-        """Return True once enough agents have realized outcomes to vote."""
-        min_voters = int(getattr(self.consensus, "MIN_VOTERS", 3) or 3)
-        ready = [
-            agent for agent in self.agents.values()
-            if agent.status != AgentStatus.ELIMINATED and agent.total_trades >= 3
-        ]
-        return len(ready) >= min_voters
-
     def _backtest_refresh_due(self, candle_universe: Dict[str, List[Dict]]) -> bool:
         if not candle_universe:
             return False
@@ -1687,21 +1212,6 @@ class AlphaArena:
         # Cold-start repair: if seed agents have no persisted backtest stats,
         # refresh immediately instead of waiting for cycle #5.
         return any(int(agent.backtest_trades or 0) <= 0 for agent in active)
-
-    def get_consensus_on_signal(self, signal: TradeSignal,
-                                  features: Optional[Dict] = None) -> Tuple[bool, float]:
-        """
-        Run consensus voting on a trade signal.
-        Returns (approved, adjusted_confidence).
-        """
-        active_agents = [a for a in self.agents.values()
-                        if a.status != AgentStatus.ELIMINATED]
-
-        approved, consensus_conf, votes = self.consensus.get_consensus(
-            signal, active_agents, features
-        )
-
-        return approved, consensus_conf
 
     def record_trade_result(self, agent_id: str, pnl: float,
                               return_pct: float = 0.0,
@@ -1759,8 +1269,7 @@ class AlphaArena:
         2. Reallocate capital (equal allocation)
         3. Save state
 
-        Spawning is disabled; only fixed seed agents exist.
-        No elimination; seed agents always compete.
+        The seed agents are fixed: none is added, none is eliminated.
         """
         self.cycle_count += 1
 
@@ -1795,9 +1304,6 @@ class AlphaArena:
             agents_list = list(self.agents.values())
             rnd = self.tournament.run_round(agents_list)
             self._save_round(rnd)
-
-        # Spawning disabled; all seed agents remain fixed
-        # (SPAWN_INTERVAL = 0 prevents this block from ever executing)
 
         # Reallocate capital (equal allocation to all seed agents)
         active = [a for a in self.agents.values()
@@ -1871,8 +1377,6 @@ class AlphaArena:
             "total_arena_pnl": sum(a.total_pnl for a in active),
             "total_backtest_pnl": sum(a.backtest_pnl for a in active),
             "total_backtest_trades": sum(a.backtest_trades for a in active),
-            "consensus_history": len(self.consensus.vote_history),
-            "recent_votes": self.consensus.vote_history[-5:],
         }
 
     # ═══════════════════════════════════════════════════════════

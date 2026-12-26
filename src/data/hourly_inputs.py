@@ -20,7 +20,7 @@ MAX_AGE_MS = 2 * HOUR_MS    # the newest candle starts with the running hour, or
 
 # The numbers trade memory compares and the readiness check asks for, and a few that people read.
 _FEATURES = ("overall_score", "rsi", "trend_strength", "volatility", "volume_ratio", "momentum_score",
-             "bollinger_position", "funding_rate", "rsi_signal", "volume_trend", "funding_signal")
+             "bollinger_position", "funding_rate", "rsi_signal", "volume_trend", "funding_signal", "average_price")
 
 
 def is_recent(start_ms: object) -> bool:

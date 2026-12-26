@@ -22,7 +22,6 @@ def test_build_why_entered_with_ev():
         "market_read": {
             "overall_regime": "trending_up",
             "overall_confidence": 0.72,
-            "countertrend_block_side": None,
         },
         "risk_and_sizing": {"leverage": 3.0, "position_pct": 0.05, "entry_price": 2300.0},
         "ev_breakdown": {
