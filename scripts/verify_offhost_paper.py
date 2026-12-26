@@ -80,6 +80,9 @@ def batches(db):
 
 def market_state(db, *, compress=False):
     columns = [row[1] for row in db.execute(f"PRAGMA table_info({TABLE})")]
+    if not columns:     # Databases created since December 2026 do not have this table.
+        return dict.fromkeys(("rows", "rewritten", "source_payload_bytes", "result_payload_bytes"), 0) | {
+            "content_checksum": f"{0:064x}"}
     raw_idx = columns.index("raw_market") + 1
     count = checksum = changed = source_text = result_text = 0
     for rows in batches(db):

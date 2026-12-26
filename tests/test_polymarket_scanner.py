@@ -3,7 +3,7 @@ import contextlib
 import sqlite3
 
 from src.data import database as db
-from src.data.polymarket_history import store_markets
+from src.data.polymarket_history import store_prices
 from src.data.polymarket_scanner import OddsMovement, PolymarketScanner
 from src.learning.schema import ensure_sqlite_schema
 
@@ -247,30 +247,9 @@ def test_generate_signals_inverts_bearish_market_odds_moves(monkeypatch):
 
 def test_generate_signals_uses_persisted_price_points_after_restart(monkeypatch):
     conn = _memory_db(monkeypatch)
-    # ★ CI FIX (2026-05-27): the scanner runs an opportunistic retention
-    # prune on every scan, default 30 days.  A hardcoded historical
-    # ``old_ts`` ages out of retention over time and breaks this test.
-    # Disable the prune for this unit test so it stays time-stable;
-    # the production behaviour (prune as configured) is exercised
-    # elsewhere.
-    import config as _cfg
-    monkeypatch.setattr(_cfg, "POLYMARKET_HISTORY_RETENTION_DAYS", 0, raising=False)
-    # Use a fresh "old" timestamp 60 s in the past so it always sits
-    # inside whatever retention window is configured.
     import time as _time
     old_ts = int(_time.time() * 1000) - 60_000
-    store_markets(
-        [
-            _raw_market_with_price(
-                "m1",
-                "Will Bitcoin close above 120k?",
-                0.55,
-                4000.0,
-                3000.0,
-            )
-        ],
-        observed_at_ms=old_ts,
-    )
+    store_prices([_raw_market_with_price("m1", "Will Bitcoin close above 120k?", 0.55, 4000.0, 3000.0)], old_ts)
     assert conn.execute("SELECT COUNT(*) FROM polymarket_price_points").fetchone()[0] == 2
 
     scanner = PolymarketScanner(

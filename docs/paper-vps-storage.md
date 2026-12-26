@@ -16,15 +16,25 @@ off-host copy. Only archive selected inactive older rollback files,
 using the existing round-trip hash verifier. Archive savings do not
 change the size of the running database.
 
-New Polymarket market snapshots compress the opaque raw JSON payload
-losslessly when the versioned JSON envelope is smaller. The replay
-reader supports both formats and declines corrupt compressed records
-instead of substituting current market data. This does not alter scan
-cadence, timestamps, numeric price/liquidity columns, market metadata,
-trade history, or historical database rows. Older application versions
-should not be used to replay snapshots created with the new codec;
-they cannot decode the new evidence format. No migration or automatic
-VACUUM is part of this release.
+The bot deletes what nothing reads any more, a few thousand rows a minute, in
+short steps (`src/data/housekeeping.py`): prices of Polymarket questions after
+`POLYMARKET_HISTORY_RETENTION_DAYS` (1 day), check-ups of the data sources after
+2 days, scores of strategies after 30 days. Until December 2026 it also stored
+every look at every Polymarket question, which was three quarters of the
+database and which nothing read; those rows go the same way. Trades, decisions,
+wallets and studies are never deleted.
+
+SQLite keeps the room of deleted rows inside the file. The Status page of the
+dashboard says when most of the file is empty. To make it small once:
+
+```bash
+docker exec hyperliquid-bot python -m scripts.vacuum_runtime_db --dry-run
+docker exec hyperliquid-bot python -m scripts.vacuum_runtime_db
+```
+
+It needs free room for two copies of what is left, and refuses to start without
+it. Nothing can write while it runs, so for that time the bot may report
+"database is locked".
 
 ## Off-host restore drill
 
@@ -47,8 +57,9 @@ free space during transfer. Restore still reserves its selected limit plus
 Use `scripts/verify_offhost_paper.py` with the reported encrypted SHA-256.
 Feed the existing recovery identity through stdin only. It authenticates and
 restores the archive into off-host scratch, hashes the contents, and checks
-the required SQLite tables. With `--compact`, it also tests the current
-Polymarket codec on that disposable restore, measures the compact candidate,
-and compares the decoded snapshot data and core trading tables. Scratch is
+the required SQLite tables. With `--compact`, it also compresses the Polymarket
+questions that older versions stored, measures the compact candidate, and
+compares the decoded questions and core trading tables, all on that disposable
+restore. Scratch is
 discarded; the encrypted archive is retained unchanged. Neither command
 changes the running database, worker version, or rollout capacity gate.

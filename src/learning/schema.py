@@ -34,64 +34,6 @@ CREATE TABLE IF NOT EXISTS data_source_health_history (
 CREATE INDEX IF NOT EXISTS idx_source_health_recent
     ON data_source_health_history (source_name, observed_at DESC);
 
-CREATE TABLE IF NOT EXISTS polymarket_markets (
-    market_id TEXT PRIMARY KEY,
-    question TEXT,
-    slug TEXT,
-    category TEXT,
-    active INTEGER NOT NULL DEFAULT 1,
-    closed INTEGER NOT NULL DEFAULT 0,
-    end_date TEXT,
-    first_seen_ms INTEGER NOT NULL,
-    last_seen_ms INTEGER NOT NULL,
-    raw_market TEXT NOT NULL DEFAULT '{}'
-);
-CREATE INDEX IF NOT EXISTS idx_polymarket_markets_seen
-    ON polymarket_markets (last_seen_ms DESC);
-
-CREATE TABLE IF NOT EXISTS polymarket_tokens (
-    token_id TEXT PRIMARY KEY,
-    market_id TEXT NOT NULL,
-    outcome TEXT,
-    side TEXT,
-    metadata TEXT NOT NULL DEFAULT '{}',
-    first_seen_ms INTEGER NOT NULL,
-    last_seen_ms INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_polymarket_tokens_market
-    ON polymarket_tokens (market_id);
-
-CREATE TABLE IF NOT EXISTS polymarket_market_snapshots (
-    market_id TEXT NOT NULL,
-    observed_at_ms INTEGER NOT NULL,
-    probability REAL,
-    volume REAL,
-    volume_24h REAL,
-    liquidity REAL,
-    best_bid REAL,
-    best_ask REAL,
-    spread_bps REAL,
-    raw_market TEXT NOT NULL DEFAULT '{}',
-    PRIMARY KEY (market_id, observed_at_ms)
-);
-CREATE INDEX IF NOT EXISTS idx_polymarket_snapshots_recent
-    ON polymarket_market_snapshots (observed_at_ms DESC);
-
-CREATE TABLE IF NOT EXISTS polymarket_trades (
-    trade_id TEXT PRIMARY KEY,
-    market_id TEXT,
-    token_id TEXT,
-    timestamp_ms INTEGER NOT NULL,
-    side TEXT,
-    price REAL,
-    size REAL,
-    maker_address TEXT,
-    taker_address TEXT,
-    raw_trade TEXT NOT NULL DEFAULT '{}'
-);
-CREATE INDEX IF NOT EXISTS idx_polymarket_trades_lookup
-    ON polymarket_trades (market_id, timestamp_ms DESC);
-
 CREATE TABLE IF NOT EXISTS polymarket_price_points (
     token_id TEXT NOT NULL,
     timestamp_ms INTEGER NOT NULL,
@@ -102,21 +44,7 @@ CREATE TABLE IF NOT EXISTS polymarket_price_points (
 );
 CREATE INDEX IF NOT EXISTS idx_polymarket_price_points_recent
     ON polymarket_price_points (token_id, timestamp_ms DESC);
--- ★ MITIGATION (2026-05-26): the (token_id, timestamp_ms DESC) compound
--- index above leads with token_id, so a range scan on timestamp_ms
--- alone (e.g. the retention prune in src/data/polymarket_history.py)
--- cannot use it and falls back to a sequential scan on the full
--- table.  On the production Postgres mirror with ~2.7M rows that
--- exceeded the default statement_timeout and left the dualwrite
--- prune ~2.3M rows behind the SQLite primary on 2026-05-26.
--- This timestamp-only index makes ranged DELETE / SELECT fast on
--- both backends.  Created CONCURRENTLY on prod via:
---   railway ssh "python -c 'from src.data.db.postgres import _get_pool; ...
---   CREATE INDEX CONCURRENTLY IF NOT EXISTS
---     idx_polymarket_price_points_ts
---     ON polymarket_price_points (timestamp_ms)'"
--- ; this DDL persists it in the canonical schema so a fresh deploy
--- (or a developer's local SQLite) gets the same shape automatically.
+-- Old prices are deleted by their time alone, which the index above does not help.
 CREATE INDEX IF NOT EXISTS idx_polymarket_price_points_ts
     ON polymarket_price_points (timestamp_ms);
 

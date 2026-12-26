@@ -5,7 +5,6 @@ import sqlite3
 from src.data import database as db
 from src.data import decision_journal
 from src.data.feature_store import compute_features
-from src.data.polymarket_history import PolymarketHistoricalProvider, store_markets
 from src.learning.schema import ensure_sqlite_schema
 from src.learning.source_inventory import seed_source_inventory
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal
@@ -55,43 +54,6 @@ def test_a_mirror_without_the_table_gets_no_data_sources(monkeypatch, caplog):
     assert for_read_calls and all(for_read_calls)
     assert "Check for migrations that did not run" in caplog.text
     assert conn.execute("SELECT COUNT(*) FROM source_inventory").fetchone()[0] >= 5
-
-
-def test_polymarket_historical_provider_is_point_in_time(monkeypatch):
-    _memory_db(monkeypatch)
-
-    store_markets(
-        [
-            {
-                "id": "btc-up",
-                "question": "Will BTC finish green?",
-                "active": True,
-                "closed": False,
-                "volume": 100,
-                "outcomePrices": ["0.42", "0.58"],
-            }
-        ],
-        observed_at_ms=1_000,
-    )
-    store_markets(
-        [
-            {
-                "id": "btc-up",
-                "question": "Will BTC finish green?",
-                "active": True,
-                "closed": False,
-                "volume": 200,
-                "outcomePrices": ["0.66", "0.34"],
-            }
-        ],
-        observed_at_ms=2_000,
-    )
-
-    early = PolymarketHistoricalProvider(as_of_ms=1_500).fetch_markets(limit=10)
-    late = PolymarketHistoricalProvider(as_of_ms=2_500).fetch_markets(limit=10)
-
-    assert early[0]["outcomePrices"] == ["0.42", "0.58"]
-    assert late[0]["outcomePrices"] == ["0.66", "0.34"]
 
 
 def test_expanded_feature_vector_accepts_external_inputs():

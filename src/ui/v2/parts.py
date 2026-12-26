@@ -282,6 +282,16 @@ def _loss_limits(bot, facts):
                 f"${seen['drawdown']:,.0f} below the best value, at most ${seen['drawdown_budget']:,.0f}.")
 
 
+def _database(bot, facts):
+    with closing(read_sqlite(Path(config.DB_PATH))) as conn:
+        page, pages, empty = (conn.execute(f"PRAGMA {name}").fetchone()[0] for name in ("page_size", "page_count", "freelist_count"))
+    size, spare = page * pages / 1e9, page * empty / 1e9
+    text = f"The file has {size:,.1f} GB."
+    if spare > 1 and spare > size / 2:
+        return LIMITED, f"{text} {spare:,.1f} GB of it are empty: python -m scripts.vacuum_runtime_db gives them back."
+    return ON, text
+
+
 HELPERS = (
     ("Prices", "Live prices of Hyperliquid, for every decision.", None, _prices),
     ("Prices of other exchanges", "Confirm a move, and fill in for missing prices.", None, _other_exchanges),
@@ -301,6 +311,7 @@ HELPERS = (
     ("Learned trade size", "Learns from finished trades how big the next should be.", "rl_sizer",
      _network("rl_sizer", "Needs 50 finished trades, and PyTorch.")),
     ("Hedge", "Would bet against the market before a crash.", "cross_venue_hedger", _hedge),
+    ("Database", "Holds everything the bot knows. Old prices are deleted.", "bg-housekeeping", _database),
 )
 
 

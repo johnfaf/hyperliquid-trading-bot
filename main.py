@@ -371,6 +371,13 @@ class HyperliquidResearchBot:
                                  expected_interval_s=float(refused_signals.EVERY_S))
         self._startup_background_task_names.append("bg-refused-signals")
 
+        from src.data import housekeeping
+
+        self.task_runner.register("bg-housekeeping", housekeeping.tidy,
+                                  interval_seconds=housekeeping.EVERY_S, initial_delay_seconds=600)
+        health_registry.register("bg-housekeeping", affects_trading=False)
+        self._startup_background_task_names.append("bg-housekeeping")
+
         if not self._deferred_background_task_names:
             self._deferred_background_tasks_started = True
 

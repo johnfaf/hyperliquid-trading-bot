@@ -212,8 +212,8 @@ def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
     assert registered[0][1] >= 15.0
     assert registered[0][2] == 5.0
     assert calls[0] == ("bg-heartbeat", False)
-    assert registered[-1][:2] == ("bg-refused-signals", 3600)
-    assert calls[-1] == ("bg-refused-signals", False)
+    assert [job[:2] for job in registered[-2:]] == [("bg-refused-signals", 3600), ("bg-housekeeping", 60)]
+    assert calls[-2:] == [("bg-refused-signals", False), ("bg-housekeeping", False)]
 
 
 def test_register_background_tasks_staggers_heavy_scanners(monkeypatch):

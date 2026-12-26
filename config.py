@@ -207,16 +207,10 @@ BOOT_DB_AUDIT_BACKGROUND = os.environ.get(
 STRATEGY_PER_TRADER_CAP = int(
     os.environ.get("STRATEGY_PER_TRADER_CAP", 2)
 )
-# ★ AUDIT FIX (May 2026): polymarket history tables
-# (polymarket_price_points, polymarket_market_snapshots) accumulate
-# rows on every scan with no built-in retention.  Production saw
-# ~4.5M rows and a 15 GB SQLite DB on 2026-05-25.  The bot only
-# consults the most recent polymarket data for signal generation
-# (last few hours -> last 24-48 h max), so older rows are pure
-# storage cost.  Default 30 days keeps a generous buffer.  Set to
-# 0 to disable retention pruning entirely (preserves all history).
+# Days to keep the prices of Polymarket questions.  The bot looks back one hour at most, and only after a restart.
+# 0 keeps everything, which adds a gigabyte every few days.
 POLYMARKET_HISTORY_RETENTION_DAYS = int(
-    os.environ.get("POLYMARKET_HISTORY_RETENTION_DAYS", 30)
+    os.environ.get("POLYMARKET_HISTORY_RETENTION_DAYS", 1)
 )
 
 # ─── Feature Store (Postgres-only, auto-enabled when POSTGRES_DSN set) ─
@@ -1997,17 +1991,6 @@ POLYMARKET_MIN_LIQUIDITY = float(
 POLYMARKET_MAX_MARKETS_PER_SCAN = int(
     os.environ.get("POLYMARKET_MAX_MARKETS_PER_SCAN", 100)
 )
-POLYMARKET_TRADE_BACKFILL_SOURCE = str(
-    os.environ.get("POLYMARKET_TRADE_BACKFILL_SOURCE", "data_api") or "data_api"
-).strip().lower()
-if POLYMARKET_TRADE_BACKFILL_SOURCE not in {"data_api", "clob"}:
-    POLYMARKET_TRADE_BACKFILL_SOURCE = "data_api"
-POLYMARKET_TRADE_BACKFILL_TAKER_ONLY = os.environ.get(
-    "POLYMARKET_TRADE_BACKFILL_TAKER_ONLY", "false"
-).lower() in ("true", "1", "yes")
-POLYMARKET_TRADE_BACKFILL_LIMIT_PER_MARKET = int(
-    os.environ.get("POLYMARKET_TRADE_BACKFILL_LIMIT_PER_MARKET", 200)
-)
 
 # ─── Options Flow Integration ───────────────────────────────
 OPTIONS_FLOW_ENABLED = os.environ.get("OPTIONS_FLOW_ENABLED", "true").lower() in ("true", "1", "yes")
@@ -2131,7 +2114,6 @@ def _validate_config_bounds() -> None:
         ("DISCOVERY_CYCLE_INTERVAL", 60, 2_592_000, 86400),
         ("POLYMARKET_SCAN_INTERVAL", 10, 3600, 180),
         ("POLYMARKET_MAX_MARKETS_PER_SCAN", 10, 10_000, 100),
-        ("POLYMARKET_TRADE_BACKFILL_LIMIT_PER_MARKET", 1, 10_000, 200),
         ("OPTIONS_FLOW_SCAN_INTERVAL", 10, 3600, 120),
         ("FEATURE_STORE_BOOTSTRAP_TOP_COINS", 0, 100, 8),
         ("HL_BOT_BACKUP_MAX_WALLET_FILLS", 0, 1_000_000, 5000),

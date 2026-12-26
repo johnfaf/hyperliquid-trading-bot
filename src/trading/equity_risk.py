@@ -26,7 +26,9 @@ class EquityRiskLedger:
     def __init__(self, path):
         self.path = Path(path)
 
-    def observe(self, account, *, now, equity, cash=None, exposure=None, complete=True, day_baseline=None):
+    def observe(self, account, *, now, equity, cash=None, exposure=None, complete=True, day_baseline=None,
+                min_gap_seconds=0):
+        """``min_gap_seconds`` skips a value so soon after the last one, unless a trade closed in between."""
         now = utc(now)
         stamp = now.isoformat()
         equity, cash, exposure = map(amount, (equity, cash, exposure))
@@ -48,6 +50,9 @@ class EquityRiskLedger:
                                  (account,)).fetchone()
             if prior and prior["observed_at"] > stamp:
                 raise ValueError("out-of-order equity observation")
+            if prior and prior["complete"] and complete and prior["cash"] == cash \
+                    and (now-utc(prior["observed_at"])).total_seconds() < min_gap_seconds:
+                return
             peak = prior["peak"] if prior else None
             drawdown = prior["max_drawdown"] if prior else None
             if complete:
@@ -195,7 +200,8 @@ def observe_paper(mids, *, now):
             equity += (mark-entry)*size*leverage*(1 if trade["side"] == "long" else -1)
         exposure += mark*size*leverage
     paper_ledger().observe(PAPER_ACCOUNT, now=now, equity=equity if complete else None,
-                           cash=cash, exposure=exposure if complete else None, complete=complete)
+                           cash=cash, exposure=exposure if complete else None, complete=complete,
+                           min_gap_seconds=55)      # The price watch looks every five seconds.
 
 
 def ensure_paper_entry_risk(conn, *, coin, side, entry, size, leverage, stop, metadata, now):

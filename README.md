@@ -420,6 +420,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `METRICS_ENABLED` | `true` | Expose Prometheus `/metrics` (graceful no-op if `prometheus_client` absent) |
 | `DECISION_JOURNAL_ENABLED` | `true` | Record decision snapshots/outcomes that power the why-not-trading and source-PnL rollups |
 | `POLYMARKET_MAX_MARKETS_PER_SCAN` | `100` | Hard cap of ranked markets processed each scan |
+| `POLYMARKET_HISTORY_RETENTION_DAYS` | `1` | Days to keep the prices of Polymarket questions; 0 keeps everything, which adds a gigabyte every few days |
 | `ARKHAM_API_KEY` | _(none)_ | Optional: Arkham Intelligence API key |
 | `LOG_FORMAT` | `json` | Log format: `json` (production) or `text` (local) |
 

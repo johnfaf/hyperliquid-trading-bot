@@ -812,17 +812,11 @@ def _historical_data_checks(conn: Any, findings: list[DbAuditFinding], checks: d
         "funding_history",
         "open_interest_history",
         "options_summary_history",
-        "polymarket_markets",
-        "polymarket_market_snapshots",
+        "polymarket_price_points",
     ]
-    optional_tables = [
-        "polymarket_trades",
-    ]
-    tables = required_tables + optional_tables
-    counts = {table: _count(conn, table) for table in tables if _table_exists(conn, table)}
+    counts = {table: _count(conn, table) for table in required_tables if _table_exists(conn, table)}
     checks["historical_sources"] = counts
     empty_required = [name for name in required_tables if counts.get(name, 0) == 0]
-    empty_optional = [name for name in optional_tables if counts.get(name, 0) == 0]
     if empty_required:
         _add(
             findings,
@@ -831,15 +825,6 @@ def _historical_data_checks(conn: Any, findings: list[DbAuditFinding], checks: d
             "Historical source tables exist but have no persisted rows.",
             empty_tables=empty_required,
         )
-    if empty_optional:
-        _add(
-            findings,
-            "historical_source_tables_optional_empty",
-            "low",
-            "Optional historical source tables are still empty.",
-            empty_tables=empty_optional,
-        )
-
 
 def _regime_checks(
     conn: Any,
@@ -2046,32 +2031,8 @@ def _repair_historical_sources(actions: list[DbRepairAction]) -> None:
     except Exception as exc:
         results["options_flow_error"] = str(exc)
 
-    try:
-        from src.data.polymarket_history import PolymarketHistoricalDownloader, normalize_market_id
-
-        downloader = PolymarketHistoricalDownloader()
-        markets = downloader.fetch_gamma_markets(limit=100, offset=0)
-        market_rows = int(downloader.backfill_markets(max_markets=100, page_size=100) or 0)
-        market_ids = [normalize_market_id(market) for market in markets[:25]]
-        trade_rows = int(
-            downloader.backfill_recent_trades(
-                markets[:25],
-                per_market=int(getattr(config, "POLYMARKET_TRADE_BACKFILL_LIMIT_PER_MARKET", 50)),
-                max_markets=25,
-            )
-            or 0
-        )
-        results["polymarket"] = {
-            "market_rows": market_rows,
-            "trade_rows": trade_rows,
-            "market_ids": market_ids[:10],
-            "trade_source": getattr(downloader, "trade_source", "data_api"),
-        }
-    except Exception as exc:
-        results["polymarket_error"] = str(exc)
-
     inserted_total = 0
-    for key in ("derivatives", "options_flow", "polymarket"):
+    for key in ("derivatives", "options_flow"):
         payload = results.get(key)
         if isinstance(payload, dict):
             for value in payload.values():

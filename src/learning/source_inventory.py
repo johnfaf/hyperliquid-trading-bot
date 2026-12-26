@@ -102,11 +102,11 @@ def _default_source_inventory() -> List[Dict[str, Any]]:
             "category": "prediction_market",
             "required": False,
             "supports_live": True,
-            "supports_historical": True,
+            "supports_historical": False,
             "point_in_time_safe": True,
-            "min_history_days": 180,
+            "min_history_days": 0,
             "expected_freshness_seconds": 300,
-            "notes": "Event probability and event-flow feature source.",
+            "notes": "Odds of crypto questions. Only the last prices are kept.",
             "metadata": {"health_aliases": ["polymarket"]},
         },
         {
@@ -557,16 +557,10 @@ def collect_source_health_snapshot_rows(registry=None) -> List[Dict[str, Any]]:
     rows_by_source["deribit_options"] = _alias_registry_row(
         "deribit_options", registry_snapshot, ["options_flow", "deribit"]
     )
-    if "polymarket" not in rows_by_source:
+    if rows_by_source.get("polymarket", {}).get("status", "UNKNOWN") == "UNKNOWN":
+        # Right after a start the scanner has not looked yet, but the prices of the last run may still be fresh.
         rows_by_source["polymarket"] = _derive_timestamp_table_health(
-            "polymarket", "polymarket_market_snapshots", "observed_at_ms"
-        )
-    elif rows_by_source["polymarket"].get("status") == "UNKNOWN":
-        # During startup safe-repair there may be a DB snapshot but the live
-        # scanner has not marked the registry yet. Prefer persisted freshness
-        # over recording an unhelpful UNKNOWN/no-snapshot row.
-        rows_by_source["polymarket"] = _derive_timestamp_table_health(
-            "polymarket", "polymarket_market_snapshots", "observed_at_ms"
+            "polymarket", "polymarket_price_points", "timestamp_ms"
         )
     rows_by_source["golden_wallets"] = _derive_golden_wallet_health()
     rows_by_source["feature_store"] = _derive_feature_store_health()
