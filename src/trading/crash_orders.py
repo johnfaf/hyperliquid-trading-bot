@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from src.backtest.simulator import DAY_MS, HOUR_MS
 from src.data import hyperliquid_client
 from src.signals import crash_dips
-from src.trading.crash_buyer import MINUTE_MS, CrashBuyer
+from src.trading.crash_buyer import MINUTE_MS, SLOW_MS, CrashBuyer
 from src.trading.testnet import VALID_MS, Lost, Refused, Testnet, total
 
 logger = logging.getLogger(__name__)
@@ -52,6 +52,8 @@ class TestnetBuyer(CrashBuyer):
         super().__init__(path, balance, rule, feed)
         self.venue = venue
         self._mids: Dict[str, float] = {}
+        self._heard_ms = self._checked_ms   # When the test network last answered
+        self._key_due_ms, self._bad_key = 0, ""   # When to look at the key again, and what was wrong with it
         with closing(self._connect()) as db, db:
             db.executescript(_ORDERS)
 
@@ -94,6 +96,7 @@ class TestnetBuyer(CrashBuyer):
                 logger.warning("Crash buyer: still unknown what became of an order in %s: %s", order["coin"], exc)
         try:
             self._mids = self.venue.get_all_mids()
+            self._heard_ms = now
         except Lost as exc:
             logger.warning("Crash buyer: no fresh prices: %s", exc)
         return self._mids
@@ -187,6 +190,22 @@ class TestnetBuyer(CrashBuyer):
         if prices:   # Without them the account's value is unknown: try again next minute.
             super()._end_hour(db, now, prices)
             self._compare(db, now, prices)
+
+    def _report(self, now: int) -> Tuple[str, str]:
+        trouble, held = super()._report(now)
+        if now > self._heard_ms + SLOW_MS:
+            return trouble or "the test network does not answer", held
+        if self._bad_key or now >= self._key_due_ms:   # A key stops working after half a year at most
+            self._key_due_ms = now + HOUR_MS
+            try:
+                self.venue.check_key()
+                self._bad_key = ""
+            except Lost:
+                pass
+            except ValueError as exc:
+                logger.warning("Crash buyer: it cannot trade: %s", exc)
+                self._bad_key = "the key of its API wallet no longer works"
+        return trouble or self._bad_key, held
 
     def _compare(self, db: sqlite3.Connection, now: int, prices: Dict[str, float]) -> None:
         """Close in the books what was sold outside the bot, by hand or by the exchange."""

@@ -3,13 +3,14 @@
 
     python -m scripts.crash_buyer run       # Keep running on paper; needs no keys and little memory
     python -m scripts.crash_buyer status
+    python -m scripts.crash_buyer alarm     # Set up an email for when it stops
     python -m scripts.crash_buyer close     # Sell everything and stop for good
 
 The same with orders on Hyperliquid's test network, which uses play money:
 
     python -m scripts.crash_buyer test-setup            # Save and check the key of a test-network API wallet
     python -m scripts.crash_buyer test-drill            # Fake a crash: buy, restart, sell, compare
-    python -m scripts.crash_buyer run --test-orders     # status and close take --test-orders too
+    python -m scripts.crash_buyer run --test-orders     # status, alarm and close take --test-orders too
 
 The main bot runs the paper version in the background.  deploy/crash-buyer/install.sh sets either up on
 its own in a small container that restarts by itself.  See docs/crash-buyer.md.
@@ -35,7 +36,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
-from src.trading.crash_buyer import CrashBuyer, path_for, status  # noqa: E402
+from src.trading import crash_alarm  # noqa: E402
+from src.trading.crash_buyer import CrashBuyer, overdue, path_for, status  # noqa: E402
 
 logger = logging.getLogger("crash_buyer")
 TICK_S = 5.0
@@ -124,6 +126,30 @@ def test_drill(args) -> int:
         raise SystemExit(f"The drill stopped: {exc}") from exc
 
 
+def alarm(args) -> int:
+    path = account_file(args)
+    if not path.exists():
+        raise SystemExit(f"no account at {path}; the bot creates it when it runs")
+    print("Email alarm: Healthchecks.io sends you an email when this crash buyer stops. It is free.\n"
+          "Sign up at https://healthchecks.io with your email address, and open the link it sends you.\n"
+          "Then copy the address beside \"My First Check\". It starts with https://hc-ping.com/\n"
+          "If another crash buyer uses that one already, click Add Check and take the new one's.")
+    try:
+        while pasted := input("Paste the address, or press Enter to skip this: ").strip():
+            try:
+                crash_alarm.arm(path, pasted)
+            except crash_alarm.Unsent as exc:
+                print(f"That did not work: {exc}.")
+                continue
+            print("The alarm is set. You should get two emails: a test alarm, DOWN, about now, and UP within ten\n"
+                  "minutes, when the crash buyer reports that it is ready. If not, look in your spam folder.")
+            return 0
+    except EOFError:
+        print("\nThere is no terminal to answer in. With Docker, use: docker exec -it")
+    print("Nothing was changed.")
+    return 0
+
+
 def close(args) -> int:
     path = account_file(args)
     if not path.exists():
@@ -152,8 +178,19 @@ def show(args) -> int:
         print("NOT RUNNING: " + (f"last price check {_day(s['seen_ms'])} UTC" if s["seen_ms"] else "no price check yet"))
     if s["stopped_ms"]:
         print(f"Stopped for good on {_day(s['stopped_ms'])} UTC, by the loss limit or the close command")
+    if late := overdue(s, s["trades"], int(time.time() * 1000)):
+        print(f"LATE: it could not sell {', '.join(late)} in time, and keeps trying")
     if s["btc_dip"] is not None and s["btc_needs"] is not None:
         print(f"Bitcoin is {s['btc_dip']:+.2%} from its hourly average; buying starts at {s['btc_needs']:+.2%}")
+    else:
+        print("Not ready to buy: it has too little price history yet")
+    armed = crash_alarm.file_for(path)
+    if not armed.exists():
+        print(f"Email alarm: off. How to set it up: {crash_alarm.GUIDE}")
+    elif age <= 180 and time.time() - armed.stat().st_mtime > 180:
+        print(f"Email alarm: NOT WORKING since {_day(armed.stat().st_mtime * 1000)} UTC. What to do: {crash_alarm.GUIDE}")
+    else:
+        print("Email alarm: on")
     print(f"{s['closed']} finished trades on {s['crash_days']} crash days, {s['open']} open")
     if s["orders"]:
         print("Orders: " + ", ".join(f"{s['orders'].get(state, 0)} {words}" for state, words in (
@@ -187,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     look = commands.add_parser("status", parents=[shared], help="results so far")
     look.add_argument("--last", type=int, default=20, help="how many trades to list")
     look.set_defaults(action=show)
+    commands.add_parser("alarm", parents=[shared], help="set up an email for when it stops").set_defaults(action=alarm)
     commands.add_parser("close", parents=[shared], help="sell everything and stop for good").set_defaults(action=close)
     commands.add_parser("test-setup", parents=[key], help="save a test-network key").set_defaults(action=test_setup)
     test = commands.add_parser("test-drill", parents=[key], help="buy, restart, sell and compare, in about a minute")

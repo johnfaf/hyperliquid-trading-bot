@@ -9,6 +9,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/johnfaf/hyperliquid-trading-bot/main/deploy/crash-buyer/install.sh | sudo bash -s -- test-orders
 #
 # Run it again to update; the account is kept.  Add a full 40-character commit to pick a version.
+# At the end it offers to set up an email alarm, unless there is one already.
 set -euo pipefail
 
 fail() {
@@ -19,7 +20,7 @@ fail() {
 # In a function, so a download that breaks off halfway runs nothing.
 main() {
     local version=main name=hyperliquid-crash-buyer flag="" money="on paper money" account=bot.crash_buyer.sqlite3
-    local state work commit started looked argument box
+    local state work commit started looked argument box alarm
     for argument in "$@"; do
         if [[ "$argument" == test-orders ]]; then
             name=hyperliquid-crash-buyer-test flag=--test-orders account=bot.crash_test.sqlite3
@@ -30,7 +31,7 @@ main() {
             fail "Give test-orders, a full 40-character commit, or nothing."
         fi
     done
-    state=/var/lib/$name
+    state=/var/lib/$name alarm=/var/lib/$name/${account%.sqlite3}.alarm
     [[ $(id -u) == 0 ]] || fail "Run this with sudo."
     docker info >/dev/null 2>&1 || fail "Docker is not running on this server."
 
@@ -80,7 +81,16 @@ main() {
             printf '\nThe crash buyer is running, %s. Version %s.\n' "$money" "${commit:0:7}"
             docker exec "$name" python -m scripts.crash_buyer status $flag
             printf '\nIt needs about six minutes to load prices before it can buy. To see how it is doing:\n'
-            printf '  sudo docker exec %s python -m scripts.crash_buyer status %s\n' "$name" "$flag"
+            printf '  sudo docker exec %s python -m scripts.crash_buyer status %s\n\n' "$name" "$flag"
+
+            while { : </dev/tty; } 2>/dev/null; do   # Only when somebody is there to answer
+                [[ -e "$alarm" ]] || docker exec -it "$name" python -m scripts.crash_buyer alarm $flag </dev/tty || break
+                cmp -s /var/lib/hyperliquid-crash-buyer/bot.crash_buyer.alarm /var/lib/hyperliquid-crash-buyer-test/bot.crash_test.alarm || break
+                rm "$alarm"
+                printf '\nBut your other crash buyer has this address too, and each would hide that the other has stopped.\n'
+                printf 'This one needs its own.\n\n'
+            done
+            [[ -e "$alarm" ]] || printf 'To set up the email alarm later:\n  sudo docker exec -it %s python -m scripts.crash_buyer alarm %s\n' "$name" "$flag"
             return
         fi
     done
