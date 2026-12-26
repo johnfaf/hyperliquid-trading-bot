@@ -63,7 +63,8 @@ async def refusals(request: Request, hours: int = 24):
     hours = hours if hours in dict(refusal_report.WINDOWS) else 24
     report = await run_in_threadpool(get_ttl, ("refusals", hours), 15, lambda: refusal_report.report(hours))
     return get_templates().TemplateResponse(request, "refusals.html", {
-        "title": "Why ideas are refused", "report": report, "windows": refusal_report.WINDOWS})
+        "title": "Why ideas are refused", "report": report, "windows": refusal_report.WINDOWS,
+        "cycle_minutes": round(config.TRADING_CYCLE_INTERVAL / 60)})
 
 
 @router.get("/crash-buyer", response_class=HTMLResponse)
@@ -124,13 +125,13 @@ def _reward_report(path: Path | None) -> dict | None:
 
 
 @router.get("/trades", response_class=HTMLResponse)
-async def trades(request: Request, days: int = 7, group: str = "source", scope: str = "copy", period: str = "rolling"):
+async def trades(request: Request, days: int = 7, group: str = "source", scope: str = "all", period: str = "rolling"):
     if not verify_cookie(request):
         return RedirectResponse("/login", status_code=303)
     from src.ui.v2.app import get_templates
     days = days if days in (1, 7, 30) else 7
     group = group if group in ("source", "asset", "side", "route") else "source"
-    scope = "all" if scope == "all" else "copy"
+    scope = "copy" if scope == "copy" else "all"
     period = "week" if period == "week" else "rolling"
     ledger = request.app.state.restored_ledger
     read = {"path": ledger, "immutable": True} if ledger is not None else {}

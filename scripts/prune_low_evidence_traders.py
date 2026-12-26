@@ -17,13 +17,11 @@ NOT touch:
 Crucially it tags ``metadata.status = "low_evidence"`` so they are
 NOT treated as bots: ``db.get_known_bot_addresses`` skips that tag, so
 the next discovery cycle re-evaluates them and any that build a real
-track record return to the active/copyable set automatically. Fully
-reversible (the dashboard "restore" control flips ``active`` back too).
+track record return to the active/copyable set automatically.
 
 DB note: backend is dualwrite.  An UPDATE through ``db.get_connection``
-executes on SQLite (authoritative) and is mirrored to Postgres -- the
-same path ``db.mark_trader_inactive`` uses in production -- so a single
-run cleans both stores.
+executes on SQLite (authoritative) and is mirrored to Postgres, so a
+single run cleans both stores.
 
 Usage:
     # Dry-run (default): prints exactly what WOULD be deactivated. No writes.

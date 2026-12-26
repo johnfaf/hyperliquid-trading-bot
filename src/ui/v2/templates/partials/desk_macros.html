@@ -23,7 +23,7 @@
 {%- endmacro %}
 
 {% macro money(amount, signed=false) -%}
-{% if amount is none %}<span class="desk-muted">Unavailable</span>{% else %}{% if amount < 0 %}-{% elif signed and amount > 0 %}+{% endif %}${{ "{:,.2f}".format(amount|abs) }}{% endif %}
+{% if amount is none %}<span class="desk-muted">Unavailable</span>{% else %}{% if amount <= -0.005 %}-{% elif signed and amount >= 0.005 %}+{% endif %}${{ "{:,.2f}".format(amount|abs) }}{% endif %}
 {%- endmacro %}
 
 {% macro no_host_status() -%}

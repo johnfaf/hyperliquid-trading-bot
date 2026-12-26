@@ -1,195 +1,50 @@
 {% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge %}
+{% set f = data.filters %}
+{% macro link(what=f.what, before="") %}/audit?{{ {"what": what, "source": f.source, "coin": f.coin, "before": before}|urlencode }}{% endmacro %}
 {% block content %}
-{% set c = data.counts %}
-<div class="mb-4"><a class="text-sm text-sky-300 hover:text-sky-100 underline" href="/decision-coverage">Decision Coverage</a></div>
-<section class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Kill switch trips</div>
-    <div class="mt-1 text-2xl font-semibold {% if c.kill_switch_activations %}text-rose-300{% else %}text-slate-200{% endif %}">{{ c.kill_switch_activations }}</div>
-    <div class="mt-1 text-[10px] text-slate-500">last {{ data.filters.days }}d</div>
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Operator clears</div>
-    <div class="mt-1 text-2xl font-semibold {% if c.kill_switch_clears %}text-emerald-300{% else %}text-slate-200{% endif %}">{{ c.kill_switch_clears }}</div>
-    <div class="mt-1 text-[10px] text-slate-500">last {{ data.filters.days }}d</div>
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Active quarantines</div>
-    <div class="mt-1 text-2xl font-semibold {% if c.active_quarantines %}text-amber-300{% else %}text-slate-200{% endif %}">{{ c.active_quarantines }}</div>
-    <div class="mt-1 text-[10px] text-slate-500">calibration</div>
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Decisions</div>
-    <div class="mt-1 text-2xl font-semibold text-slate-100">{{ c.decisions }}</div>
-    <div class="mt-1 text-[10px] text-slate-500">recent snapshots</div>
-  </div>
-</section>
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("shield", 15) }} Decisions</div><h1>Every decision</h1>
+      <p class="desk-muted">Each idea the bot looked at, the latest first. <a class="desk-table-link" href="/refusals">Counted by reason</a></p></div>
+    <div class="desk-actions"><a href="{{ link() }}" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
+  </header>
+  <form class="desk-review-controls" method="get" action="/audit">
+    <div class="desk-segments" aria-label="What became of it">
+      <a href="{{ link('') }}"{% if not f.what %} aria-current="true"{% endif %}>All</a>
+      {% for key, label in outcomes.items() %}<a href="{{ link(key) }}"{% if f.what == key %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</div>
+    {% if f.what %}<input type="hidden" name="what" value="{{ f.what }}">{% endif %}
+    <label>Source <select name="source" onchange="this.form.submit()"><option value="">All</option>
+      {% for key, name in data.sources %}<option value="{{ key }}"{% if key == f.source %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+    <label>Coin <input name="coin" value="{{ f.coin }}" size="8" placeholder="All" autocomplete="off"></label>
+    <button>Show</button>
+  </form>
 
-<form method="get" action="/audit" class="mb-4 flex flex-wrap gap-2 items-end">
-  <div>
-    <label class="block text-[10px] uppercase text-slate-500">decision_id</label>
-    <input name="decision_id" value="{{ data.filters.decision_id }}"
-           class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs w-72 font-mono" />
-  </div>
-  <div>
-    <label class="block text-[10px] uppercase text-slate-500">status</label>
-    <select name="status" class="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs">
-      <option value="">any</option>
-      <option value="executed" {% if data.filters.status == 'executed' %}selected{% endif %}>executed</option>
-      <option value="rejected" {% if data.filters.status == 'rejected' %}selected{% endif %}>rejected</option>
-      <option value="firewall_prescreen_approved" {% if data.filters.status == 'firewall_prescreen_approved' %}selected{% endif %}>prescreen_approved</option>
-      <option value="firewall_prescreen_rejected" {% if data.filters.status == 'firewall_prescreen_rejected' %}selected{% endif %}>prescreen_rejected</option>
-      <option value="candidate" {% if data.filters.status == 'candidate' %}selected{% endif %}>candidate</option>
-      <option value="paper_only" {% if data.filters.status == 'paper_only' %}selected{% endif %}>paper_only</option>
-    </select>
-  </div>
-  <button class="bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold py-1.5 px-3 rounded">Filter</button>
-  <a href="/audit" class="text-xs text-slate-400 hover:text-white">clear</a>
-</form>
+  <section class="desk-panel" id="decisions">
+    <div class="desk-panel-heading"><div><h2>{{ outcomes.get(f.what, "All ideas") }}</h2><p>{% if data.available %}{{ "{:,}".format(data.count) }}{% if data.count != data.looked_at %} of {{ "{:,}".format(data.looked_at) }}{% endif %}{% if f.before %} before {{ f.before[:16]|replace("T", " ") }} UTC{% endif %}{% else %}The journal cannot be read{% endif %}</p></div>
+      {% if f.before %}<a href="{{ link() }}" class="desk-text-link">To the latest {{ icon("arrow", 15) }}</a>{% endif %}</div>
+    {% if data.rows %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Decisions">
+      <table class="desk-table desk-decisions"><thead><tr><th scope="col">Time (UTC)</th><th scope="col">Coin</th><th scope="col">Side</th><th scope="col">Source</th><th scope="col">Why refused</th><th scope="col">Sure</th><th scope="col">Outcome</th></tr></thead>
+        <tbody>{% for d in data.rows %}
+          <tr><th scope="row"><a class="desk-table-link" href="/audit/{{ d.id|urlencode }}">{{ d.at[5:] }}</a></th><td>{{ d.coin }}</td>
+            <td>{% if d.side in ("long", "short") %}{{ badge(d.side|capitalize, "good" if d.side == "long" else "bad") }}{% endif %}</td>
+            <td>{{ d.source }}{% if d.which %}<small>{{ d.which }}</small>{% endif %}</td>
+            <td>{{ d.rule }}{% if d.reason %}<small>{{ d.reason[:160] }}</small>{% endif %}</td>
+            <td>{{ "{:.0%}".format(d.sure) if d.sure is not none else "" }}</td>
+            <td>{% if d.trade %}<a href="/trades/{{ d.trade }}">{{ badge(*d.outcome) }}</a>{% else %}{{ badge(*d.outcome) }}{% endif %}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+    {% if data.rows|length < data.count %}<p class="desk-decision-empty"><a class="desk-text-link" href="{{ link(before=data.rows[-1].created_at) }}">Older ones {{ icon("arrow", 15) }}</a></p>{% endif %}
+    {% elif data.available %}<p class="desk-decision-empty">{{ "No decision fits." if f.what or f.source or f.coin or f.before else "The bot has not looked at any idea yet." }}</p>{% endif %}
+  </section>
 
-<section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-  <div class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded">
-    <div class="px-3 py-2 border-b border-slate-800 text-xs font-semibold text-slate-300 flex items-center justify-between">
-      <span>Decision snapshots</span>
-      <span class="text-[10px] font-normal text-slate-500">click a row for why-enter / why-reject</span>
-    </div>
-    <div class="overflow-x-auto">
-      <table class="w-full text-xs">
-        <thead class="bg-slate-950/60 text-slate-400">
-          <tr>
-            <th class="text-left py-2 px-3 font-medium">Time</th>
-            <th class="text-left py-2 px-3 font-medium">Coin</th>
-            <th class="text-left py-2 px-3 font-medium">Side</th>
-            <th class="text-left py-2 px-3 font-medium">Source</th>
-            <th class="text-right py-2 px-3 font-medium">Raw</th>
-            <th class="text-right py-2 px-3 font-medium">Calibrated</th>
-            <th class="text-left py-2 px-3 font-medium">Status</th>
-            <th class="text-left py-2 px-3 font-medium">Reject reason</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-slate-800">
-          {% for d in data.decisions %}
-          {% set w = d.why or {} %}
-          <tr class="hover:bg-slate-800/40 cursor-pointer"
-              onclick="this.nextElementSibling.classList.toggle('hidden')">
-            <td class="py-1.5 px-3 text-slate-500 font-mono">{{ (d.created_at|string)[:19] }}</td>
-            <td class="py-1.5 px-3 text-slate-200">{{ d.coin or '—' }}</td>
-            <td class="py-1.5 px-3 text-slate-400">{{ (d.side or '')|upper }}</td>
-            <td class="py-1.5 px-3 text-slate-400 font-mono text-[10px]">{{ d.source_key or d.source or '—' }}</td>
-            <td class="py-1.5 px-3 text-right text-slate-400">
-              {% if d.raw_confidence is none %}—{% else %}{{ '%.2f'|format(d.raw_confidence) }}{% endif %}
-            </td>
-            <td class="py-1.5 px-3 text-right text-slate-300">
-              {% if d.calibrated_confidence is none %}—{% else %}{{ '%.2f'|format(d.calibrated_confidence) }}{% endif %}
-            </td>
-            <td class="py-1.5 px-3">
-              <span class="inline-block px-2 py-0.5 rounded text-[10px]
-                {% if d.final_status == 'executed' %}bg-emerald-900/60 text-emerald-200
-                {% elif 'reject' in (d.final_status or '') %}bg-rose-900/60 text-rose-200
-                {% elif d.final_status == 'paper_only' or 'prescreen' in (d.final_status or '') %}bg-slate-700 text-slate-200
-                {% else %}bg-slate-800 text-slate-300{% endif %}">
-                {{ (d.final_status or 'unknown')|upper }}
-              </span>
-            </td>
-            <td class="py-1.5 px-3 text-slate-500 text-[10px] font-mono">{{ d.rejection_reason or '' }}</td>
-          </tr>
-          <tr class="hidden bg-slate-950/70">
-            <td colspan="8" class="px-4 py-3">
-              <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-[11px]">
-                <div>
-                  <div class="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Why {{ 'rejected' if 'reject' in (d.final_status or '') else 'entered' }}</div>
-                  <div class="text-slate-300">{{ w.signal_reason or '—' }}</div>
-                  {% if w.rejection_reason %}
-                  <div class="mt-1 text-rose-300 font-mono break-all">✗ {{ w.rejection_reason }}</div>
-                  {% endif %}
-                  <div class="mt-1 text-slate-500">strategy: <span class="text-slate-300">{{ w.strategy_type or '—' }}</span></div>
-                </div>
-                <div>
-                  <div class="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Market read</div>
-                  <div class="text-slate-300">regime: {{ w.regime or '—' }}
-                    {% if w.regime_confidence is not none %}<span class="text-slate-500">({{ '%.0f'|format((w.regime_confidence or 0) * 100) }}%)</span>{% endif %}
-                  </div>
-                  {% if w.countertrend_block_side %}
-                  <div class="mt-1 text-amber-300">countertrend block: {{ w.countertrend_block_side }}</div>
-                  {% endif %}
-                </div>
-                <div>
-                  <div class="text-[10px] uppercase tracking-wide text-slate-500 mb-1">Expected value</div>
-                  {% if w.has_ev %}
-                  {% set ev = w.ev %}
-                  <div class="font-mono
-                    {% if ev.ev_bps is not none and ev.ev_bps > 0 %}text-emerald-300{% else %}text-rose-300{% endif %}">
-                    EV {{ '%.1f'|format(ev.ev_bps or 0) }}bps
-                    <span class="text-slate-500">± {{ '%.1f'|format(ev.sigma_bps or 0) }}</span>
-                  </div>
-                  <div class="mt-1 text-slate-400 font-mono text-[10px]">
-                    p_win={{ '%.2f'|format(ev.p_win or 0) }} ({{ ev.p_win_source or '?' }})
-                    · win={{ '%.0f'|format(ev.avg_win_bps or 0) }}
-                    · loss={{ '%.0f'|format(ev.avg_loss_bps or 0) }}
-                    · cost={{ '%.0f'|format(ev.cost_bps or 0) }}
-                  </div>
-                  {% else %}
-                  <div class="text-slate-600">no EV breakdown stored</div>
-                  {% endif %}
-                  <div class="mt-1 text-slate-500 font-mono text-[10px]">
-                    lev={{ w.risk.leverage or '—' }} · pos%={{ '%.3f'|format(w.risk.position_pct or 0) }}
-                    {% if d.proposed_sl_price %}· SL={{ '%.4g'|format(d.proposed_sl_price) }}{% endif %}
-                    {% if d.proposed_tp_price %}· TP={{ '%.4g'|format(d.proposed_tp_price) }}{% endif %}
-                  </div>
-                  <div class="mt-1 text-slate-600 font-mono text-[9px] break-all">{{ d.decision_id }}</div>
-                </div>
-              </div>
-            </td>
-          </tr>
-          {% else %}
-          <tr><td colspan="8" class="py-6 text-center text-slate-500">No decisions match the filter.</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="space-y-4">
-    <div class="bg-slate-900 border border-slate-800 rounded">
-      <div class="px-3 py-2 border-b border-slate-800 text-xs font-semibold text-slate-300">Kill-switch transitions</div>
-      <ul class="divide-y divide-slate-800 max-h-96 overflow-y-auto">
-        {% for k in data.kill_switch_log[:50] %}
-        <li class="px-3 py-2">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-[10px] {% if k.kind == 'kill_switch_cleared' %}text-emerald-400{% else %}text-rose-400{% endif %}">
-              {% if k.kind == 'kill_switch_cleared' %}CLEARED{% else %}TRIPPED{% endif %}
-            </span>
-            <span class="text-[10px] text-slate-500 font-mono">{{ (k.timestamp_utc or '')[:19] }}</span>
-          </div>
-          <div class="mt-1 text-xs text-slate-300 font-mono break-all">
-            {% if k.kind == 'kill_switch_cleared' %}
-              by {{ (k.operator or '?')[:32] }} — {{ k.audit_reason or k.previous_reason or '' }}
-            {% else %}
-              {{ k.reason or '?' }}
-            {% endif %}
-          </div>
-        </li>
-        {% else %}
-        <li class="px-3 py-3 text-xs text-slate-500">No kill-switch events.</li>
-        {% endfor %}
-      </ul>
-    </div>
-
-    <div class="bg-slate-900 border border-slate-800 rounded">
-      <div class="px-3 py-2 border-b border-slate-800 text-xs font-semibold text-slate-300">Active calibration quarantines</div>
-      <ul class="divide-y divide-slate-800 max-h-72 overflow-y-auto">
-        {% for q in data.calibration_quarantines %}
-        <li class="px-3 py-2">
-          <div class="text-xs text-rose-300 font-mono break-all">{{ q.source }}|{{ q.side }}|{{ q.regime }}</div>
-          <div class="text-[10px] text-slate-500">
-            ECE {{ '%.3f'|format(q.ece or 0) }} · n={{ '%.0f'|format(q.samples or 0) }}
-          </div>
-        </li>
-        {% else %}
-        <li class="px-3 py-3 text-xs text-slate-500">No quarantined sources.</li>
-        {% endfor %}
-      </ul>
-    </div>
-  </div>
-</section>
+  {% if data.stops %}
+  <section class="desk-panel" id="stops">
+    <div class="desk-panel-heading"><div><h2>Real orders stopped</h2><p>The last 30 days</p></div></div>
+    <ul class="desk-jobs">{% for s in data.stops %}
+      <li class="desk-job"><div><strong>{{ s.at }} UTC</strong><span>{{ s.why }}</span></div>{{ badge("Allowed again", "good") if s.allowed else badge("Stopped", "bad") }}</li>{% endfor %}</ul>
+  </section>
+  {% endif %}
+</div>
 {% endblock %}

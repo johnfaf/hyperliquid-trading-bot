@@ -10,6 +10,7 @@ import logging
 import requests
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -379,24 +380,23 @@ def notify_manual_close_detected(trade: Dict, exit_price: float):
     _send_message(text)
 
 
-def _write_local_kill_switch_log(payload: Dict) -> None:
-    """★ M29 FIX: guaranteed-local fallback for kill-switch alerts.
+def stop_log_folder() -> Path:
+    """Where each stop of real orders is noted, one file a day.  Beside the database, so an update keeps it."""
+    import config
 
-    Telegram alerts are best-effort -- if Telegram is down or its creds
-    are missing during a kill-switch event, an operator who SSHs in
-    has no out-of-band record of when/why the switch tripped.  Append
-    a JSONL row to ``data/kill_switch_log/YYYYMMDD.jsonl`` so the local
-    filesystem always has the audit trail.  Errors here are swallowed
-    -- we never want this fallback to itself block the kill switch.
+    return Path(config.DB_PATH).parent / "kill_switch_log"
+
+
+def _write_local_kill_switch_log(payload: Dict) -> None:
+    """Note a stop of real orders on disk, because Telegram may be down or not set up.
+
+    Errors are swallowed: this note must never keep the kill switch from acting.
     """
     try:
-        import os
         import json as _json
-        log_dir = os.path.join("data", "kill_switch_log")
-        os.makedirs(log_dir, exist_ok=True)
-        date_stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
-        log_path = os.path.join(log_dir, f"{date_stamp}.jsonl")
-        with open(log_path, "a", encoding="utf-8") as fh:
+        folder = stop_log_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / f"{datetime.now(timezone.utc):%Y%m%d}.jsonl", "a", encoding="utf-8") as fh:
             fh.write(_json.dumps(payload, default=str) + "\n")
     except Exception:
         pass

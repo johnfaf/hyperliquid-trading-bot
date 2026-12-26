@@ -6,7 +6,8 @@
   <header class="desk-pagehead">
     <div><div class="desk-kicker">{{ icon("activity", 15) }} Status</div><h1>What's running</h1>
       <p class="desk-muted">Every part of the bot{% if report.started %} &middot; Started {{ report.started.strftime("%Y-%m-%d %H:%M") }} UTC{% endif %}</p></div>
-    <div class="desk-actions"><time datetime="{{ report.updated.isoformat() }}">As of {{ report.updated.strftime("%H:%M UTC") }}</time>
+    <div class="desk-actions"><a href="/tested" class="desk-text-link">What was tested {{ icon("arrow", 15) }}</a>
+      <time datetime="{{ report.updated.isoformat() }}">As of {{ report.updated.strftime("%H:%M UTC") }}</time>
       <a href="/running" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
   </header>
 

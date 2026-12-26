@@ -15,6 +15,13 @@ from src.trading.paper_reporting import completed_week, metrics, valuation
 COLUMNS = "id, coin, side, status, opened_at, closed_at, entry_price, exit_price, size, leverage, pnl, stop_loss, take_profit, metadata"
 STOP_REASONS = {"stop_loss", "trailing_stop"}
 MAX_ROWS = 5000
+ENDS = {"take_profit": "Target reached", "stop_loss": "Stop-loss", "trailing_stop": "Stop-loss moved closer", "time_limit": "Time was up",
+        "source_exit": "The wallet closed", "source_reduce": "The wallet closed a part", "manual_dashboard_close": "Closed by hand",
+        "live_reconciled_closed": "Closed at the exchange"}
+STOPS = {"equity_history_unavailable": "the value of the account has not been recorded yet",
+         "equity_snapshot_stale": "the last value of the account is too old", "equity_quotes_incomplete": "a price is missing",
+         "daily_equity_loss_limit": "the loss limit of the day is reached",
+         "peak_equity_drawdown_limit": "the account has fallen too far below its best value"}
 
 
 def as_dict(value):
@@ -43,6 +50,14 @@ def source_label(key):
     if key.startswith("0x") and len(key) >= 16:
         return f"Wallet {key[:8]}...{key[-6:]}"
     return key or "Unattributed copy source"
+
+
+def how_it_ended(reason, stop_type=None):
+    """In plain words.  A trade that made room for another names the coin: "rotation_out:ETH"."""
+    name, _, coin = (reason or "").partition(":")
+    if name == "rotation_out" and coin:
+        return f"Made room for {coin}"
+    return ENDS["trailing_stop"] if stop_type == "Tightened stop" else ENDS.get(name) or name.replace("_", " ").capitalize()
 
 
 def normalize(row):
@@ -76,7 +91,7 @@ def normalize(row):
     trade.update(
         symbol=str(trade["coin"] or "Unknown").strip().upper(), side=side, meta=meta, entry=entry, exit=exit,
         funding=as_dict(meta.get("funding_coverage")),
-        copy=is_copy, wallet=wallet.lower(), reason=reason, stop_type=stop_type, stop_gap_bps=gap,
+        copy=is_copy, wallet=wallet.lower(), reason=reason, stop_type=stop_type, stop_gap_bps=gap, ended=how_it_ended(reason, stop_type),
         source=source_label(wallet.lower()) if is_copy else str(meta.get("strategy_type") or meta.get("source") or "Unattributed"),
         route=str(entry.get("route") or meta.get("source") or "Unrecorded"),
         trigger=trigger, initial_stop=initial_stop, pnl=number(trade["pnl"]),
@@ -164,10 +179,11 @@ def review(days=7, group="source", scope="copy", *, path=None, now=None, period=
     path = Path(path or config.DB_PATH)
     base = {"days": days, "group": group, "scope": scope, "available": False, "limited": False,
             "summary": {}, "groups": [], "recent": [], "excluded": 0, "peak": None,
-            "period": period, "start": start.isoformat(), "end": end.isoformat(), "valuation": valuation(path, now)}
+            "period": period, "start": start.isoformat(), "end": end.isoformat()}
     from src.trading.equity_risk import EquityRiskLedger, paper_status
     base["equity_risk"] = paper_status(now=now, ledger=EquityRiskLedger(path.with_suffix(".risk.sqlite3")))
-    base["guard_enabled"] = config.PAPER_PORTFOLIO_GUARD_ENABLED
+    reason = base["equity_risk"]["reason"]
+    base.update(guard_enabled=config.PAPER_PORTFOLIO_GUARD_ENABLED, stopped=STOPS.get(reason, reason.replace("_", " ")))
     if scope == "copy":
         status = host_status(path.with_name("dashboard_ops.json"), now)
         base.update(copy_daily=status.get("copy_daily"), copy_alerts=status.get("copy_alerts") or [])

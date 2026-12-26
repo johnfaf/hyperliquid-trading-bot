@@ -130,6 +130,12 @@ def _strategy_parameters(strategy: dict) -> dict:
     return _loads_json_dict((strategy or {}).get("parameters"))
 
 
+def source_wallet(strategy) -> str:
+    """The wallet whose trades a strategy was found in, in lower case."""
+    params = _strategy_parameters(dict(strategy))
+    return str(params.get("source_wallet") or params.get("trader_address") or params.get("source_trader") or "").strip().lower()
+
+
 def _strategy_metric_float(strategy: dict, key: str, default: float = 0.0) -> float:
     try:
         return float((strategy or {}).get(key, default) or default)
@@ -186,14 +192,10 @@ def strategy_quarantine_reason(strategy: dict) -> Optional[str]:
     if any(marker in combined for marker in _FIXTURE_STRATEGY_MARKERS):
         return "fixture_or_demo_strategy"
 
-    source_wallet = (
-        params.get("source_wallet")
-        or params.get("trader_address")
-        or params.get("source_trader")
-    )
-    if not source_wallet:
+    wallet = source_wallet(strategy)
+    if not wallet:
         return "missing_source_wallet"
-    if not _is_valid_trader_address(str(source_wallet).strip()):
+    if not _is_valid_trader_address(wallet):
         return "invalid_source_wallet"
     try:
         bot_score = float(params.get("source_wallet_bot_score", 0) or 0)
@@ -571,8 +573,13 @@ def upsert_trader(address, total_pnl=0, roi_pct=0, account_value=0,
                 normalized_address[:18] + "..." if len(normalized_address) > 18 else normalized_address,
             )
         active_value = False
-    meta_json = json.dumps(metadata_dict)
     with get_connection() as conn:
+        known = conn.execute("SELECT metadata FROM traders WHERE address = ?", (normalized_address,)).fetchone()
+        by_hand = _left_out(known["metadata"]) if known else {}
+        if by_hand:   # A search that was already running must not bring it back.
+            metadata_dict.update(by_hand)
+            active_value = False
+        meta_json = json.dumps(metadata_dict)
         conn.execute("""
             INSERT INTO traders (address, first_seen, last_updated, total_pnl,
                                  roi_pct, account_value, win_rate, trade_count, metadata, active)
@@ -591,37 +598,55 @@ def upsert_trader(address, total_pnl=0, roi_pct=0, account_value=0,
               now, total_pnl, roi_pct, account_value, win_rate, trade_count, meta_json, active_value))
 
 
-def mark_trader_inactive(address):
-    """Mark a trader as inactive (e.g. detected as bot)."""
+LEFT_OUT = "excluded_by_hand"
+
+
+def _left_out(metadata) -> dict:
+    """What was written down when the owner left this wallet out; empty if they did not."""
+    metadata = _loads_json_dict(metadata)
+    if metadata.get("status") != LEFT_OUT:
+        return {}
+    return {key: metadata.get(key) for key in ("status", "left_out_why", "left_out_at")}
+
+
+def leave_trader_out(address, why) -> bool:
+    """Neither copy this wallet nor trade what was learned from it, until it is followed again.  False if unknown."""
+    now, wallet = datetime.now(timezone.utc).isoformat(), str(address or "").strip().lower()
     with get_connection() as conn:
-        conn.execute("UPDATE traders SET active = ?, last_updated = ? WHERE address = ?",
-                     (False, datetime.now(timezone.utc).isoformat(), address))
+        rows = conn.execute("SELECT address, metadata FROM traders WHERE lower(address) = ?", (wallet,)).fetchall()
+        for row in rows:
+            metadata = {**_loads_json_dict(row["metadata"]), "status": LEFT_OUT, "left_out_why": why, "left_out_at": now}
+            conn.execute("UPDATE traders SET active = ?, metadata = ? WHERE address = ?",
+                         (False, json.dumps(metadata), row["address"]))
+        if rows:
+            found = conn.execute("SELECT id, parameters FROM strategies WHERE active = ?", (True,)).fetchall()
+            for strategy in found:
+                if source_wallet(strategy) == wallet:
+                    conn.execute("UPDATE strategies SET active = ? WHERE id = ?", (False, strategy["id"]))
+    return bool(rows)
 
 
-def quarantine_trader_address(address, reason="malformed_eth_address"):
-    """Deactivate a trader row and annotate metadata with the quarantine reason."""
-    normalized_address = str(address or "").strip()
-    if not normalized_address:
-        return False
-
+def follow_trader_again(address) -> bool:
+    """Undo :func:`leave_trader_out`.  Its strategies come back with the next search.  False if it was not left out."""
     with get_connection() as conn:
-        row = conn.execute(
-            "SELECT metadata FROM traders WHERE address = ?",
-            (normalized_address,),
-        ).fetchone()
-        if not row:
-            return False
-        metadata = _merge_quarantine_metadata(row["metadata"], reason=reason)
-        conn.execute(
-            "UPDATE traders SET active = ?, last_updated = ?, metadata = ? WHERE address = ?",
-            (
-                False,
-                datetime.now(timezone.utc).isoformat(),
-                json.dumps(metadata),
-                normalized_address,
-            ),
-        )
-    return True
+        rows = conn.execute("SELECT address, metadata FROM traders WHERE lower(address) = lower(?)",
+                            (str(address or "").strip(),)).fetchall()
+        rows = [row for row in rows if _left_out(row["metadata"])]
+        for row in rows:
+            metadata = _loads_json_dict(row["metadata"])
+            for key in ("status", "left_out_why", "left_out_at"):
+                metadata.pop(key, None)
+            conn.execute("UPDATE traders SET active = ?, metadata = ? WHERE address = ?",
+                         (True, json.dumps({**metadata, "status": "active_candidate"}), row["address"]))
+    return bool(rows)
+
+
+def traders_left_out() -> list[dict]:
+    """The wallets that the owner left out, with why and when, the latest first."""
+    with get_connection(for_read=True) as conn:
+        rows = conn.execute("SELECT * FROM traders WHERE active = ?", (False,)).fetchall()
+    found = [{**dict(row), **by_hand} for row in rows if (by_hand := _left_out(row["metadata"]))]
+    return sorted(found, key=lambda row: row["left_out_at"] or "", reverse=True)
 
 
 def quarantine_invalid_traders() -> list[str]:
@@ -893,7 +918,7 @@ def get_active_traders(*, valid_only: bool = False, quarantine_invalid: bool = F
 
 def get_trader(address):
     with get_connection() as conn:
-        row = conn.execute("SELECT * FROM traders WHERE address = ?", (address,)).fetchone()
+        row = conn.execute("SELECT * FROM traders WHERE lower(address) = lower(?)", (address,)).fetchone()
     return dict(row) if row else None
 
 
@@ -935,17 +960,17 @@ def trader_meets_evidence_bar(row, min_closed_trades=None) -> bool:
 def get_copyable_traders(*, valid_only: bool = False,
                           quarantine_invalid: bool = False,
                           min_closed_trades=None):
-    """Active traders that clear :func:`trader_meets_evidence_bar`.
+    """Active traders that clear :func:`trader_meets_evidence_bar` and earned something.
 
-    This is the set the dashboard displays and the copy pool draws
-    sources from.  Thin/degenerate rows are excluded (not deactivated --
-    they remain in the active set for discovery to re-evaluate, so a
-    trader who later builds a real track record returns automatically).
+    The copy pool draws its sources from here.  Rows that fail are not
+    deactivated: discovery evaluates them again, so a trader who later
+    builds a real track record returns automatically.  A wallet that lost
+    money is never worth a copy, however few better ones are known.
     """
     traders = get_active_traders(
         valid_only=valid_only, quarantine_invalid=quarantine_invalid
     )
-    return [t for t in traders if trader_meets_evidence_bar(t, min_closed_trades)]
+    return [t for t in traders if trader_meets_evidence_bar(t, min_closed_trades) and float(t.get("total_pnl") or 0) > 0]
 
 
 def _trader_metadata_status(meta) -> str:

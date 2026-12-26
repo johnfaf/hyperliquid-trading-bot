@@ -37,10 +37,12 @@ def report(hours: int) -> dict:
     for name, count in decided["reasons"]:
         refusal, result = refusals.explain(name), played["rules"].get(name)
         rules.append({"title": refusal.title, "meaning": refusal.meaning, "kind": refusal.kind, "count": count,
+                      "different": decided["different_by_reason"][name],
                       "latest": decided["latest"][name], "played": result, "verdict": verdict(refusal.kind, result)})
     until = played["played_until"]
     return {
-        "available": True, "hours": hours, "total": decided["total"], "executed": decided["executed"],
+        "available": True, "hours": hours, "total": decided["total"], "different": decided["different"],
+        "executed": decided["executed"],
         "refused": decided["rejected"], "open": decided["other"], "rules": rules,
         "sources": [{"name": source_name(row["source"])[0],
                      "ideas": row["ideas"], "trades": row["executed"], "played": played["sources"].get(row["source"]),

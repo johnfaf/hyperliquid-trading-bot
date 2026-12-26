@@ -27,9 +27,11 @@ from pathlib import Path
 from typing import AsyncIterator, Optional
 
 from fastapi import FastAPI
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException
 
 from src.ui.v2.cache import invalidate as invalidate_dashboard_cache
 from src.ui.v2.auth import login_rate_allowed, origin_allowed, transport_allowed, verify_cookie
@@ -142,10 +144,18 @@ def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
             )
         return response
 
+    @app.exception_handler(HTTPException)
+    async def _say_what_is_wrong(request, exc):
+        if request.method != "GET" or request.url.path.startswith(("/api/", "/static/", "/metrics")):
+            return await http_exception_handler(request, exc)
+        missing = exc.status_code == 404
+        return get_templates().TemplateResponse(request, "error.html", {
+            "title": "Not found" if missing else "This page does not work right now",
+            "message": exc.detail if exc.detail != "Not Found" else "There is no page at this address"}, status_code=exc.status_code)
+
     # Routers — each module owns a tightly-scoped slice of the app.
     from src.ui.v2.routers import audit as audit_router
     from src.ui.v2.routers import auth as auth_router
-    from src.ui.v2.routers import backtest as backtest_router
     from src.ui.v2.routers import calibration as calibration_router
     from src.ui.v2.routers import health as health_router
     from src.ui.v2.routers import metrics as metrics_router  # A7
@@ -153,6 +163,7 @@ def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
     from src.ui.v2.routers import positions as positions_router
     from src.ui.v2.routers import sources as sources_router
     from src.ui.v2.routers import stream as stream_router
+    from src.ui.v2.routers import tested as tested_router
     from src.ui.v2.routers import traders as traders_router
 
     app.include_router(health_router.router)
@@ -164,7 +175,7 @@ def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
     app.include_router(sources_router.router)
     app.include_router(traders_router.router)
     app.include_router(audit_router.router)
-    app.include_router(backtest_router.router)
+    app.include_router(tested_router.router)
     app.include_router(stream_router.router)
 
     if _STATIC_DIR.exists():

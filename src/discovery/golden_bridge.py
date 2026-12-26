@@ -61,6 +61,11 @@ def _normalise_valid_address(address: str) -> Optional[str]:
     return addr
 
 
+def _left_out() -> set:
+    """Wallets that the owner left out by hand on the dashboard."""
+    return {row["address"].lower() for row in db.traders_left_out()}
+
+
 def get_live_golden_wallets() -> List[Dict]:
     """
     Get golden wallets that are connected to live execution.
@@ -80,12 +85,15 @@ def get_live_golden_wallets() -> List[Dict]:
         ).fetchall()
         results = []
         malformed = []
+        left_out = _left_out()
         for r in rows:
             d = dict(r)
             original_address = d.get("address")
             normalised_address = _normalise_valid_address(original_address)
             if not normalised_address:
                 malformed.append(original_address)
+                continue
+            if normalised_address in left_out:
                 continue
             d["address"] = normalised_address
             try:
@@ -122,10 +130,13 @@ def auto_connect_golden_wallets() -> int:
         ).fetchall()
 
         connected = 0
+        left_out = _left_out()
         for r in rows:
             address = _normalise_valid_address(r["address"])
             if not address:
                 logger.debug("Golden bridge skip auto-connect malformed wallet %s", r["address"])
+                continue
+            if address in left_out:
                 continue
             conn.execute(
                 "UPDATE golden_wallets SET connected_to_live = 1 WHERE address = ?",
@@ -140,16 +151,6 @@ def auto_connect_golden_wallets() -> int:
         if connected:
             logger.info(f"Connected {connected} new golden wallets to live execution")
         return connected
-
-
-def disconnect_wallet(address: str):
-    """Manually disconnect a golden wallet from live execution."""
-    with db.get_connection() as conn:
-        conn.execute(
-            "UPDATE golden_wallets SET connected_to_live = 0 WHERE address = ?",
-            (address,)
-        )
-        logger.info(f"Disconnected golden wallet {address[:10]} from live execution")
 
 
 def _golden_roster() -> List[Dict]:

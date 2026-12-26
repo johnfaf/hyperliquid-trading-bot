@@ -537,6 +537,11 @@ class CopyTrader:
             "sizer_fallback_count": self._sizer_fallback_count,
         }
 
+    def looks(self) -> Dict[str, Dict]:
+        """The last look at every wallet of the scan: when it was, and what the wallet held."""
+        return {address.lower(): {"at": at, "positions": self._position_cache.get(address, {})}
+                for address, at in list(self._position_cache_ts.items())}
+
     @staticmethod
     def _shrunk_edge(win_rate, trade_count) -> float:
         """Beta-binomial shrunk win-rate edge for trader ranking (algo #4).

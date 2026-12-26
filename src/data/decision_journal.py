@@ -1043,7 +1043,8 @@ _EXECUTED_STATUSES = {
 }
 
 
-def _is_executed_row(row: Dict[str, Any]) -> bool:
+def became_trade(row: Dict[str, Any]) -> bool:
+    """Whether this decision opened a trade."""
     if row.get("paper_trade_id") not in (None, "", 0):
         return True
     return str(row.get("final_status") or "").strip().lower() in _EXECUTED_STATUSES
@@ -1051,23 +1052,29 @@ def _is_executed_row(row: Dict[str, Any]) -> bool:
 
 def refusal_reason(row: Dict[str, Any]) -> str:
     """Why this decision did not become a trade, or "" when it did or is still open."""
-    if _is_executed_row(row):
+    if became_trade(row):
         return ""
     reason = str(row.get("rejection_reason") or row.get("firewall_decision") or "").strip()
     return "" if reason.lower() in {"approved", "pending", "pass", "passed"} else reason
 
 
 def _summarize_decision_rows(rows: list, *, window_hours: float) -> Dict[str, Any]:
-    """What became of the decisions, and which rules turned them down.  Newest row first."""
-    reasons, coins, sources, latest = Counter(), Counter(), {}, {}
+    """What became of the decisions, and which rules turned them down.  Newest row first.
+
+    An idea that stays true is judged again in every cycle, so ``different`` counts each source, coin and side once.
+    """
+    reasons, coins, sources, latest, different = Counter(), Counter(), {}, {}, {None: set()}
     for row in rows:
         name = str(row.get("source") or "unknown").strip().lower()
+        idea = (row.get("source_key") or name, exchange_coin(row.get("coin") or "?"), row.get("side"))
+        different[None].add(idea)
         source = sources.setdefault(name, {"source": name, "ideas": 0, "executed": 0, "reasons": Counter()})
         source["ideas"] += 1
-        source["executed"] += _is_executed_row(row)
+        source["executed"] += became_trade(row)
         if reason := refusal_reason(row):
-            rule, coin = refusals.name(reason), exchange_coin(row.get("coin") or "?")
+            rule, coin = refusals.name(reason), idea[1]
             reasons[rule] += 1
+            different.setdefault(rule, set()).add(idea)
             coins[coin] += 1
             source["reasons"][rule] += 1
             latest.setdefault(rule, {"text": reason, "coin": coin, "side": row.get("side"), "source": name,
@@ -1077,6 +1084,8 @@ def _summarize_decision_rows(rows: list, *, window_hours: float) -> Dict[str, An
         "available": True,
         "window_hours": window_hours,
         "total": len(rows),
+        "different": len(different.pop(None)),
+        "different_by_reason": {rule: len(ideas) for rule, ideas in different.items()},
         "executed": executed,
         "rejected": rejected,
         "other": len(rows) - executed - rejected,
@@ -1096,7 +1105,8 @@ def _summary_line(summary: Dict[str, Any]) -> str:
     top_txt = ", ".join(f"{r} x{c}" for r, c in top[:5]) or "none"
     return (
         f"Decision summary ({summary.get('window_hours')}h): "
-        f"{summary.get('total', 0)} candidates -> {summary.get('executed', 0)} executed, "
+        f"{summary.get('total', 0)} candidates ({summary.get('different', 0)} different) -> "
+        f"{summary.get('executed', 0)} executed, "
         f"{summary.get('rejected', 0)} rejected | top blocks: {top_txt}"
     )
 
@@ -1120,7 +1130,7 @@ def summarize_recent_decisions(hours: float = 6.0, limit: int = 20000) -> Dict[s
             rows = conn.execute(
                 """
                 SELECT created_at, final_status, rejection_reason,
-                       firewall_decision, source, coin, side, paper_trade_id
+                       firewall_decision, source, source_key, coin, side, paper_trade_id
                 FROM decision_snapshots
                 WHERE created_at >= ?
                 ORDER BY created_at DESC

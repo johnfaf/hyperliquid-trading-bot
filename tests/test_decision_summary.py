@@ -26,6 +26,7 @@ def test_counts_executed_rejected_other_and_reasons():
     assert s["rejected"] == 3
     assert s["other"] == 1
     assert s["reasons"] == [("rejected_exposure", 2), ("rejected_source_policy", 1)]
+    assert (s["different"], s["different_by_reason"]) == (5, {"rejected_exposure": 2, "rejected_source_policy": 1})
     assert s["by_source"][0] == {"source": "options_flow", "ideas": 2, "executed": 0,
                                  "reasons": [("rejected_exposure", 2)]}
     assert s["latest"]["rejected_exposure"]["coin"] == "BTC"   # the newest row comes first
@@ -39,6 +40,16 @@ def test_one_rule_counts_as_one_reason_whatever_its_numbers():
     )]
     assert _summarize_decision_rows(rows, window_hours=6)["reasons"] == [
         ("low_confidence", 2), ("position_limit", 2), ("against_market", 2)]
+
+
+def test_the_same_idea_in_every_cycle_is_one_idea():
+    """25 refusals in two hours were four ideas; one short from the options market alone made 18 of them."""
+    again = {"final_status": "rejected", "rejection_reason": "Low confidence 14% < 40%", "source": "options_flow",
+             "source_key": "options_flow:eth", "coin": "ETH", "side": "short"}
+    s = _summarize_decision_rows([again] * 18 + [{**again, "side": "long"}, {**again, "coin": "BTC", "source_key": "options_flow:btc"}],
+                                 window_hours=2)
+    assert (s["total"], s["different"], s["different_by_reason"]) == (20, 3, {"low_confidence": 3})
+    assert "20 candidates (3 different) -> 0 executed, 20 rejected" in _summary_line(s)
 
 
 def test_summary_line_is_compact_and_safe():

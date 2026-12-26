@@ -269,11 +269,12 @@ class MultiExchangeScanner:
         updated = 0
         skipped = 0
 
+        left_out = {row["address"].lower() for row in db.traders_left_out()}
         with db.get_connection() as conn:
             for trader in traders:
                 raw = dict(trader.raw_data or {})
                 volume = float(raw.get("volume_30d_usd") or raw.get("total_volume") or 0.0)
-                if volume < float(min_volume_usd or 0.0):
+                if volume < float(min_volume_usd or 0.0) or str(trader.address).lower() in left_out:
                     skipped += 1
                     continue
 

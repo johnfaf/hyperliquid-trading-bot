@@ -36,6 +36,7 @@ def test_golden_bridge_disconnects_malformed_connected_wallets(monkeypatch):
         )
         """
     )
+    conn.execute("CREATE TABLE traders (address TEXT, active INTEGER, metadata TEXT)")
     valid = "0x" + "a" * 40
     malformed = "0xalpha_momentum_001"
     for address in (malformed, valid):

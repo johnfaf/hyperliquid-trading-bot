@@ -68,8 +68,8 @@
       {% endif %}
       {% if ideas.available %}
       <div class="desk-decision-strip">
-        <div><span>Trade ideas</span><b>{{ ideas.total }}</b></div>
-        <div><span>Refused</span><b>{{ ideas.refused }}</b></div>
+        <div><span>Different trade ideas</span><b>{{ ideas.different }}</b></div>
+        <div><span>Times refused</span><b>{{ ideas.refused }}</b></div>
         <div><span>Became paper trades</span><b>{{ ideas.executed }}</b></div>
       </div>
       {% else %}
@@ -78,27 +78,27 @@
     </section>
 
     <section class="desk-panel operations">
-      <div class="desk-panel-heading"><div><h2>Operations</h2><p>Execution and scheduled jobs</p></div>
+      <div class="desk-panel-heading"><div><h2>Operations</h2><p>Real orders and jobs beside the bot</p></div>
         <a href="/settings" class="desk-icon-btn" title="View settings" aria-label="View settings">{{ icon("sliders") }}</a>
       </div>
       <ul class="desk-jobs">
-        <li class="desk-job"><div><strong>Live execution</strong><span>{{ "No live signer" if not desk.crypto.signer else "Signer available" }}</span></div>
+        <li class="desk-job"><div><strong>Real orders</strong><span>{{ "No key for real orders" if not desk.crypto.signer else "A key for real orders is there" }}</span></div>
           {{ badge("Off", "good") if desk.crypto.paper_only else badge("Review", "warn") }}
         </li>
-        <li class="desk-job"><div><strong>Order recovery</strong><span>Unconfirmed submissions</span></div>
+        <li class="desk-job"><div><strong>Lost orders</strong><span>Sent, but never confirmed by the exchange</span></div>
           {% if desk.crypto.unresolved is not none %}{{ badge(desk.crypto.unresolved|string, "bad" if desk.crypto.unresolved else "good") }}
           {% else %}{{ badge("Standby" if desk.crypto.paper_only else "Unverified") }}{% endif %}
         </li>
         {% if desk.host %}
-        {{ job("Daily pilot report", jobs.get("pilot_report"), desk.host.get("pilot_report") or "") }}
+        {{ job("Daily report of the paper trades", jobs.get("pilot_report"), desk.host.get("pilot_report") or "") }}
         {% set coverage = desk.host.get("coverage") or {} %}
-        {{ job("BTC exit scorecard", jobs.get("exit_scorecard"), "{:.2f}% usable since capture".format(coverage.percent) if coverage.percent is defined else "") }}
-        {{ job("Absorption scorecard", jobs.get("absorption_report")) }}
-        {{ job("Encrypted study backup", jobs.get("study_backup")) }}
+        {{ job("Study of exit prices", jobs.get("exit_scorecard"), "{:.2f}% usable so far".format(coverage.percent) if coverage.percent is defined else "") }}
+        {{ job("Study of large orders", jobs.get("absorption_report")) }}
+        {{ job("Encrypted backup of the studies", jobs.get("study_backup")) }}
         {% endif %}
       </ul>
       {% if not desk.host %}{{ no_host_status() }}{% endif %}
-      <p class="desk-decision-empty"><a class="desk-text-link" href="/running">Every part of the bot {{ icon("arrow", 15) }}</a> &nbsp; <a class="desk-text-link" href="/research">Research and archived paper week {{ icon("arrow", 15) }}</a></p>
+      <p class="desk-decision-empty"><a class="desk-text-link" href="/running">Every part of the bot {{ icon("arrow", 15) }}</a> &nbsp; <a class="desk-text-link" href="/research">Studies {{ icon("arrow", 15) }}</a></p>
     </section>
   </div>
 

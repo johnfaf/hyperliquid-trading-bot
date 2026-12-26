@@ -1,6 +1,7 @@
-"""The pages that say what the bot does right now: Status, Refusals, Crash Buyer and Positions."""
+"""The pages that say what the bot does right now: Status, Refusals, Crash Buyer, Positions, Traders, Audit and What was tested."""
 import json
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -9,15 +10,17 @@ from fastapi.testclient import TestClient
 
 import config
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
-from src.data import database as db, refusals
+from src.data import database as db, decision_journal, refusals, signal_log
+from src.notifications import telegram_bot
 from src.trading import crash_buyer
 from src.ui.v2 import crash_page, parts, refusal_report, state
 from src.ui.v2.app import create_app, price
 from src.ui.v2.cache import invalidate
+from src.ui.v2.routers import audit, tested, traders
 from src.ui.v2.trade_review import open_book
 
 NOW = datetime.now(timezone.utc)
-PAGES = ("/running", "/refusals", "/crash-buyer", "/positions")
+PAGES = ("/running", "/refusals", "/crash-buyer", "/positions", "/traders", "/audit", "/tested")
 
 
 @pytest.fixture(autouse=True)
@@ -152,9 +155,11 @@ def test_refusals_are_counted_by_rule_and_named_in_plain_words(client):
     refuse("Current market read blocks long: BTC is trending_down (74% sure)")
     refuse(None, trade=3)
     refuse("Low confidence 14% < 40%", hours_ago=60)
+    refuse("Low confidence 14% < 40%", hours_ago=2)
     seen = refusal_report.report(24)
-    assert (seen["total"], seen["refused"], seen["executed"]) == (4, 3, 1)
-    assert [(rule["title"], rule["count"]) for rule in seen["rules"]] == [("Too little confidence", 2), ("Against the coin's trend", 1)]
+    assert (seen["total"], seen["different"], seen["refused"], seen["executed"]) == (5, 2, 4, 1)
+    assert [(rule["title"], rule["count"], rule["different"]) for rule in seen["rules"]] == [
+        ("Too little confidence", 3, 2), ("Against the coin's trend", 1, 1)]
     assert seen["rules"][0]["verdict"] == ("Not checked yet", "neutral")
     assert client.get("/refusals?hours=168").text.count("Too little confidence") >= 1
     assert 'href="/refusals?hours=24" aria-current="true"' in client.get("/refusals?hours=5").text
@@ -301,3 +306,215 @@ def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(tmp_path):
 ])
 def test_prices_have_enough_digits(value, text):
     assert price(value) == text
+
+
+# ── Traders ──────────────────────────────────────────────────────
+
+WALLET, OTHER = "0x" + "aB" * 20, "0x" + "2" * 40
+
+
+def wallet(address=WALLET, **changes):
+    db.upsert_trader(**{"address": address, "total_pnl": 900.0, "roi_pct": 0.0076, "account_value": 5_000.0, "win_rate": 0.6,
+                        "trade_count": 40, "metadata": {"bot_detector": {"method": "adaptive_v1", "score": 0.05, "threshold": 0.45,
+                        "flagged": False, "observations": 400, "signals": {"trade_frequency": 0.05}}}, **changes})
+
+
+def golden(address=WALLET, **changes):
+    from src.discovery import golden_wallet
+
+    golden_wallet.init_golden_tables()
+    row = {"address": address.lower(), "is_golden": 1, "connected_to_live": 0, "sharpe_ratio": 2.0, "penalised_pnl": 120.0,
+           "penalised_max_drawdown_pct": 8.0, "win_rate": 55.0, "total_fills": 80, "evaluated_at": NOW.isoformat(), **changes}
+    with db.get_connection() as conn:
+        conn.execute(f"INSERT INTO golden_wallets ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
+
+
+def test_the_wallets_are_counted_and_judged(client):
+    wallet()
+    wallet(OTHER, trade_count=3)                                                         # too few trades to say anything
+    wallet("0x" + "3" * 40, is_active=False, metadata={"status": "bot_detected"})
+    golden(penalised_pnl=-80.0, is_golden=0)
+    totals = client.get("/api/traders").json()["totals"]
+    assert totals == {"active": 1, "copied": 0, "known_bots": 1, "low_evidence_hidden": 1, "total_tracked": 3}
+    text = client.get("/traders").text
+    assert "+$0.76" in text and "-$80.00" in text and "No signs of a bot" in text
+    assert OTHER not in text
+
+
+@pytest.mark.parametrize("meta, words", [
+    ({}, "Not enough seen"),
+    ({"bot_score": 2}, "Some signs of a bot"),
+    ({"bot_detector": {"score": 0.1, "observations": 20}}, "Not enough seen"),
+    ({"bot_detector": {"score": 0.1, "observations": 2000}, "sample_is_capped": True}, "No signs of a bot"),
+    ({"bot_detector": {"score": 0.35, "observations": 90}}, "Some signs of a bot"),
+    ({"bot_detector": {"score": 0.9, "flagged": True, "observations": 12}}, "Looks like a bot"),
+    ({"status": "bot_detected"}, "Looks like a bot"),
+])
+def test_signs_of_a_bot_have_plain_names(meta, words):
+    assert traders._bot(meta)[0] == words
+
+
+def test_a_wallet_left_out_by_hand_stays_out_until_it_is_followed_again(client):
+    from src.discovery import golden_bridge
+
+    wallet()
+    golden()
+    db.save_strategy("found", "", "breakout", {"source_trader": WALLET.lower(), "coins": ["BTC"]})
+    db.save_strategy("other", "", "breakout", {"source_trader": OTHER, "coins": ["BTC"]})
+    assert golden_bridge.auto_connect_golden_wallets() == 1 and golden_bridge.get_live_golden_wallets()
+
+    assert client.post(f"/api/traders/{WALLET}/leave_out", data={"audit_reason": "no"}).status_code == 400
+    assert client.post(f"/api/traders/{OTHER}/leave_out", data={"audit_reason": "it is a vault"}).status_code == 404
+    assert client.post(f"/api/traders/{WALLET.lower()}/leave_out", data={"audit_reason": "it is a vault"}).json()["ok"]
+
+    wallet(total_pnl=5_000.0)   # a search that was already running
+    golden_bridge.auto_connect_golden_wallets()
+    assert db.get_copyable_traders() == [] and golden_bridge.get_live_golden_wallets() == []
+    assert [s["name"] for s in db.get_active_strategies(validated_only=False)] == ["other"]
+    assert WALLET in db.get_known_bot_addresses()   # the search skips it
+    text = client.get("/traders").text
+    assert "Left out by hand" in text and "it is a vault" in text
+    assert "You left this wallet out" in client.get(f"/traders/{WALLET}").text
+
+    assert client.post(f"/api/traders/{WALLET}/follow").json()["ok"]
+    assert [t["address"] for t in db.get_copyable_traders()] == [WALLET]
+    assert golden_bridge.get_live_golden_wallets() and "Left out by hand" not in client.get("/traders").text
+    assert client.post(f"/api/traders/{WALLET}/follow").status_code == 404
+
+
+def test_a_detected_bot_cannot_be_followed_by_hand(client):
+    wallet(is_active=False, metadata={"status": "bot_detected"})
+    assert client.post(f"/api/traders/{WALLET}/follow").status_code == 404
+    text = client.get(f"/traders/{WALLET}").text
+    assert "Skipped as a bot" in text and "Leave it out" not in text
+
+
+def test_a_wallet_shows_what_it_holds_and_what_our_copies_earned(client):
+    wallet()
+    db.save_position_snapshot(WALLET, "OLD", "long", 1.0, 2.0)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE position_snapshots SET timestamp = ?", ((NOW - timedelta(days=1)).isoformat(),))
+        conn.execute("""INSERT INTO paper_trades (opened_at, closed_at, coin, side, entry_price, size, status, pnl, metadata)
+                        VALUES (?, ?, 'ETH', 'long', 100, 1, 'closed', -3.5, ?)""",
+                     (NOW.isoformat(), NOW.isoformat(), json.dumps({"source": "copy_trade", "source_trader": WALLET.lower(), "is_copy_trade": True})))
+    text = client.get(f"/traders/{WALLET.lower()}").text
+    assert "Nothing at that time." in text and "OLD" not in text
+    assert "1 finished paper trade, 0 won, 0 open" in text and "-$3.50" in text and "Not copied" in text
+
+    look = {WALLET.lower(): {"at": time.time(), "positions": {"SOL": {"side": "short", "size": 4.0, "entry_price": 150.0, "leverage": 3}}}}
+    state.set_components(copy_trader=SimpleNamespace(looks=lambda: look))
+    text = client.get(f"/traders/{WALLET}").text
+    assert "Copied now" in text and "$600.00" in text and "3×" in text
+
+
+def test_the_status_counts_the_wallets_that_are_copied():
+    running("copy_trader", guardrail={"status": "active"})
+    assert row("Copy trading")["now"] == "No wallet to copy yet. It copies the 10 with the most profit."
+    state.get_components().copy_trader.looks = lambda: {OTHER: {"at": time.time(), "positions": {}}}
+    assert row("Copy trading")["state"] == parts.ON and row("Copy trading")["now"] == "Copies 1 wallet."
+
+
+def test_a_wallet_that_the_scan_dropped_is_no_longer_copied():
+    looks = {WALLET.lower(): {"at": time.time() - 1_800, "positions": {}}}
+    closing = {OTHER: {"at": time.time(), "positions": {}, "exits_only": True}}
+    state.set_components(copy_trader=SimpleNamespace(looks=lambda: looks), position_monitor=SimpleNamespace(looks=lambda: closing))
+    assert parts.copied_wallets({}) == {}
+
+
+# ── Every decision ───────────────────────────────────────────────
+
+def looked_at(coin="BTC", side="short", outcome=None, reason=None, **changes):
+    """A decision written the way the bot writes it."""
+    signal = {"signal_id": f"look-{coin}-{side}", "coin": coin, "side": side, "source": "options_flow", "confidence": 0.61,
+              "reason": "Options flow leans down", "entry_price": 200.0, "size": 0.5, "leverage": 2.0, **changes}
+    regime = {"overall_regime": "ranging", "overall_confidence": 0.7, "forecaster_regime": "bullish", "forecaster_confidence": 0.3,
+              "forecaster_synthetic_warm_start": True, "per_coin": {coin: {"regime": "trending_down", "confidence": 0.8}}}
+    number = decision_journal.record_decision_snapshot(SimpleNamespace(**signal, context={}), raw_signal=signal, regime_data=regime)
+    if outcome:
+        decision_journal.finalize_decision(number, final_status=outcome, stage="firewall_execution", reason=reason)
+    return number
+
+
+def test_every_decision_can_be_filtered_and_paged(client):
+    refuse("Low confidence 14% < 40%", hours_ago=3)
+    refuse("ev_below_threshold: ev=+12.0bps <= 30.0bps", hours_ago=2, source="options_flow")
+    refuse(None, hours_ago=1, trade=7)
+    page = client.get("/audit").text
+    assert "Too little confidence" in page and "Low confidence 14% &lt; 40%" in page
+    assert "Expected gain too small" in page and 'href="/trades/7"' in page
+    for query, coins in (("what=trades", 1), ("what=refused", 2), ("what=open", 0), ("source=options_flow", 1), ("coin=btc", 3),
+                         ("coin=ETH", 0), ("what=nonsense", 3), ("limit=1", 1)):
+        found = client.get("/api/audit?" + query).json()
+        assert len(found["rows"]) == coins, query
+    assert (found["count"], found["looked_at"]) == (3, 3)
+    older = client.get("/api/audit", params={"before": found["rows"][0]["created_at"]}).json()
+    assert [row["rule"] for row in older["rows"]] == ["Expected gain too small", "Too little confidence"]
+
+
+def test_a_decision_shows_what_the_bot_knew(client):
+    number = looked_at(outcome="rejected", reason="Current market read blocks short: best current read is long")
+    page = " ".join(client.get(f"/audit/{number}").text.split())
+    for words in ("BTC short", "Options traders", "Against the coin&#39;s trend", "This coin clearly moves the other way.",
+                  "Options flow leans down", "Falling, 80% sure", "Without direction", "Rising, 30% sure", "it only knows made-up prices",
+                  "$100.00", "2×", "Last check"):
+        assert words in page, words
+    assert "Expected gain after costs" not in page   # The bot had not worked it out, so no empty line.
+    assert client.get(f"/audit?decision_id={number}", follow_redirects=False).headers["location"] == f"/audit/{number}"
+
+
+def test_a_decision_without_details_can_be_opened(client):
+    refuse("rejected_data_readiness")
+    assert "BTC long" in client.get("/audit/page0").text
+
+
+def test_an_unreadable_journal_is_named(client, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(audit.db, "get_connection", broken)
+    assert "The journal cannot be read" in client.get("/audit").text
+    answer = client.get("/audit/page0")
+    assert answer.status_code == 503 and "The decision journal cannot be read" in answer.text
+
+
+def test_a_stop_of_real_orders_is_kept_and_shown(client):
+    assert "Real orders stopped" not in client.get("/audit").text
+    telegram_bot.notify_kill_switch_activated("daily loss limit")
+    invalidate()
+    page = client.get("/audit").text
+    assert "Real orders stopped" in page and "daily loss limit" in page
+    assert telegram_bot.stop_log_folder().parent == telegram_bot.Path(config.DB_PATH).parent
+
+
+# --- What was tested -----------------------------------------------------------------------
+
+
+def test_the_tests_of_the_past_are_shown_with_their_numbers(client):
+    page = client.get("/tested").text
+    assert "1 of 40" in page and "12 of 30" in page and "33%" in page
+    for rule in tested.ENTRY_RULES["rows"]:
+        assert str(rule["name"]).replace("'", "&#39;") in page, rule
+        assert rule["used"] in tested.USED
+    assert "-0.00%" not in page
+    assert client.get("/backtest", follow_redirects=False).headers["location"] == "/tested"
+
+
+def test_recorded_ideas_are_counted_by_source(client):
+    signal_log.SignalLog(signal_log.path_for()).record("options_flow", [
+        {"coin": coin, "side": "short", "entry_price": 100.0} for coin in ("BTC", "ETH")])
+    page = client.get("/tested").text
+    assert "Options traders" in page and "The recorded ideas cannot be read" not in page
+    assert tested.recorded()["ideas"] == 2
+
+
+def test_an_unreadable_recording_is_named(client):
+    signal_log.path_for().write_text("not a database")
+    assert tested.recorded() == {"broken": True, "sources": []}
+    assert "cannot be read" in client.get("/tested").text
+
+
+@pytest.mark.parametrize("page", ["/nothing", f"/traders/{OTHER}", "/traders/not-an-address", "/trades/99", "/audit/99"])
+def test_a_page_that_does_not_exist_says_so(client, page):
+    answer = client.get(page)
+    assert answer.status_code == 404 and "Not found" in answer.text and "To the overview" in answer.text
+    assert client.get("/api/nothing").json() == {"detail": "Not Found"}

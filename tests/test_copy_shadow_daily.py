@@ -169,9 +169,10 @@ def test_private_trade_page_renders_daily_notices(tmp_path, monkeypatch):
         client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
         assert client.get("/trades", follow_redirects=False).status_code == 303
         assert client.post("/api/auth/login", data={"token": "copy-fixture"}, follow_redirects=False).status_code == 303
-        page = client.get("/trades")
+        assert "Paper alert." not in client.get("/trades").text  # it is about copies only
+        page = client.get("/trades?scope=copy")
         assert page.status_code == 200
         assert "Daily copy comparison" in page.text and "Paper alert." in page.text
-        assert "Comparison unmeasured" in page.text
+        assert "No copy finished on this day that could be compared." in page.text
     finally:
         invalidate(("trade-review",))

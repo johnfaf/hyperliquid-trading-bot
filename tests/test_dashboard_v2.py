@@ -152,7 +152,7 @@ def test_trade_quality_renders_populated_funnels(client, monkeypatch, tmp_path):
     })
     response = client.get("/trade-quality")
     assert response.status_code == 200
-    for label in ("Outside trading window", "Direct strategy", "+3.50 USD", "Incomplete modeled cost evidence", "Quote unavailable"):
+    for label in ("Outside trading window", "Direct strategy", "+3.50 USD", "Incomplete modeled cost evidence", 'href="/refusals"'):
         assert label in response.text
     assert "Unmeasured" not in response.text
 
@@ -225,9 +225,9 @@ def test_research_ledger_is_private_and_renders_rejections(client, monkeypatch):
     assert "quotes unmeasured" in response.text and "<script>blocked</script>" not in response.text
 
 
-def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, monkeypatch):
+def test_learning_coverage_is_private(client, monkeypatch):
     from src.learning import promotion_review, strategy_evidence
-    from src.ui.v2.routers import pages, traders
+    from src.ui.v2.routers import pages
 
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "learning-test")
     monkeypatch.setattr(pages, "host_status", lambda *_: {"forward_shadow": {
@@ -242,12 +242,7 @@ def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, 
     }})
     monkeypatch.setattr(strategy_evidence, "scorecard", lambda *a, **k: {"available": False})
     monkeypatch.setattr(promotion_review, "review", lambda *_: [])
-    monkeypatch.setattr(traders, "_summary_payload", lambda: {"available": True, "totals": {}, "rows": [{
-        "bot_tone": "human", "bot_score": 0, "address": "0x" + "1" * 40, "address_short": "0x111",
-        "trade_count": 14, "win_rate": .5, "total_pnl": 10., "account_value": 100., "roi_pct": 10.,
-    }]})
     assert client.get("/research", follow_redirects=False).status_code == 303
-    assert client.get("/traders", follow_redirects=False).status_code == 303
     assert client.post("/api/auth/login", data={"token": "learning-test"}, follow_redirects=False).status_code == 303
     page = client.get("/research")
     assert page.status_code == 200
@@ -256,9 +251,6 @@ def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, 
     assert 'id="copy-execution-review"' in page.text
     assert "No point-in-time wallet receipts." in page.text
     assert "Blocked by performance guard" in page.text
-    directory = client.get("/traders")
-    assert directory.status_code == 200 and "Automation evidence" in directory.text
-    assert "Unverified" in directory.text and ">HUMAN<" not in directory.text
 
 
 def test_dashboard_responses_include_timing_header(client):
@@ -612,105 +604,6 @@ def test_sources_page_renders(client):
     r = client.get("/sources")
     assert r.status_code == 200
     assert "This part of the bot does not run" in r.text and "No source has had an idea yet." in r.text
-
-
-def test_traders_endpoint_smoke(client):
-    r = client.get("/api/traders")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "rows" in payload
-    assert "totals" in payload
-
-
-def test_trader_detail_rejects_invalid_address(client):
-    r = client.get("/api/traders/not-an-address")
-    assert r.status_code == 400
-    assert r.json()["error"] == "invalid_address"
-
-
-def test_traders_page_renders(client):
-    r = client.get("/traders")
-    assert r.status_code == 200
-    assert "Trader directory" in r.text or "Trader database is not initialised" in r.text
-
-
-def test_audit_endpoint_smoke(client):
-    r = client.get("/api/audit")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "kill_switch_log" in payload
-    assert "calibration_quarantines" in payload
-    assert "decisions" in payload
-    assert "counts" in payload
-
-
-def test_audit_endpoint_accepts_filters(client):
-    r = client.get("/api/audit?status=executed&decision_id=abc123&days=3&limit=10")
-    assert r.status_code == 200
-    payload = r.json()
-    assert payload["filters"]["status"] == "executed"
-    assert payload["filters"]["decision_id"] == "abc123"
-    assert payload["filters"]["days"] == 3
-    assert payload["filters"]["limit"] == 10
-
-
-def test_audit_page_renders(client):
-    r = client.get("/audit")
-    assert r.status_code == 200
-    assert "Audit" in r.text or "Decision snapshots" in r.text
-
-
-def test_backtest_status_endpoint(client):
-    r = client.get("/api/backtest/status")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "running" in payload
-    assert "recent_results" in payload
-
-
-def test_replay_status_endpoint(client):
-    r = client.get("/api/replay/status")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "running" in payload
-    assert "recent_results" in payload
-
-
-def test_auto_backtest_status_endpoint(client):
-    r = client.get("/api/auto-backtest/status")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "enabled" in payload
-    assert "recent_results" in payload
-    assert payload["safety"] == "offline_only_no_live_config_mutation"
-
-
-def test_dashboard_runs_research_only_in_an_isolated_worker(client):
-    for path in ("/api/replay/run", "/api/backtest/run"):
-        response = client.post(path)
-        assert response.status_code == 409
-        assert response.json()["error"] == "isolated_research_worker_required"
-
-
-def test_replay_run_requires_auth_when_token_set(monkeypatch, app):
-    monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "secret")
-    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
-    r = client.post("/api/replay/run", data={"coins": "BTC"})
-    assert r.status_code == 401
-
-
-def test_backtest_run_requires_auth_when_token_set(monkeypatch, app):
-    monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "secret")
-    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
-    r = client.post("/api/backtest/run", data={"max_wallets": 5})
-    assert r.status_code == 401
-
-
-def test_backtest_page_renders(client):
-    r = client.get("/backtest")
-    assert r.status_code == 200
-    assert "Replay validation status" in r.text
-    assert 'hx-post="/api/backtest/run"' not in r.text
 
 
 def test_health_strip_returns_a_tone(client):

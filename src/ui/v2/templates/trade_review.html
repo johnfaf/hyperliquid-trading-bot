@@ -1,146 +1,127 @@
 {% extends "base.html" %}
 {% from "partials/desk_macros.html" import icon, badge, money %}
-{% block content %}
 {% set s = report.summary %}
+{% set verdicts = {"Incomplete P&L": "A result is missing", "Insufficient sample": "Too few trades", "Negative mean net": "Loses on average",
+                   "Winner concentrated": "One trade made the profit", "Research review only": "Worth a closer look"} %}
+{% macro tone(value) %}{{ "tone-text-bad" if value is not none and value < 0 else "tone-text-good" if value else "" }}{% endmacro %}
+{% macro choice(label, chosen, scope=report.scope, days=report.days, group=report.group, period=report.period) %}
+<a href="/trades?scope={{ scope }}&amp;days={{ days }}&amp;group={{ group }}&amp;period={{ period }}"{% if chosen %} aria-current="true"{% endif %}>{{ label }}</a>
+{% endmacro %}
+{% block content %}
 <div class="desk-content">
   <header class="desk-pagehead review-pagehead">
-    <div><div class="desk-kicker">{{ icon("file", 15) }} Hyperliquid</div><h1>Trade review</h1><p class="desk-muted">Crypto · Paper only · {{ report.start[:16]|replace("T"," ") }} to {{ report.end[:16]|replace("T"," ") }} UTC (end exclusive)</p></div>
-    <div class="desk-actions"><a class="text-sm text-sky-300 underline" href="/research">Research</a><a class="text-sm text-sky-300 underline" href="/decision-coverage">Decision Coverage</a><a href="/trades?days={{ report.days }}&amp;group={{ report.group }}&amp;scope={{ report.scope }}&amp;period={{ report.period }}"
+    <div><div class="desk-kicker">{{ icon("file", 15) }} Paper money</div><h1>Trade review</h1><p class="desk-muted">Finished between {{ report.start[:16]|replace("T"," ") }} and {{ report.end[:16]|replace("T"," ") }} UTC</p></div>
+    <div class="desk-actions"><a class="desk-text-link" href="/trade-quality">Why no trade? {{ icon("arrow", 15) }}</a><a href="/trades?scope={{ report.scope }}&amp;days={{ report.days }}&amp;group={{ report.group }}&amp;period={{ report.period }}"
       class="desk-icon-btn" aria-label="Refresh trade review" title="Refresh trade review">{{ icon("refresh") }}</a></div>
   </header>
-  {% set r = report.equity_risk %}
-  <section class="desk-kpis" aria-label="Persisted paper equity risk">
-    <div><span>Equity admission guard</span><strong class="desk-stamp">{{ "Enabled" if report.guard_enabled else "Observation only" }}</strong><small>{{ r.get("reason", "Unmeasured")|replace("_"," ") }}{% if r.get("resumes_at") %} &middot; ends by itself on {{ r.resumes_at[:10] }}{% endif %}</small></div>
-    <div><span>Current equity drawdown</span><strong>{{ money(r.get("drawdown")) }}</strong><small>Peak budget {{ money(r.get("drawdown_budget")) }}</small></div>
-    <div><span>Maximum observed drawdown</span><strong>{{ money(r.get("max_drawdown")) }}</strong><small>Since capture {{ (r.get("capture_started") or "")[:10] or "not started" }}</small></div>
-    <div><span>Daily equity loss</span><strong>{{ money(r.get("daily_loss")) }}</strong><small>Budget {{ money(r.get("daily_budget")) }} &middot; Persisted baseline</small></div>
-  </section>
-  {% if report.scope == "copy" %}
-  {% for alert in report.copy_alerts %}
-  <p class="desk-muted tone-text-bad">{{ icon("alert", 14) }} {{ alert }}</p>
-  {% endfor %}
-  {% set daily = report.copy_daily %}
-  {% if daily %}
-  <section class="desk-panel">
-    <div class="desk-panel-heading"><div><h2>Daily copy comparison</h2><p>{{ daily.date }} UTC &middot; Realized paper closes</p></div>{{ badge("Shadow only") }}</div>
-    {% if daily.baseline %}
-    <div class="desk-table-scroll" tabindex="0" aria-label="Scrollable daily comparison">
-      <table class="desk-table">
-        <thead><tr><th scope="col">Book</th><th scope="col">Closes</th><th scope="col">Net P&amp;L</th><th scope="col">Realized drawdown</th><th scope="col">+{{ daily.extra_cost_bps }} bps net</th></tr></thead>
-        <tbody>{% for label, row, stress in [("Recorded paper",daily.baseline,daily.stress_baseline),("Skip overlapping entries",daily.shadow,daily.stress_shadow)] %}
-          <tr><th scope="row">{{ label }}</th><td>{{ row.n }}</td><td>{{ money(row.net,true) }}</td><td>{{ money(row.drawdown) }}</td><td>{{ money(stress.net,true) if stress else "Unmeasured" }}</td></tr>
-        {% endfor %}</tbody>
-      </table>
-    </div>
-    {% else %}
-    <div class="desk-empty compact"><p>No matched, priced closes. Comparison unmeasured.</p></div>
-    {% endif %}
-    <div class="desk-decision-empty">{% if daily.all_copy %}All clean copy closes {{ money(daily.all_copy.net,true) }} / {{ daily.all_copy.n }} &middot; {% endif %}
-      Skipped {{ daily.skipped }} &middot; Missed {{ daily.missed_winners }} winners &middot;
-      Unmatched {{ daily.untagged + daily.excluded + daily.unpriced }} &middot;
-      {% if daily.coverage %}Coverage {{ daily.coverage.terminal }}/{{ daily.coverage.expected }} final{% else %}Decision coverage unmeasured{% endif %}
-    </div>
-  </section>
-  {% endif %}
-  {% endif %}
   <div class="desk-review-controls">
-    <div class="desk-segments" aria-label="Trade scope">
-      {% for scope,label in [("copy","Copy trades"),("all","All paper trades")] %}
-      <a href="/trades?scope={{ scope }}&amp;days={{ report.days }}&amp;group={{ report.group }}&amp;period={{ report.period }}"{% if report.scope == scope %} aria-current="true"{% endif %}>{{ label }}</a>
-      {% endfor %}
+    <div class="desk-segments" aria-label="Which trades">
+      {{ choice("All trades", report.scope == "all", scope="all") }}{{ choice("Copies of wallets", report.scope == "copy", scope="copy") }}
     </div>
-    <div class="desk-segments" aria-label="Review window">
-      {% for days,label in [(1,"24h"),(7,"7d"),(30,"30d")] %}
-      <a href="/trades?scope={{ report.scope }}&amp;days={{ days }}&amp;group={{ report.group }}"{% if report.period == "rolling" and report.days == days %} aria-current="true"{% endif %}>{{ label }}</a>
-      {% endfor %}
-      <a href="/trades?scope={{ report.scope }}&amp;group={{ report.group }}&amp;period=week"{% if report.period == "week" %} aria-current="true"{% endif %}>Completed week</a>
+    <div class="desk-segments" aria-label="Which days">
+      {% for days, label in [(1, "24 hours"), (7, "7 days"), (30, "30 days")] %}{{ choice(label, report.period == "rolling" and report.days == days, days=days, period="rolling") }}{% endfor %}
+      {{ choice("Last full week", report.period == "week", period="week") }}
     </div>
   </div>
+  {% for alert in report.copy_alerts or [] %}<p class="desk-muted tone-text-bad">{{ alert }}</p>{% endfor %}
   {% if s %}
-  <section class="desk-kpis" aria-label="Trade review totals">
-    <div><span>Net realized P&amp;L</span><strong class="{{ 'tone-text-bad' if s.pnl is not none and s.pnl < 0 else 'tone-text-good' if s.pnl else '' }}">{{ money(s.pnl,true) }}</strong><small>{{ s.priced }} of {{ s.closed }} closes with P&amp;L{% if report.get("funding_incomplete") %} &middot; {{ report.funding_incomplete }} with incomplete funding{% endif %}</small></div>
-    <div><span>Fees recorded</span><strong>{{ money(s.fees) }}</strong><small>Already included in net · {{ s.fee_count }} of {{ s.closed }} closes</small></div>
-    <div><span>Copy trades that overlapped</span><strong>{{ s.overlap }}</strong><small>Same asset and direction · {{ report.peak or 0 }} peak in one group</small></div>
-    <div><span>Largest adverse stop gap</span><strong>{{ "{:.1f} bps".format(s.max_gap) if s.max_gap is not none else "Unmeasured" }}</strong><small>{{ s.gap_count }} exits with trigger and fill recorded</small></div>
+  <section class="desk-kpis" aria-label="Results">
+    <div><span>Result</span><strong class="{{ tone(s.pnl) }}">{{ money(s.pnl, true) }}</strong><small>{{ s.closed }} finished{% if s.priced < s.closed %}, {{ s.closed - s.priced }} without a result{% endif %}{% if report.funding_incomplete %}, {{ report.funding_incomplete }} without all funding payments{% endif %}</small></div>
+    <div><span>Won</span><strong>{{ "{:.0f}%".format(s.win_rate) if s.win_rate is not none else "—" }}</strong><small>{{ s.wins }} of {{ s.priced }}</small></div>
+    <div><span>Average trade</span><strong>{% if s.average is not none %}{{ money(s.average, true) }}{% else %}—{% endif %}</strong><small>{% if s.profit_factor is not none %}{{ money(s.profit_factor) }} won for each $1 lost{% elif s.no_losing_closes %}None lost{% endif %}</small></div>
+    <div><span>Fees</span><strong>{% if s.fees is not none %}{{ money(s.fees) }}{% else %}—{% endif %}</strong><small>Already taken off the result{% if s.fee_count < s.closed %} &middot; Known for {{ s.fee_count }}{% endif %}</small></div>
   </section>
-  <section class="desk-kpis" aria-label="Outcome statistics">
-    <div><span>Win rate</span><strong>{{ "{:.1f}%".format(s.win_rate) if s.win_rate is not none else "Unmeasured" }}</strong><small>{{ s.wins }} / {{ s.priced }} priced closes</small></div>
-    <div><span>Average net / trade</span><strong>{{ money(s.average,true) }}</strong><small>Profit factor {{ "{:.2f}".format(s.profit_factor) if s.profit_factor is not none else "No losing closes" if s.no_losing_closes else "Unmeasured" }}</small></div>
-    <div><span>Realized drawdown</span><strong>{{ money(s.realized_drawdown) }}</strong><small>Closed trades only · Not equity drawdown</small></div>
-    <div><span>Net without largest winner</span><strong>{{ money(s.net_without_largest,true) }}</strong><small>{{ s.evidence }} · No live approval</small></div>
+  <section class="desk-kpis" aria-label="How sure the results are">
+    <div><span>Largest fall on the way</span><strong>{% if s.realized_drawdown is not none %}{{ money(s.realized_drawdown) }}{% else %}—{% endif %}</strong><small>Finished trades only</small></div>
+    <div><span>Without the best trade</span><strong>{% if s.net_without_largest is not none %}{{ money(s.net_without_largest, true) }}{% else %}—{% endif %}</strong><small>{{ verdicts.get(s.evidence, s.evidence) }}</small></div>
+    <div><span>Copies of the same coin and side</span><strong>{{ s.overlap }}</strong><small>At most {{ report.peak or 0 }} at the same time</small></div>
+    <div><span>Worst stop-loss</span><strong>{{ "{:.2f}%".format(s.max_gap / 100) if s.max_gap is not none else "—" }}</strong><small>{% if s.gap_count %}Worse than planned &middot; {{ s.gap_count }} measured{% else %}None measured{% endif %}</small></div>
   </section>
   {% endif %}
-  {% set v = report.valuation %}
-  <section class="desk-kpis" aria-label="Current whole paper book valuation">
-    <div><span>Current paper balance</span><strong>{{ money(v.cash) }}</strong><small>Whole book · Not period return</small></div>
-    <div><span>Current unrealized P&amp;L</span><strong>{{ money(v.unrealized,true) }}</strong><small>Mid-price marks · Before exit costs</small></div>
-    <div><span>Current marked equity</span><strong>{{ money(v.equity) }}</strong><small>{{ v.open if v.open is not none else "Unmeasured" }} open positions</small></div>
-    <div><span>Valuation observed (UTC)</span><strong class="desk-stamp">{{ (v.observed_at or "")[:10] or "Unavailable" }}{% if v.observed_at %}<br>{{ v.observed_at[11:19] }}{% endif %}</strong><small>Marks expire after 15 minutes</small></div>
-  </section>
   <section class="desk-panel">
     <div class="desk-panel-heading review-attribution-heading">
-      <div><h2>Attribution</h2><p>Paper results · sorted by net P&amp;L</p></div>
+      <div><h2>Where the result comes from</h2><p>Worst first</p></div>
       <div class="desk-segments" aria-label="Group trades">
-        {% for group,label in [("source","Source"),("route","Entry route"),("asset","Asset + side"),("side","Side")] %}
-        <a href="/trades?scope={{ report.scope }}&amp;days={{ report.days }}&amp;group={{ group }}&amp;period={{ report.period }}"{% if report.group == group %} aria-current="true"{% endif %}>{{ label }}</a>
-        {% endfor %}
+        {% for group, label in [("source", "Source"), ("route", "Kind"), ("asset", "Coin and side"), ("side", "Side")] %}{{ choice(label, report.group == group, group=group) }}{% endfor %}
       </div>
     </div>
     {% if report.groups %}
-    <div class="desk-table-scroll" tabindex="0" aria-label="Scrollable trade attribution">
+    <div class="desk-table-scroll" tabindex="0" aria-label="Results by group">
       <table class="desk-table review-table">
-        <thead><tr><th scope="col">Group</th><th scope="col">Closed</th><th scope="col">Wins / priced</th><th scope="col">Open</th>
-          <th scope="col">Overlapping copies</th><th scope="col">Known fees</th><th scope="col">Net P&amp;L</th><th scope="col">Evidence</th></tr></thead>
+        <thead><tr><th scope="col">Name</th><th scope="col">Finished</th><th scope="col">Won</th><th scope="col">Still open</th><th scope="col">Fees</th><th scope="col">Result</th><th scope="col">What it says</th></tr></thead>
         <tbody>{% for row in report.groups %}
-          <tr><th scope="row">{{ row.label }}</th><td>{{ row.closed }}</td><td>{{ row.wins }} / {{ row.priced }}</td><td>{{ row.open }}</td><td>{{ row.overlap }}</td>
-            <td>{{ money(row.fees) }} <small class="desk-muted">({{ row.fee_count }}/{{ row.closed }})</small></td>
-            <td class="{{ 'tone-text-bad' if row.pnl is not none and row.pnl < 0 else 'tone-text-good' if row.pnl else '' }}">{{ money(row.pnl,true) }}</td><td>{{ row.evidence }}</td></tr>
+          <tr><th scope="row">{{ row.label }}</th><td>{{ row.closed }}</td><td>{{ row.wins }}</td><td>{{ row.open }}</td>
+            <td>{% if row.fees is not none %}{{ money(row.fees) }}{% else %}—{% endif %}</td>
+            <td class="{{ tone(row.pnl) }}">{% if row.pnl is not none %}{{ money(row.pnl, true) }}{% else %}—{% endif %}</td><td>{{ verdicts.get(row.evidence, row.evidence) if row.closed else "None finished" }}</td></tr>
         {% endfor %}</tbody>
       </table>
     </div>
-    <div class="desk-decision-empty">Original stops: {{ s.original }} · Tightened stops: {{ s.tightened }} · Unverified stops: {{ s.unverified_stops }} · Excluded from totals: {{ report.excluded }}</div>
+    {% if report.excluded %}<p class="desk-decision-empty">{{ report.excluded }} left out: their result is not certain.</p>{% endif %}
     {% else %}
-    <div class="desk-empty compact"><p>{{ "Results exceed the review limit. Select a shorter window." if report.limited else "No eligible trades in this view." if report.available else "Paper trade history is unavailable." }}</p></div>
+    <div class="desk-empty compact"><p>{{ "Too many trades for one view. Choose fewer days." if report.limited else "No eligible trades in this view." if report.available else "Paper trade history is unavailable." }}</p></div>
     {% endif %}
   </section>
-  {% if report.scope == "copy" and report.shadow %}
-  {% set shadow = report.shadow %}
-  <section class="desk-panel desk-trades">
-    <div class="desk-panel-heading"><div><h2>Copy concentration study</h2><p>One copy position per asset and side · shadow only</p></div>{{ badge("Observation only") }}</div>
-    {% if shadow.actual %}
-    <div class="desk-table-scroll" tabindex="0" aria-label="Scrollable copy rule comparison">
+  {% if report.scope == "copy" and report.shadow and report.shadow.actual %}
+  {% set one = report.shadow %}
+  <section class="desk-panel" id="one-copy">
+    <div class="desk-panel-heading"><div><h2>If the bot held one copy per coin and side</h2><p>The same trades without those opened while another copy was open</p></div>{{ badge("Not in use") }}</div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="One copy per coin">
       <table class="desk-table review-table">
-        <thead><tr><th scope="col">Observed cohort</th><th scope="col">Closed</th><th scope="col">Realized drawdown</th><th scope="col">Net P&amp;L</th></tr></thead>
-        <tbody>
-          <tr><th scope="row">Current copy entries</th><td>{{ shadow.actual.closed }}</td><td>{{ money(shadow.actual.drawdown) }}</td><td>{{ money(shadow.actual.pnl,true) }}</td></tr>
-          <tr><th scope="row">Omit entries with an existing copy</th><td>{{ shadow.exclusion.closed }}</td><td>{{ money(shadow.exclusion.drawdown) }}</td><td>{{ money(shadow.exclusion.pnl,true) }}</td></tr>
-        </tbody>
+        <thead><tr><th scope="col">Copies</th><th scope="col">Finished</th><th scope="col">Largest fall</th><th scope="col">Result</th></tr></thead>
+        <tbody>{% for label, row in [("As they were", one.actual), ("One per coin and side", one.exclusion)] %}
+          <tr><th scope="row">{{ label }}</th><td>{{ row.closed }}</td><td>{{ money(row.drawdown) }}</td><td>{{ money(row.pnl, true) }}</td></tr>
+        {% endfor %}</tbody>
       </table>
     </div>
+    <p class="desk-decision-empty">{{ one.skipped }} would be missing, {{ one.missed_winners }} of them won.{% if one.unmeasured %} {{ one.unmeasured }} copies were not measured.{% endif %}</p>
+  </section>
+  {% endif %}
+  {% if report.copy_daily %}
+  {% set daily = report.copy_daily %}
+  <section class="desk-panel" id="copy-day">
+    <div class="desk-panel-heading"><div><h2>Daily copy comparison</h2><p>{{ daily.date }}, finished copies</p></div>{{ badge("Not in use") }}</div>
+    {% if daily.baseline %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Daily copy comparison">
+      <table class="desk-table review-table">
+        <thead><tr><th scope="col">Copies</th><th scope="col">Finished</th><th scope="col">Largest fall</th><th scope="col">With {{ "{:g}%".format(daily.extra_cost_bps / 100) }} more costs</th><th scope="col">Result</th></tr></thead>
+        <tbody>{% for label, row, stress in [("As they were", daily.baseline, daily.stress_baseline), ("One per coin and side", daily.shadow, daily.stress_shadow)] %}
+          <tr><th scope="row">{{ label }}</th><td>{{ row.n }}</td><td>{{ money(row.drawdown) }}</td><td>{% if stress %}{{ money(stress.net, true) }}{% else %}—{% endif %}</td><td>{{ money(row.net, true) }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+    <p class="desk-decision-empty">{{ daily.skipped }} would be missing, {{ daily.missed_winners }} of them won.{% if daily.untagged + daily.excluded + daily.unpriced %} {{ daily.untagged + daily.excluded + daily.unpriced }} copies could not be compared.{% endif %}</p>
     {% else %}
-    <div class="desk-empty compact"><p>No closed copy trades with a recorded pre-entry check.</p></div>
+    <p class="desk-decision-empty">No copy finished on this day that could be compared.</p>
     {% endif %}
-    <div class="desk-decision-empty">Tracked: {{ shadow.tracked }} · Without a priced close: {{ shadow.pending }} · Unmeasured entries: {{ shadow.unmeasured }} · Skipped closes: {{ shadow.skipped }} · Missed winners: {{ shadow.missed_winners }}</div>
-    <div class="desk-decision-empty">Same recorded trades and exits. No reallocation or alternate portfolio simulation. Drawdown uses realized closes only.</div>
   </section>
   {% endif %}
   <section class="desk-panel desk-trades">
-    <div class="desk-panel-heading"><div><h2>Trade records</h2><p>Newest first · up to 50 records</p></div></div>
+    <div class="desk-panel-heading"><div><h2>Trades</h2><p>Newest first, at most 50</p></div><a href="/audit?what=trades" class="desk-text-link">Every decision {{ icon("arrow", 15) }}</a></div>
     {% if report.recent %}
-    <div class="desk-table-scroll" tabindex="0" aria-label="Scrollable trade records">
+    <div class="desk-table-scroll" tabindex="0" aria-label="Trades">
       <table class="desk-table review-table">
-        <thead><tr><th scope="col">Asset</th><th scope="col">Side</th><th scope="col">Source</th><th scope="col">Opened (UTC)</th>
-          <th scope="col">Exit</th><th scope="col">Stop gap</th><th scope="col">Net P&amp;L</th></tr></thead>
+        <thead><tr><th scope="col">Coin</th><th scope="col">Side</th><th scope="col">Source</th><th scope="col">Opened (UTC)</th><th scope="col">Closed (UTC)</th><th scope="col">How it ended</th><th scope="col">Result</th></tr></thead>
         <tbody>{% for t in report.recent %}
           <tr><th scope="row"><a class="desk-table-link" href="/trades/{{ t.id }}">{{ t.symbol }} #{{ t.id }}</a></th>
-            <td>{{ t.side|capitalize }}</td><td>{{ t.source|replace("_"," ") }}</td><td>{{ (t.opened_at or "")[:16]|replace("T"," ") or "Unrecorded" }}</td>
-            <td>{{ "Excluded" if t.excluded else t.stop_type or (t.reason|replace("_"," ")) if t.reason else "Open" if t.status == "open" else "Unrecorded" }}{% if t.overlap %}<small class="desk-overlap">Overlap</small>{% endif %}</td>
-            <td>{{ "{:.1f} bps".format(t.stop_gap_bps) if t.stop_gap_bps is not none else "—" }}</td>
-            <td class="{{ 'tone-text-bad' if t.pnl is not none and t.pnl < 0 else 'tone-text-good' if t.pnl else '' }}">{{ money(t.pnl,true) if t.status == "closed" else "—" }}</td></tr>
+            <td>{{ t.side|capitalize }}</td><td>{{ t.source|replace("_"," ") }}</td><td>{{ (t.opened_at or "—")[:16]|replace("T"," ") }}</td><td>{{ (t.closed_at or "—")[:16]|replace("T"," ") }}</td>
+            <td>{{ "Left out" if t.excluded else t.ended or "Not recorded" if t.status == "closed" else "Still open" }}{% if t.overlap %}<small class="desk-overlap">Copied twice</small>{% endif %}</td>
+            <td class="{{ tone(t.pnl) }}">{% if t.status == "closed" and t.pnl is not none %}{{ money(t.pnl, true) }}{% else %}—{% endif %}</td></tr>
         {% endfor %}</tbody>
       </table>
     </div>
     {% else %}<div class="desk-empty compact"><p>No trade records in this view.</p></div>{% endif %}
+  </section>
+  {% set r = report.equity_risk %}
+  <section class="desk-panel" id="loss-limits">
+    <div class="desk-panel-heading"><div><h2>Loss limits</h2><p>{% if not report.guard_enabled %}Only measured: they stop nothing{% elif r.blocked %}No new trades: {{ report.stopped }}{% if r.get("resumes_at") %}. Ends by itself on {{ r.resumes_at[:10] }}{% endif %}{% else %}New trades are allowed{% endif %}</p></div>
+      {{ badge("Off") if not report.guard_enabled else badge("Stopped", "warn") if r.blocked else badge("Open", "good") }}</div>
+    {% if r.available %}
+    <div class="desk-decision-strip">
+      <div><span>Lost today, at most {{ money(r.get("daily_budget")) }}</span><b>{{ money(r.get("daily_loss")) }}</b></div>
+      <div><span>Below the best value, at most {{ money(r.get("drawdown_budget")) }}</span><b>{{ money(r.get("drawdown")) }}</b></div>
+      <div><span>Largest fall since {{ (r.get("capture_started") or "the start")[:10] }}</span><b>{{ money(r.get("max_drawdown")) }}</b></div>
+    </div>
+    {% endif %}
   </section>
 </div>
 {% endblock %}

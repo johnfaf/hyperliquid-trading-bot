@@ -17,6 +17,7 @@ from src.trading.equity_risk import paper_status
 from src.trading.paper_watch import WATCH
 from src.ui.v2.desk import host_status, read_sqlite
 from src.ui.v2.state import get_components
+from src.ui.v2.trade_review import STOPS
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +53,35 @@ def many(count, word, words=None):
 
 # ── Where ideas come from ────────────────────────────────────────
 
+def cost_tests():
+    """What the wallets' last trades would have earned us, with our costs and delay."""
+    try:
+        with closing(read_sqlite(Path(config.DB_PATH))) as conn:
+            rows = conn.execute("SELECT * FROM golden_wallets").fetchall()
+    except sqlite3.Error:   # The table comes with the first test.
+        return {}
+    return {row["address"].lower(): dict(row) for row in rows}
+
+
+def copied_wallets(tested):
+    """The wallets whose trades the bot copies now, with the last look at each."""
+    bot, now, found = get_components(), time.time(), {}
+    for part in (bot.copy_trader, bot.position_monitor):
+        try:
+            looks = part.looks() if part else {}
+        except Exception:
+            log.warning("The copied wallets cannot be read", exc_info=True)
+            continue
+        for address, look in looks.items():
+            if now - look["at"] < 900 and not look.get("exits_only"):   # The scan keeps a wallet it dropped for an hour.
+                found[address] = look
+    if bot.copy_trader:
+        for address, test in tested.items():
+            if test["is_golden"] and test["connected_to_live"]:
+                found.setdefault(address, {"at": None, "positions": None})
+    return found
+
+
 def _strategies(bot, facts):
     looked = f"It searches once a day, last {ago(facts['searched'])}."
     if not facts["strategies"]:
@@ -63,10 +93,11 @@ def _copies(bot, facts):
     copy = bot.copy_trader
     if not copy.enabled:
         return OFF, "COPY_TRADER_ENABLED is false."
-    if not facts["golden"]:
-        return WAITING, "No wallet is good enough to copy yet."
+    wallets = len(copied_wallets(cost_tests()))
+    if not wallets:
+        return WAITING, f"No wallet to copy yet. It copies the {config.COPY_TRADER_SCAN_TOP_N} with the most profit."
     guard = copy.get_stats()["guardrail"]
-    text = f"Follows {many(facts['golden'], 'wallet')}."
+    text = f"Copies {many(wallets, 'wallet')}."
     if guard["status"] in ("blocked", "paused", "trial"):
         return LIMITED, f"{text} {guard['reason']}"
     return ON, text
@@ -232,12 +263,6 @@ def _hedge(bot, facts):
     return ON, f"Only writes down what it would do. So far {many(stats['total_hedges_placed'], 'hedge')}."
 
 
-STOPS = {"equity_history_unavailable": "the value of the account has not been recorded yet",
-         "equity_snapshot_stale": "the last value of the account is too old", "equity_quotes_incomplete": "a price is missing",
-         "daily_equity_loss_limit": "the loss limit of the day is reached",
-         "peak_equity_drawdown_limit": "the account has fallen too far below its best value"}
-
-
 def _price_watch(bot, facts):
     if not config.PAPER_WATCH_ENABLED:
         return OFF, "PAPER_WATCH_ENABLED is false."
@@ -286,7 +311,6 @@ def _facts(path, feeds, now):
     questions = {
         "traders": "SELECT COUNT(*) FROM traders WHERE active = 1",
         "strategies": "SELECT COUNT(*) FROM strategies WHERE active = 1",
-        "golden": "SELECT COUNT(*) FROM golden_wallets WHERE is_golden = 1",
         "outcomes": "SELECT COUNT(*) FROM calibration_records",
         "searched": "SELECT CAST(value AS REAL) FROM bot_state WHERE key = 'last_discovery_ts'",
     }
