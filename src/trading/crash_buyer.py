@@ -65,6 +65,8 @@ def take(levels: Sequence[Dict[str, Any]], *, dollars: float = 0.0, quantity: fl
 
 
 class CrashBuyer:
+    money = "paper"
+
     def __init__(self, path: Path, balance: float = 2_000.0, rule: crash_dips.Rule = crash_dips.Rule(),
                  feed: Any = hyperliquid_client):
         self.path, self.rule, self.feed = Path(path), rule, feed
@@ -187,6 +189,7 @@ class CrashBuyer:
                      self._minute * MINUTE_MS)).rowcount
             if not claimed:
                 return
+            prices = self._settle(db, now, prices)
             account = db.execute("SELECT * FROM account").fetchone()
             for trade in self._open(db):
                 if now >= trade["due_ms"] or account["stopped_ms"]:
@@ -197,6 +200,70 @@ class CrashBuyer:
                 self._buy_dips(db, now, prices, btc_dip)
             with db:
                 db.execute("UPDATE account SET value = ?", (self._equity(db, prices),))
+
+    # ── Paper fills.  crash_orders.py replaces these to send test orders instead ──
+
+    def _settle(self, db: sqlite3.Connection, now: int, prices: Dict[str, float]) -> Dict[str, float]:
+        """Clear up anything left from earlier, and return the prices that positions are valued at."""
+        return prices
+
+    def _contexts(self) -> Dict[str, Dict[str, Any]]:
+        return self.feed.get_asset_contexts()
+
+    def _buy(self, db: sqlite3.Connection, coin: str, dollars: float, now: int, prices: Dict[str, float],
+             dips: Tuple[float, float, float]) -> bool:
+        """Buy, and say whether the coin now counts as held."""
+        filled = take(self._book(coin)[1], dollars=dollars)
+        if filled is None:
+            logger.warning("Crash buyer: no usable order book for %s; trying again next minute", coin)
+            return False
+        with db:
+            self._bought(db, coin, filled[1], filled[0], prices[coin], dollars * self.fee, now, dips)
+        return True
+
+    def _sell(self, db: sqlite3.Connection, trade: sqlite3.Row, now: int, prices: Dict[str, float]) -> None:
+        coin, quantity = trade["coin"], trade["quantity"]
+        filled = take(self._book(coin)[0], quantity=quantity)
+        if filled is None or coin not in prices:
+            logger.warning("Crash buyer: cannot sell %s yet, no usable order book; trying again next minute", coin)
+            return
+        with db:
+            self._sold(db, trade, quantity, filled[0], prices[coin], quantity * filled[0] * self.fee, now)
+
+    # ── Bookkeeping, inside the caller's transaction ──────────────
+
+    def _bought(self, db: sqlite3.Connection, coin: str, quantity: float, price: float, mid: float, fee: float,
+                now: int, dips: Tuple[float, float, float]) -> int:
+        """Returns the number of the new trade."""
+        db.execute("UPDATE account SET cash = cash - ?", (fee,))
+        trade_id = db.execute(
+            "INSERT INTO trades (coin, opened_ms, due_ms, quantity, entry_mid, entry, fees, btc_dip, coin_dip, "
+            "coin_needs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (coin, now, now + self.rule.hold_ms, quantity, mid, price, fee, *dips)).lastrowid
+        logger.info("Crash buyer: bought $%.0f of %s at %g, %.1f%% below its hourly average (%s)",
+                    quantity * price, coin, price, -100 * dips[1], self.money)
+        return trade_id
+
+    def _sold(self, db: sqlite3.Connection, trade: sqlite3.Row, quantity: float, price: float, mid: float, fee: float,
+              now: int) -> None:
+        """Close the trade, or the part of it that was sold.  The rest stays open and is tried again."""
+        share = min(1.0, quantity / trade["quantity"])
+        if share < 1 - 1e-9:
+            part = db.execute(
+                "INSERT INTO trades (coin, opened_ms, due_ms, quantity, entry_mid, entry, fees, funding, btc_dip, "
+                "coin_dip, coin_needs, closed_ms) SELECT coin, opened_ms, due_ms, ?, entry_mid, entry, fees * ?, "
+                "funding * ?, btc_dip, coin_dip, coin_needs, ? FROM trades WHERE id = ?",
+                (quantity, share, share, now, trade["id"])).lastrowid
+            db.execute("UPDATE trades SET quantity = ?, fees = fees * ?, funding = funding * ? WHERE id = ?",
+                       (round(trade["quantity"] - quantity, 8), 1 - share, 1 - share, trade["id"]))
+        else:
+            part = trade["id"]
+        gross = quantity * (price - trade["entry"])
+        db.execute("UPDATE account SET cash = cash + ?", (gross - fee,))
+        db.execute("UPDATE trades SET closed_ms = ?, exit_mid = ?, exit = ?, fees = fees + ?, "
+                   "net = ? - fees - ? - funding WHERE id = ?", (now, mid, price, fee, gross, fee, part))
+        logger.info("Crash buyer: sold %s%s at %g, %+.1f%% before fees (%s)", "part of " if share < 1 - 1e-9 else "",
+                    trade["coin"], price, 100 * (price / trade["entry"] - 1), self.money)
 
     @staticmethod
     def _open(db: sqlite3.Connection) -> List[sqlite3.Row]:
@@ -218,36 +285,8 @@ class CrashBuyer:
             dollars = self._equity(db, prices) * self.rule.fraction * account["size"]
             if len(held) >= self.rule.coins or dollars < MIN_ORDER:
                 return
-            filled = take(self._book(coin)[1], dollars=dollars)
-            if filled is None:
-                logger.warning("Crash buyer: no usable order book for %s; trying again next minute", coin)
-                continue
-            price, quantity = filled
-            fee = dollars * self.fee
-            with db:
-                db.execute("UPDATE account SET cash = cash - ?", (fee,))
-                db.execute("INSERT INTO trades (coin, opened_ms, due_ms, quantity, entry_mid, entry, fees, btc_dip, "
-                           "coin_dip, coin_needs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (coin, now, now + self.rule.hold_ms, quantity, prices[coin], price, fee, btc_dip, dip, needs))
-            held.add(coin)
-            logger.info("Crash buyer: bought $%.0f of %s at %g, %.1f%% below its hourly average (paper)",
-                        dollars, coin, price, -100 * dip)
-
-    def _sell(self, db: sqlite3.Connection, trade: sqlite3.Row, now: int, prices: Dict[str, float]) -> None:
-        coin, quantity = trade["coin"], trade["quantity"]
-        filled = take(self._book(coin)[0], quantity=quantity)
-        if filled is None or coin not in prices:
-            logger.warning("Crash buyer: cannot sell %s yet, no usable order book; trying again next minute", coin)
-            return
-        fee = quantity * filled[0] * self.fee
-        gross = quantity * (filled[0] - trade["entry"])
-        with db:
-            db.execute("UPDATE account SET cash = cash + ?", (gross - fee,))
-            db.execute("UPDATE trades SET closed_ms = ?, exit_mid = ?, exit = ?, fees = fees + ?, "
-                       "net = ? - fees - ? - funding WHERE id = ?",
-                       (now, prices[coin], filled[0], fee, gross, fee, trade["id"]))
-        logger.info("Crash buyer: sold %s at %g, %+.1f%% before fees (paper)",
-                    coin, filled[0], 100 * (filled[0] / trade["entry"] - 1))
+            if self._buy(db, coin, dollars, now, prices, (btc_dip, dip, needs)):
+                held.add(coin)
 
     def _book(self, coin: str) -> Tuple[list, list]:
         """(bids, asks), best first; empty when the exchange does not answer."""
@@ -258,7 +297,7 @@ class CrashBuyer:
         """Pay hourly funding, save the account's value and apply the loss limits."""
         hour = now // HOUR_MS
         account, trades = db.execute("SELECT * FROM account").fetchone(), self._open(db)
-        contexts = self.feed.get_asset_contexts() if trades else {}
+        contexts = self._contexts() if trades else {}
         if any(t["coin"] not in contexts for t in trades):
             return   # Funding is unknown: try the whole step again next minute.
         with db:
@@ -288,10 +327,13 @@ def status(path: Path) -> Dict[str, Any]:
         account = dict(db.execute("SELECT * FROM account").fetchone())
         trades = [dict(t) for t in db.execute("SELECT * FROM trades ORDER BY id")]
         values = [row["value"] for row in db.execute("SELECT value FROM equity ORDER BY hour")]
+        sends_orders = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'orders'").fetchone()
+        orders = dict(db.execute("SELECT state, COUNT(*) FROM orders GROUP BY state").fetchall()) if sends_orders else None
+        refused = sends_orders and db.execute("SELECT coin, note, at_ms FROM orders WHERE state = 'refused' ORDER BY rowid DESC").fetchone()
     closed = [t for t in trades if t["closed_ms"]]
     costs = [t["entry"] / t["entry_mid"] - 1 for t in trades] + [1 - t["exit"] / t["exit_mid"] for t in closed]
     return {
-        **account, "trades": trades, "open": len(trades) - len(closed), "closed": len(closed),
+        **account, "orders": orders, "refused": refused and dict(refused), "trades": trades, "open": len(trades) - len(closed), "closed": len(closed),
         "lowest": min(account["start"], account["value"], *values),
         "won": sum(t["net"] > 0 for t in closed),
         "average": sum(t["net"] / (t["quantity"] * t["entry"]) for t in closed) / len(closed) if closed else None,

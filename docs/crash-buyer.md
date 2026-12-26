@@ -1,8 +1,8 @@
 # Crash buyer
 
 Buys market-wide crashes and sells a day later. It is the only strategy in this repository
-that passes the [strategy check](strategy-check.md). **It trades paper money only: it contains
-no code that can send an order.**
+that passes the [strategy check](strategy-check.md). **It cannot trade real money.** It runs on paper, or
+with [test orders](#test-orders) on Hyperliquid's test network, which uses play money.
 
 ## The rule
 
@@ -124,14 +124,94 @@ you close the terminal. `--file` chooses the account file; a new file starts a n
 | `CRASH_BUYER_ENABLED` | `true` | Run it inside the main bot |
 | `CRASH_BUYER_BALANCE` | `2000` | Starting balance of a new account; at least 1200, so half-size buys still reach the $10 minimum after losses |
 
+Sell everything and stop for good:
+
+```bash
+sudo docker exec hyperliquid-crash-buyer python -m scripts.crash_buyer close
+```
+
+## Test orders
+
+The step between paper and real money: the same rule, but every buy and sale is a real order on
+Hyperliquid's **test network, which uses play money**. It shows whether ordering works, also when something
+goes wrong on the way. It does not show whether the rule pays: prices there are not real, and about a third of
+the usual coins cannot be traded there and are skipped.
+
+It cannot trade real money:
+
+- Orders go to the test network's address only, and are signed for the test network. The real exchange would
+  read such a signature as coming from an unknown wallet.
+- It accepts only the key of an API wallet, which can trade but not withdraw, and only if the real exchange
+  has never seen that key. It refuses the key of the account itself.
+
+### Set it up
+
+1. **Get play money.** Open <https://app.hyperliquid-testnet.xyz/drip> with a wallet that has deposited on the
+   real Hyperliquid before, and claim the 1,000 mock USDC. With an email login the test network gives you a
+   different wallet, so [export that wallet](https://hyperliquid.gitbook.io/hyperliquid-docs/onboarding/export-your-email-wallet)
+   from the real site first.
+2. **Make an API wallet** at <https://app.hyperliquid-testnet.xyz/API>, for this bot only. Copy its private key and
+   authorize it.
+3. **On your server:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/johnfaf/hyperliquid-trading-bot/main/deploy/crash-buyer/install.sh | sudo bash -s -- test-orders
+```
+
+It asks for the address of your account and the key of the API wallet. The key stays hidden while you paste
+it and is kept only on the server. Never put it in a chat, an email or a file in this repository.
+
+Then it runs a **drill**: it pretends a crash, buys six coins, restarts halfway, sells them, and compares every
+step with the exchange. Only if that passes does it start, in a container of its own beside the paper one.
+See how it is doing, or repeat the drill while it holds nothing:
+
+```bash
+sudo docker exec hyperliquid-crash-buyer-test python -m scripts.crash_buyer status --test-orders
+```
+
+```bash
+sudo docker exec hyperliquid-crash-buyer-test python -m scripts.crash_buyer test-drill
+```
+
+Stopping for good and removing it work as above, with this container's name and `--test-orders` after `close`.
+For another key (an API wallet expires after some months), delete
+`/var/lib/hyperliquid-crash-buyer-test/testnet_key.json` and run the installer again.
+
+### When something goes wrong
+
+| What happens | What it does |
+|---|---|
+| No answer to an order | Asks the exchange about it by its number every minute, and never sends it again. It counts as never arrived only when the exchange, by its own clock, can no longer accept it |
+| The server stops right after sending an order | Orders are saved before they are sent, so it finds out after the restart |
+| Only a part is bought or sold | Books that part. The rest of a sale is tried again every minute |
+| The price jumps away | Pays at most 1% above the best offer, and accepts at most 3% below the best bid |
+| Somebody sells by hand, or the exchange closes a position | Notices within the hour and books it at the price of that sale. Positions it did not open are left alone |
+| The exchange gives a wrong or no answer about positions | Keeps what is in the books until a sale, or the exchange refusing to sell, explains the difference |
+
+### How it was checked
+
+- 300 random orders carried exactly the signature that Hyperliquid's own Python toolkit gives for the test
+  network. None of them was valid on the real exchange.
+- The real test network read an order signed with a new key correctly: it answered that the wallet does not
+  exist, and named its address.
+- The rule for booking what an order traded fits all 7,762 instant orders found in public order histories.
+- Over a thousand random runs against a stand-in exchange, with lost answers, orders that arrive late or
+  twice, missing data, thin markets and sales by hand. The books ended equal to the exchange in all of them.
+
+What only you can check is an order that really trades there, because that takes an account with play money.
+The drill does it.
+
 ## Before using real money
 
 Wait for at least three crash days, then look at `status`:
 
-1. **Order books cost** should be under 0.65% per side. The tests still made money at that cost.
+1. **Order books cost** on the paper account should be under 0.65% per side. The tests still made money at
+   that cost.
 2. Trades should appear on days when the whole market fell, and at no other time.
+3. The test orders should have bought and sold on the same days, with none left waiting for an answer.
 
-A handful of trades cannot prove or disprove the edge itself; that evidence is the history above.
+A handful of trades cannot prove or disprove the edge itself; that evidence is the history above. The crash
+buyer has no real-money mode yet.
 
 ## Check the rule again
 

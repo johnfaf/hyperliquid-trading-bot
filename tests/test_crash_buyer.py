@@ -375,13 +375,14 @@ def test_the_small_container_uses_the_bots_own_versions():
     small = (ROOT / "deploy/crash-buyer/Dockerfile").read_text()
     base = r"^FROM (\S+@sha256:[0-9a-f]{64})"
     assert re.search(base, small, re.M).group(1) == re.search(base, (ROOT / "Dockerfile").read_text(), re.M).group(1)
-    locked = set(re.findall(r"^([\w.-]+==[^\s\\]+)", (ROOT / "requirements.lock").read_text(), re.M))
-    packages = set(re.findall(r"[\w.-]+==[\w.]+", small))
-    assert len(packages) == 6 and packages <= locked
+    locked = set(re.findall(r"^([\w.-]+)==", (ROOT / "requirements.lock").read_text(), re.M))
+    packages = set(re.search(r"set\('([^']+)'", small).group(1).replace("\\", " ").split())
+    assert {"numpy", "requests", "eth-account", "msgpack"} <= packages <= locked and "--require-hashes" in small
 
 
 def test_the_installer_leaves_other_containers_alone_and_refuses_odd_versions():
     script = ROOT / "deploy/crash-buyer/install.sh"
     assert "hyperliquid-bot" not in script.read_text()
-    ran = subprocess.run(["bash", str(script), "main;reboot"], capture_output=True, text=True)
-    assert ran.returncode == 1 and "full 40-character commit" in ran.stderr and ran.stdout == ""
+    for odd in ("main;reboot", "real-orders"):
+        ran = subprocess.run(["bash", str(script), odd], capture_output=True, text=True)
+        assert ran.returncode == 1 and "Give test-orders" in ran.stderr and ran.stdout == ""

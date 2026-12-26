@@ -109,6 +109,7 @@ The signal pipeline is deliberately aggressive: of the ~900 strategies generated
 │   │   ├── paper_trader.py          # Paper trading (firewall + slippage)
 │   │   ├── copy_trader.py           # Copy trading engine
 │   │   ├── crash_buyer.py           # Paper account that buys market-wide crashes
+│   │   ├── crash_orders.py          # The same with orders on Hyperliquid's test network (play money)
 │   │   ├── live_trader.py           # Live execution (agent-wallet signing)
 │   │   ├── maker_first_executor.py  # A6: maker-first execution policy (module-only)
 │   │   ├── scaling_tiers.py         # T0-T4 live scaling ladder
@@ -179,6 +180,7 @@ python -m scripts.strategy_check recorded    # What copy, options and Polymarket
 # The one strategy that passes the check, on paper. Runs inside the bot, or alone on a small server. See docs/crash-buyer.md
 python -m scripts.crash_buyer status
 python -m scripts.crash_buyer run
+python -m scripts.crash_buyer run --test-orders    # Real orders with play money, after test-setup and test-drill
 
 # Diagnostic tools
 python scripts/seed_and_replay.py              # Seed sample data + backtest
