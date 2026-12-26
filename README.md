@@ -479,7 +479,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `FIREWALL_CANARY_MAX_POSITIONS` | `2` | Max open positions enforced when firewall canary mode is on |
 | `FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD` | `5000` | Absolute $ floor for the leveraged-notional exposure cap so a tiny live wallet isn't structurally deadlocked (margin cap stays the real capital-at-risk control) |
 | `FIREWALL_MARKET_READ_USES_OPTIONS_FLOW` | `true` | Let strong options-flow + forecaster feed the market-side guard's "current read" so a lone regime label can't veto high-conviction entries |
-| `FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS` | `24` | Recent-side hardening block auto-escapes to a reduced-size probe after this many continuous hours, so the count-based lookback can refresh (`0` = legacy permanent block) |
+| `FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS` | `24` | What is blocked for past losses (a side, source, coin or copied wallet) may try one reduced paper trade after this many hours without such a trade; 0 = never, and never with real money |
 | `REGIME_HYSTERESIS_ENABLED` | `false` | Debounce a changed overall-regime label N cycles before the ~12 gates act on it (high-strength change still flips instantly) |
 | `COPY_SOURCE_FLOOR_SYNTHETIC_EXEMPT_ENABLED` | `true` | Exempt synthetic-regime-capped copy signals from the source-confidence floor (the cap erases per-signal merit, pinning every copy to a constant below the floor) |
 | `COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED` | `true` | Softer fallback to the exemption: relax (not skip) the copy source floor for synthetic-capped signals |

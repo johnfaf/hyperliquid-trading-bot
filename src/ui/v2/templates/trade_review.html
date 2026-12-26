@@ -10,7 +10,7 @@
   </header>
   {% set r = report.equity_risk %}
   <section class="desk-kpis" aria-label="Persisted paper equity risk">
-    <div><span>Equity admission guard</span><strong class="desk-stamp">{{ "Enabled" if report.guard_enabled else "Observation only" }}</strong><small>{{ r.get("reason", "Unmeasured")|replace("_"," ") }}</small></div>
+    <div><span>Equity admission guard</span><strong class="desk-stamp">{{ "Enabled" if report.guard_enabled else "Observation only" }}</strong><small>{{ r.get("reason", "Unmeasured")|replace("_"," ") }}{% if r.get("resumes_at") %} &middot; ends by itself on {{ r.resumes_at[:10] }}{% endif %}</small></div>
     <div><span>Current equity drawdown</span><strong>{{ money(r.get("drawdown")) }}</strong><small>Peak budget {{ money(r.get("drawdown_budget")) }}</small></div>
     <div><span>Maximum observed drawdown</span><strong>{{ money(r.get("max_drawdown")) }}</strong><small>Since capture {{ (r.get("capture_started") or "")[:10] or "not started" }}</small></div>
     <div><span>Daily equity loss</span><strong>{{ money(r.get("daily_loss")) }}</strong><small>Budget {{ money(r.get("daily_budget")) }} &middot; Persisted baseline</small></div>

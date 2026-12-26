@@ -707,7 +707,7 @@ def test_firewall_derisks_degraded_sources_and_uses_policy_cap(mock_db):
 
 
 @patch("src.signals.decision_firewall.db")
-def test_firewall_halves_confidence_when_predictive_inputs_are_partial(mock_db):
+def test_a_missing_optional_forecast_input_does_not_count_against_the_trade(mock_db):
     mock_db.get_open_paper_trades.return_value = []
     mock_db.get_paper_account.return_value = {"balance": 10000}
     mock_db.audit_log = MagicMock()
@@ -739,9 +739,10 @@ def test_firewall_halves_confidence_when_predictive_inputs_are_partial(mock_db):
 
     passed, reason = fw.validate(signal)
 
-    assert passed is False
-    assert signal.confidence == 0.25
-    assert "low confidence" in reason.lower()
+    # Polymarket, options flow and Arkham are optional inputs of the forecast.  One of them being away makes the
+    # forecast weaker, not the trade; halving every confidence meant that nothing could pass as long as it lasted.
+    assert passed is True, reason
+    assert signal.confidence == 0.5
 
 
 @patch("src.signals.decision_firewall.db")

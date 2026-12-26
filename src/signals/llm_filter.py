@@ -63,13 +63,11 @@ class LLMFilter:
 
         # Enable/disable individual checks
         self.check_regime = cfg.get("check_regime", True)
-        self.check_memory = cfg.get("check_memory", True)
         self.check_conflicts = cfg.get("check_conflicts", True)
         self.check_exhaustion = cfg.get("check_exhaustion", True)
         self.check_correlation = cfg.get("check_correlation", True)
 
         # Thresholds
-        self.memory_avoid_threshold = cfg.get("memory_avoid_threshold", 0.30)  # WR below 30% = block
         self.exhaustion_rsi_long = cfg.get("exhaustion_rsi_long", 78)  # Don't long above this RSI
         self.exhaustion_rsi_short = cfg.get("exhaustion_rsi_short", 22)  # Don't short below this RSI
         # Regime-aware exhaustion. The exhaustion-trap guard protects
@@ -121,7 +119,6 @@ class LLMFilter:
             "total_filtered": 0,
             "passed": 0,
             "blocked_regime": 0,
-            "blocked_memory": 0,
             "blocked_conflict": 0,
             "blocked_exhaustion": 0,
             "blocked_correlation": 0,
@@ -218,7 +215,7 @@ class LLMFilter:
         reasons = []
 
         # Resolve regime once -- both the regime-contradiction check and
-        # the regime-aware exhaustion check below need it, and Check 4
+        # the regime-aware exhaustion check below need it, and Check 3
         # must work even if check_regime is disabled.
         regime_data = context.get("regime_data", {}) or {}
         regime = str(regime_data.get("overall_regime", "") or "").upper()
@@ -235,21 +232,7 @@ class LLMFilter:
                 confidence *= 0.8
                 reasons.append("volatile regime: reduced confidence")
 
-        # ─── Check 2: Memory Warning ────────────────────────────
-        if self.check_memory:
-            memory_result = context.get("memory_result")
-            if memory_result:
-                rec = memory_result.get("recommendation", "proceed") if isinstance(memory_result, dict) else getattr(memory_result, "recommendation", "proceed")
-
-                if rec == "avoid":
-                    self.stats["blocked_memory"] += 1
-                    reason_text = memory_result.get("reason", "") if isinstance(memory_result, dict) else getattr(memory_result, "reason", "")
-                    return False, 0, f"Memory block: {reason_text}"
-                elif rec == "caution":
-                    confidence *= 0.75
-                    reasons.append("memory caution: similar trades had mixed results")
-
-        # ─── Check 3: Multi-Signal Conflict ──────────────────────
+        # ─── Check 2: Multi-Signal Conflict ──────────────────────
         if self.check_conflicts:
             all_signals = context.get("all_signals", [])
             opposing = [
@@ -260,7 +243,7 @@ class LLMFilter:
                 confidence *= 0.7
                 reasons.append(f"signal conflict: {len(opposing)} opposing signals for {coin}")
 
-        # ─── Check 4: Exhaustion Trap ────────────────────────────
+        # ─── Check 3: Exhaustion Trap ────────────────────────────
         if self.check_exhaustion:
             rsi = features.get("rsi", 50)
             bb_pos = features.get("bollinger_position", 0)
@@ -302,7 +285,7 @@ class LLMFilter:
                 confidence *= 0.75
                 reasons.append(f"near lower Bollinger (pos={bb_pos:.2f})")
 
-        # ─── Check 5: Correlation Cluster ────────────────────────
+        # ─── Check 4: Correlation Cluster ────────────────────────
         if self.check_correlation:
             open_positions = context.get("open_positions", [])
             coin_group = self._get_correlation_group(coin)

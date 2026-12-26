@@ -140,6 +140,51 @@ def _trade_source_key(trade: Dict) -> str:
     return key
 
 
+def _unix(value) -> float:
+    """A stored trade time in seconds; 0.0 when it cannot be read."""
+    try:
+        when = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def rested(closed: Iterable[Dict], open_trades: Iterable[Dict], *, hours: float, now: float,
+           side: str = "", coin: str = "", source: str = "") -> bool:
+    """True when no such trade is open and none has closed in the last ``hours``.
+
+    Rules that judge past trades ask this.  What they block closes no more trades, so they would judge the same
+    losses for ever; after a rest one small paper trade may show whether the verdict still holds.
+    ``source`` is one source ("strategy:breakout") or a whole family ("copy_trade").
+    """
+    side, coin, source = side.strip().lower(), coin.strip().upper(), source.strip().lower()
+
+    def such(trade) -> bool:
+        return ((not side or str(trade.get("side") or "").strip().lower() == side)
+                and (not coin or str(trade.get("coin") or "").strip().upper() == coin)
+                and (not source or source in (_trade_source_key(trade), _trade_source_label(trade))))
+
+    if any(such(trade) for trade in open_trades or []):
+        return False
+    return not any(now - _unix(trade.get("closed_at")) < hours * 3600 for trade in closed or [] if such(trade))
+
+
+def may_try_again(db, closed: Optional[Iterable[Dict]] = None, *, hours: Optional[float] = None, **kind) -> bool:
+    """Whether one reduced paper trade may test such a block now.  Never with real money.
+
+    ``db`` is the caller's database module, so that both look at the same trades.
+    """
+    import config
+    from src.core import clock_provider
+
+    hours = float(config.FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS if hours is None else hours)
+    if hours <= 0 or db._resolve_history_mode_for_runtime() != "paper":
+        return False
+    if closed is None:
+        closed = db.get_paper_trade_history(limit=200, mode="paper")
+    return rested(closed, db.get_open_paper_trades(), hours=hours, now=clock_provider.unix_now(), **kind)
+
+
 def _fill_direction(fill: Mapping) -> str:
     return str(fill.get("dir", fill.get("direction", "")) or "")
 

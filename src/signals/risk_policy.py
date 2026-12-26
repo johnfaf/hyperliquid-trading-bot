@@ -311,14 +311,9 @@ class RiskPolicyEngine:
             if spread_pct >= 0.003:
                 reward_multiple -= 0.35
 
-            funding_against = (
-                (side == "long" and funding_rate < 0)
-                or (side == "short" and funding_rate > 0)
-            )
-            funding_favorable = (
-                (side == "long" and funding_rate > 0)
-                or (side == "short" and funding_rate < 0)
-            )
+            # Longs pay a positive rate to the shorts, shorts pay a negative one to the longs.
+            funding_against = funding_rate > 0 if side == "long" else funding_rate < 0
+            funding_favorable = funding_rate < 0 if side == "long" else funding_rate > 0
             if abs(funding_rate) >= 0.0005 and funding_against:
                 reward_multiple -= 0.35
                 rationale.append(f"funding_against={funding_rate:.4%}")
@@ -471,9 +466,7 @@ class RiskPolicyEngine:
             time_limit_hours = max(2.0, time_limit_hours * 0.65)
         if data_degraded or memory_recommendation in {"caution", "avoid", "block"}:
             time_limit_hours = max(2.0, time_limit_hours * 0.70)
-        if abs(funding_rate) >= 0.0005 and (
-            (side == "long" and funding_rate < 0) or (side == "short" and funding_rate > 0)
-        ):
+        if abs(funding_rate) >= 0.0005 and (funding_rate > 0 if side == "long" else funding_rate < 0):
             time_limit_hours = max(2.0, time_limit_hours * 0.75)
         if stop_price_pct >= self.max_stop_price_pct * 0.9:
             time_limit_hours = min(time_limit_hours, max(6.0, self.default_time_limit_hours))

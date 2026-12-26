@@ -241,7 +241,7 @@ class TradeSignal:
         """Share of the account to use at this confidence (the firewall lowers position_pct itself)."""
         return self.position_pct * min(self.confidence * 1.5, 1.0)
 
-    def on_trial(self) -> "TradeSignal":
+    def copied(self) -> "TradeSignal":
         """A copy for a first check, which would otherwise lower confidence, size and leverage once more."""
         return copy.deepcopy(self)
 

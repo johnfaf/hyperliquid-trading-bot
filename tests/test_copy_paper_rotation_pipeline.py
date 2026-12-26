@@ -261,15 +261,16 @@ def test_copy_trader_auto_pauses_new_entries_when_copy_book_is_bad(monkeypatch):
     # statistically distinguishable from a 50% null (p < 0.20).  Three
     # losing trades have p=0.25 -- not significant.  Five gives p=0.0625
     # which trips the gate, so bumped sample.
+    just_now = datetime.now(timezone.utc).isoformat()
     monkeypatch.setattr(
         "src.trading.copy_trader.db.get_paper_trade_history",
-        lambda limit=250, mode="any": [
+        lambda limit=250, mode="any": [{**trade, "closed_at": just_now} for trade in (
             {"side": "short", "pnl": -12.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_A}"}},
             {"side": "short", "pnl": -9.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_B}"}},
             {"side": "long", "pnl": -8.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_A}"}},
             {"side": "short", "pnl": -7.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_A}"}},
             {"side": "long", "pnl": -6.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_B}"}},
-        ],
+        )],
     )
     monkeypatch.setattr("src.trading.copy_trader.hl.get_all_mids", lambda: {"BTC": 100.0})
 

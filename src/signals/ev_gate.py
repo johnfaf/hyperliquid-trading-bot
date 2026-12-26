@@ -13,10 +13,9 @@ Where:
   * ``p_win`` is the calibrated win probability for the
     (source, side, regime) bucket, with cold-start fallback to a
     conservative prior when the bucket is thin.
-  * ``avg_win_bps`` / ``avg_loss_bps`` come from the strategy's
-    risk-policy snapshot (TP/SL ROE) -- these are the *intended* gains
-    and losses, scaled by the conditional realisation rate observed in
-    history when available.
+  * ``avg_win_bps`` / ``avg_loss_bps`` are the planned target and stop as
+    moves of the price. Fees, slippage and funding are parts of the
+    position too, so all of them can be added up.
   * ``cost_bps`` from ``trade_costs.estimate_signal_costs_bps`` (round-
     trip fees + slippage + holding-period funding).
 
@@ -85,13 +84,12 @@ def _signal_attr(signal: Any, name: str, default: Any = None) -> Any:
 
 
 def _resolve_win_loss_bps(signal: Any) -> Tuple[float, float]:
-    """Derive expected win/loss magnitudes (in bps) from the signal's risk policy.
+    """The planned target and stop in bps of the position, like the costs.
 
-    Uses ROE-space TP/SL because that's how the firewall and risk
-    policy already think; converts to bps for parity with cost units.
+    They are stored as returns on the margin; a target of 30% there is a price move of 3% at 10x.
     """
     risk = _signal_attr(signal, "risk", None)
-    leverage = float(_signal_attr(signal, "leverage", 1.0) or 1.0) or 1.0
+    leverage = max(float(_signal_attr(signal, "leverage", 1.0) or 1.0), 1.0)
     tp_roe = sl_roe = None
     if risk is not None:
         try:
@@ -105,9 +103,9 @@ def _resolve_win_loss_bps(signal: Any) -> Tuple[float, float]:
                 sl_roe = float(getattr(risk, "stop_loss_pct", 0.0) or 0.0)
         except Exception:
             pass
-    avg_win_bps = max(_COLDSTART_AVG_WIN_BPS, (tp_roe or 0.0) * 10_000.0)
-    avg_loss_bps = max(_COLDSTART_AVG_LOSS_BPS, abs((sl_roe or 0.0) * 10_000.0))
-    return avg_win_bps, avg_loss_bps
+    avg_win_bps = (tp_roe or 0.0) * 10_000.0 / leverage
+    avg_loss_bps = abs(sl_roe or 0.0) * 10_000.0 / leverage
+    return avg_win_bps or _COLDSTART_AVG_WIN_BPS, avg_loss_bps or _COLDSTART_AVG_LOSS_BPS
 
 
 def _resolve_calibrated_p_win(

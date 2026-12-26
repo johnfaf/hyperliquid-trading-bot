@@ -590,6 +590,9 @@ POLYMARKET_REWARDS_BALANCE = _safe_env_float("POLYMARKET_REWARDS_BALANCE", 2_000
 PAPER_FUNDING_LEDGER_ENABLED = _safe_env_bool("PAPER_FUNDING_LEDGER_ENABLED", False)
 PAPER_DAILY_EQUITY_LOSS_PCT = _safe_env_float("PAPER_DAILY_EQUITY_LOSS_PCT", .03, lo=.001, hi=.25)
 PAPER_MAX_EQUITY_DRAWDOWN_PCT = _safe_env_float("PAPER_MAX_EQUITY_DRAWDOWN_PCT", .10, lo=.001, hi=.50)
+# The drawdown counts from the best value of this many days, so the pause after a
+# loss ends by itself; 0 = from the best value ever, which stops the paper account for good.
+PAPER_EQUITY_PEAK_DAYS = _safe_env_float("PAPER_EQUITY_PEAK_DAYS", 14.0, lo=0.0, hi=3650.0)
 PAPER_MAX_OPEN_STOP_RISK_PCT = _safe_env_float("PAPER_MAX_OPEN_STOP_RISK_PCT", .02, lo=.001, hi=.25)
 
 # Hard ceiling on the notional ($ USDC) of any single live order.  This is a
@@ -814,15 +817,11 @@ REGIME_HYSTERESIS_MIN_STREAK = int(
 REGIME_HYSTERESIS_OVERRIDE_CONF = _safe_env_float(
     "REGIME_HYSTERESIS_OVERRIDE_CONF", 0.85, lo=0.0, hi=1.0
 )
-# Recent-side block escape (#1): long/short hardening blocks a whole side
-# from a count-based lookback of the last N closed trades. When a side is
-# blocked it stops trading -> no new closes -> the count-based window
-# never refreshes -> the block is PERMANENT (the live deadlock: 0 trades
-# in 6h, "Recent longs are underperforming x35"). After a side has been
-# continuously blocked this many hours, downgrade the hard block to
-# "degraded" (reduced-size probe) so the sample can refresh and the gate
-# re-evaluates on fresh data. ~one reduced probe per cooldown. 0 disables
-# (legacy permanent block).
+# Rules that block a side, source, coin or copied wallet for its past losses
+# see no new trades while they block, so the block would never end ("Recent
+# longs are underperforming" for weeks). After this many hours without such a
+# trade, one paper trade at a reduced size may try again; its result decides
+# what follows. Real money stays blocked. 0 = never try again.
 FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS = _safe_env_float(
     "FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS", 24.0, lo=0.0, hi=720.0
 )

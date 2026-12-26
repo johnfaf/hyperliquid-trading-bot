@@ -9,7 +9,7 @@ it can say: "The last 5 times we saw this exact setup, 4 lost money."
 
 Architecture:
   - Shared runtime database-backed persistent storage
-  - Feature vector similarity search (cosine similarity)
+  - Similarity search over the numeric features, each measured by how much it usually varies
   - Retrieval returns most similar past trades with outcomes
   - Summary statistics for similar trade clusters
 
@@ -19,6 +19,7 @@ feature comparison which is more appropriate for structured trading data.
 import logging
 import json
 import math
+import statistics
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, asdict
 
@@ -200,17 +201,14 @@ class TradeMemory:
         features = features or {}
         win = 1 if pnl > 0 else 0
 
-        # Extract feature vector for similarity search
-        feature_vector = self._extract_feature_vector(features)
-
         try:
             with db.get_connection() as conn:
                 conn.execute("""
                     INSERT INTO trade_memory
                     (trade_id, coin, side, strategy_type, entry_price, exit_price,
                      pnl, return_pct, win, opened_at, closed_at, confidence,
-                     source, regime, setup_type, features_json, feature_vector)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     source, regime, setup_type, features_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (trade_id) DO UPDATE SET
                         coin = EXCLUDED.coin,
                         side = EXCLUDED.side,
@@ -226,13 +224,12 @@ class TradeMemory:
                         source = EXCLUDED.source,
                         regime = EXCLUDED.regime,
                         setup_type = EXCLUDED.setup_type,
-                        features_json = EXCLUDED.features_json,
-                        feature_vector = EXCLUDED.feature_vector
+                        features_json = EXCLUDED.features_json
                 """, (
                     trade_id, coin, side, strategy_type, entry_price, exit_price,
                     pnl, return_pct, win, opened_at, closed_at, confidence,
                     source, regime, setup_type,
-                    json.dumps(features), json.dumps(feature_vector),
+                    json.dumps(features),
                 ))
             self._cache_count += 1
         except Exception as e:
@@ -252,15 +249,15 @@ class TradeMemory:
             strategy_type: Filter by strategy type (None = all)
             side: Filter by trade side (None = both)
             top_k: Number of similar trades to return
-            min_similarity: Minimum cosine similarity threshold
+            min_similarity: How alike they must be: 1 is identical, 0.5 is a little closer than two
+                past trades usually are
 
         Returns:
             SimilarityResult with similar trades and statistics.
         """
-        query_vector = self._extract_feature_vector(features)
         query_feature_keys = self._available_feature_keys(features)
 
-        if not query_feature_keys or not any(v != 0 for v in query_vector):
+        if not any(features[key] for key in query_feature_keys):
             missing = sorted(set(SIMILARITY_FEATURES) - set(features.keys()))
             present_nonnumeric = sorted(
                 k for k in features.keys()
@@ -332,39 +329,33 @@ class TradeMemory:
                 reason="No past trades found", similarity_scores=[],
             )
 
-        # Calculate similarity for each past trade
-        scored_trades = []
-        skipped_sparse = 0
-        for row in rows:
-            row = dict(row)
+        past = []
+        for row in map(dict, rows):
             try:
-                past_vector = json.loads(row.get("feature_vector", "[]"))
-                if not past_vector:
-                    continue
-                past_features = json.loads(row.get("features_json", "{}") or "{}")
-                past_feature_keys = self._available_feature_keys(past_features)
-                overlap = query_feature_keys & past_feature_keys
-                if len(past_feature_keys) < MIN_FEATURE_OVERLAP or len(overlap) < MIN_FEATURE_OVERLAP:
-                    skipped_sparse += 1
-                    continue
-                sim = self._cosine_similarity(query_vector, past_vector)
-                if sim >= min_similarity:
-                    scored_trades.append((sim, row))
-            except Exception:
+                past.append((row, json.loads(row.get("features_json") or "{}")))
+            except ValueError:
                 continue
+        # RSI runs to 100 and funding is a few millionths: only measured by how much each usually varies do they count
+        # alike.  Compared as they were, every trade looked like every other one with a similar RSI.
+        spread = {}
+        for key in query_feature_keys:
+            values = [f[key] for _, f in past if key in self._available_feature_keys(f)] + [features[key]]
+            spread[key] = statistics.pstdev(values)
+        scored_trades = []
+        for row, seen in past:
+            shared = query_feature_keys & self._available_feature_keys(seen)
+            if len(shared) < MIN_FEATURE_OVERLAP:
+                continue
+            distance = sum(((features[k] - seen[k]) / spread[k]) ** 2 for k in shared if spread[k] > 0) / len(shared)
+            similarity = math.exp(-distance / 2)
+            if similarity >= min_similarity:
+                scored_trades.append((similarity, row))
 
         # Sort by similarity (highest first)
         scored_trades.sort(key=lambda x: x[0], reverse=True)
         top_trades = scored_trades[:top_k]
 
         if not top_trades:
-            if skipped_sparse:
-                return SimilarityResult(
-                    similar_trades=[], total_found=0, win_rate=0, avg_pnl=0,
-                    avg_return=0, recommendation="caution",
-                    reason="Insufficient overlapping feature data for similarity check",
-                    similarity_scores=[],
-                )
             return SimilarityResult(
                 similar_trades=[], total_found=0, win_rate=0, avg_pnl=0,
                 avg_return=0, recommendation="proceed",
@@ -451,71 +442,17 @@ class TradeMemory:
                 keys.add(key)
         return keys
 
-    def _extract_feature_vector(self, features: Dict) -> List[float]:
-        """
-        Extract a normalized numeric vector from features dict.
-        Used for similarity comparison.
-        """
-        vector = []
-        for key in SIMILARITY_FEATURES:
-            val = features.get(key, 0)
-            if isinstance(val, (int, float)):
-                vector.append(float(val))
-            else:
-                vector.append(0.0)
-
-        # Normalize to unit length for cosine similarity
-        norm = math.sqrt(sum(v * v for v in vector))
-        if norm > 0:
-            vector = [v / norm for v in vector]
-
-        return vector
-
-    def _cosine_similarity(self, a: List[float], b: List[float]) -> float:
-        """Compute cosine similarity between two vectors."""
-        if len(a) != len(b):
-            min_len = min(len(a), len(b))
-            a = a[:min_len]
-            b = b[:min_len]
-
-        dot = sum(ai * bi for ai, bi in zip(a, b))
-        norm_a = math.sqrt(sum(ai * ai for ai in a))
-        norm_b = math.sqrt(sum(bi * bi for bi in b))
-
-        if norm_a == 0 or norm_b == 0:
-            return 0.0
-
-        return dot / (norm_a * norm_b)
-
     def _generate_recommendation(self, win_rate: float, avg_pnl: float,
                                    avg_return: float, n_trades: int) -> Tuple[str, str]:
-        """Generate a recommendation based on similar trade statistics.
+        """What similar trades suggest.  Money decides: few wins are fine when they pay for the losses.
 
-        The "avoid" verdict is a hard block — the caller (paper_trader) drops
-        the signal entirely, which means 3 unlucky losing trades used to
-        permanently blacklist a setup (observed in production: WR=0% n=3
-        "short BTC" blocked every cycle for hours).  We now require ``n >= 10``
-        similar trades before the memory is allowed to veto.  Below that
-        threshold the worst recommendation is "caution" (size × 0.8 in the
-        paper trader), which still reflects the bad history but lets the
-        signal through so the sample grows.
+        "avoid" stops the trade, so it needs at least ten of them; a few unlucky ones only call for caution.
         """
         if n_trades < 3:
             return "proceed", f"Only {n_trades} similar trades found — insufficient data"
-
-        if win_rate >= 0.6 and avg_pnl > 0:
-            return "proceed", (f"Similar setups won {win_rate:.0%} of the time "
-                              f"(avg PnL ${avg_pnl:.2f}, n={n_trades})")
-        elif win_rate >= 0.45 and avg_pnl > 0:
-            return "proceed", (f"Similar setups slightly profitable "
-                              f"(WR={win_rate:.0%}, avg PnL ${avg_pnl:.2f})")
-        elif win_rate >= 0.35 or n_trades < 10:
-            # Below 35% WR OR thin sample (<10): downweight via "caution"
-            # rather than block.  Keeps the bot from over-reacting to a
-            # 3-trade unlucky streak while still shrinking position size.
-            return "caution", (f"Similar setups have mixed results "
-                              f"(WR={win_rate:.0%}, avg PnL ${avg_pnl:.2f}, n={n_trades})")
-        else:
-            # n_trades >= 10 AND WR < 35%: enough data to call it a bad setup.
-            return "avoid", (f"Similar setups mostly lost money "
-                            f"(WR={win_rate:.0%}, avg PnL ${avg_pnl:.2f}, n={n_trades})")
+        found = f"(WR={win_rate:.0%}, avg PnL ${avg_pnl:.2f}, n={n_trades})"
+        if avg_pnl > 0:
+            return "proceed", f"Similar setups made money {found}"
+        if win_rate >= 0.35 or n_trades < 10:
+            return "caution", f"Similar setups have mixed results {found}"
+        return "avoid", f"Similar setups mostly lost money {found}"

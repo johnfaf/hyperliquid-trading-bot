@@ -1,6 +1,6 @@
 """Durable, account-scoped equity observations. No broker or order APIs."""
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 from pathlib import Path
 import sqlite3
@@ -69,8 +69,15 @@ class EquityRiskLedger:
                 VALUES(?,?,?,?,?,?,?,?,?,?)""",
                          (account, stamp, equity, cash, exposure, complete, peak, drawdown, baseline, baseline_at))
 
-    def status(self, account, *, now, daily_loss_pct=.03, max_drawdown_pct=.10, daily_loss_usd=None, max_age_seconds=900):
+    def status(self, account, *, now, daily_loss_pct=.03, max_drawdown_pct=.10, daily_loss_usd=None, max_age_seconds=900,
+               peak_days=None):
+        """``peak_days`` measures the drawdown from the best value of that many days instead of the best one ever.
+
+        A drawdown stop then ends once the loss is that old.  Without it the stop is final, because an account that
+        may not trade cannot win its loss back.
+        """
         now = utc(now)
+        since = (now-timedelta(days=peak_days)).isoformat() if peak_days else ""
         result = {"available": False, "blocked": True, "reason": "equity_history_unavailable"}
         try:
             with closing(sqlite3.connect(self.path.resolve().as_uri()+"?mode=ro", uri=True, timeout=2)) as conn:
@@ -79,6 +86,13 @@ class EquityRiskLedger:
                     ORDER BY observed_at DESC,id DESC LIMIT 1""", (account, now.isoformat())).fetchone()
                 count, started = conn.execute("SELECT count(*),min(observed_at) FROM account_equity_samples WHERE account=? AND observed_at<=?",
                                               (account, now.isoformat())).fetchone()
+                high = conn.execute("""SELECT max(equity) FROM account_equity_samples
+                    WHERE account=? AND complete=1 AND observed_at BETWEEN ? AND ?""",
+                                    (account, since, now.isoformat())).fetchone()[0]
+                still_high = conn.execute("""SELECT max(observed_at) FROM account_equity_samples
+                    WHERE account=? AND complete=1 AND observed_at<=? AND equity*(1-?)>=?""",
+                                          (account, now.isoformat(), max_drawdown_pct, row["equity"])).fetchone()[0] \
+                    if row and peak_days else None
         except (OSError, sqlite3.Error):
             return result
         if row is None:
@@ -100,16 +114,19 @@ class EquityRiskLedger:
             reason = "equity_baseline_unavailable"
         else:
             loss = max(0., row["day_baseline"]-row["equity"])
-            current_dd = max(0., row["peak"]-row["equity"])
+            high = high if high is not None else row["peak"]
+            current_dd = max(0., high-row["equity"])
             budget = row["day_baseline"]*daily_loss_pct
             if daily_loss_usd is not None:
                 budget = min(budget, daily_loss_usd) if budget > 0 else daily_loss_usd
             result.update(daily_loss=loss, daily_budget=budget, drawdown=current_dd,
-                          drawdown_budget=row["peak"]*max_drawdown_pct)
+                          drawdown_budget=high*max_drawdown_pct)
             if budget > 0 and loss >= budget:
                 reason = "daily_equity_loss_limit"
-            elif max_drawdown_pct > 0 and current_dd >= row["peak"]*max_drawdown_pct:
+            elif max_drawdown_pct > 0 and current_dd >= high*max_drawdown_pct:
                 reason = "peak_equity_drawdown_limit"
+                if still_high:
+                    result["resumes_at"] = (utc(still_high)+timedelta(days=peak_days)).isoformat()
         result.update(blocked=reason is not None, reason=reason or "active")
         return result
 
@@ -148,13 +165,15 @@ def paper_ledger():
     return EquityRiskLedger(Path(config.DB_PATH).with_suffix(".risk.sqlite3"))
 
 
-def paper_status(*, now):
+def paper_status(*, now, ledger=None):
     import config
-    return paper_ledger().status(PAPER_ACCOUNT, now=now, daily_loss_pct=config.PAPER_DAILY_EQUITY_LOSS_PCT,
-                                 max_drawdown_pct=config.PAPER_MAX_EQUITY_DRAWDOWN_PCT)
+    return (ledger or paper_ledger()).status(
+        PAPER_ACCOUNT, now=now, daily_loss_pct=config.PAPER_DAILY_EQUITY_LOSS_PCT,
+        max_drawdown_pct=config.PAPER_MAX_EQUITY_DRAWDOWN_PCT, peak_days=config.PAPER_EQUITY_PEAK_DAYS)
 
 
 def observe_paper(mids, *, now):
+    from src.core.coin_names import exchange_coin
     from src.data import database as db
     with db.get_connection(for_read=True) as conn:
         if conn.backend == "sqlite":
@@ -167,7 +186,7 @@ def observe_paper(mids, *, now):
     cash = amount(account.get("balance"))
     equity, exposure, complete = cash, 0., cash is not None
     for trade in trades:
-        mark = amount(mids.get(trade["coin"]))
+        mark = amount(mids.get(trade["coin"]) or mids.get(exchange_coin(trade["coin"])))
         entry, size, leverage = (amount(trade.get(k)) for k in ("entry_price", "size", "leverage"))
         if None in (mark, entry, size, leverage) or min(mark, entry, size, leverage) <= 0 or trade["side"] not in {"long", "short"}:
             complete = False

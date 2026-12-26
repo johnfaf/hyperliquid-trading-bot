@@ -10,7 +10,6 @@ import logging
 import json
 import math
 import re
-import time
 from datetime import datetime, timezone
 from typing import List, Dict, Optional
 
@@ -24,7 +23,7 @@ from src.data import decision_journal
 from src.data import decision_coverage
 from src.data import hyperliquid_client as hl
 from src.discovery.wallet_automation_evidence import COPY_OBSERVATION, copy_wallet_receipt
-from src.analysis.trade_analytics import evaluate_source_policy, evaluate_side_source_policy
+from src.analysis.trade_analytics import evaluate_side_source_policy, evaluate_source_policy, may_try_again
 from src.backtest.copy_risk_replay import STAGE as COPY_RISK_SNAPSHOT, code_digest as copy_risk_code
 from src.backtest.research_counterfactual import HOUR, SYMBOLS as COPY_RESEARCH_COINS
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal, signal_from_copy_trade
@@ -183,8 +182,6 @@ class CopyTrader:
         self.hard_cutoff_win_rate = float(
             getattr(config, "COPY_TRADER_HARD_CUTOFF_WIN_RATE", 0.50)
         )
-        self._hard_cutoff_cache: Dict[str, tuple[float, bool, str]] = {}
-        self._hard_cutoff_cache_ttl_s = 300.0
         self._copy_guardrail_status: Dict[str, object] = {
             "status": "healthy" if self.enabled else "paused",
             "reason": (
@@ -256,54 +253,40 @@ class CopyTrader:
         return False, ""
 
     def _is_source_hard_cutoff(self, signal: Dict) -> tuple[bool, str]:
-        """Aggregate per-source win-rate cutoff over min_trades closed trades."""
+        """Stop copying a wallet that lost money over many closed copies, on both sides together."""
         if not self.hard_cutoff_enabled:
             return False, ""
         source_key = self._source_key(signal)
-        cached = self._hard_cutoff_cache.get(source_key)
-        now = time.time()
-        if cached and (now - cached[0]) < self._hard_cutoff_cache_ttl_s:
-            return cached[1], cached[2]
+        policy = self._wallet_policy(
+            f"{source_key}:cutoff", source_key=source_key, side="", min_trades=self.hard_cutoff_min_trades,
+            degrade_win_rate=0.0, block_win_rate=self.hard_cutoff_win_rate, block_net_pnl=0.0,
+        )
+        if policy["status"] != "blocked" or self._on_trial(signal, source=source_key):
+            return False, ""
+        metrics = policy["metrics"]
+        return True, (f"hard cutoff: {source_key} lost {abs(metrics['net_pnl']):.2f} over {metrics['count']} trades "
+                      f"with {metrics['win_rate']:.0%} wins (cutoff {self.hard_cutoff_win_rate:.0%} "
+                      f"@ {self.hard_cutoff_min_trades}+ trades)")
 
-        closed = self._get_source_side_closed_trades()
-        # Filter trades by source_key match
-        n_total = 0
-        n_wins = 0
-        for trade in closed or []:
-            meta = trade.get("metadata", {})
-            if isinstance(meta, str):
-                try:
-                    meta = json.loads(meta or "{}")
-                except (json.JSONDecodeError, TypeError):
-                    meta = {}
-            t_source = str(
-                (meta or {}).get("source") or trade.get("source") or ""
-            ).strip().lower()
-            if t_source != source_key:
-                continue
-            n_total += 1
-            try:
-                if float(trade.get("net_pnl_after_fees", trade.get("pnl", 0)) or 0) > 0:
-                    n_wins += 1
-            except (TypeError, ValueError):
-                pass
+    def _wallet_policy(self, cache_key: str, **rule) -> Dict:
+        """What the closed copies of one wallet say, kept for a few minutes."""
+        closed = self._get_source_side_closed_trades()  # drops old results together with the old trades
+        policies = self._source_side_policy_cache["policies"]
+        if cache_key not in policies:
+            policies[cache_key] = evaluate_side_source_policy(closed, **rule)
+        return policies[cache_key]
 
-        blocked = False
-        reason = ""
-        if n_total >= self.hard_cutoff_min_trades:
-            wr = n_wins / n_total
-            if wr < self.hard_cutoff_win_rate:
-                blocked = True
-                reason = (
-                    f"hard cutoff: {source_key} has {wr*100:.0f}% WR over "
-                    f"{n_total} trades (cutoff {self.hard_cutoff_win_rate*100:.0f}% "
-                    f"@ {self.hard_cutoff_min_trades}+ trades)"
-                )
-        self._hard_cutoff_cache[source_key] = (now, blocked, reason)
-        return blocked, reason
+    def _on_trial(self, signal: Dict, **kind) -> bool:
+        """One reduced paper copy a day may test a block that rests on past losses."""
+        if not may_try_again(db, self._get_source_side_closed_trades(), **kind):
+            return False
+        signal["copy_source_size_multiplier"] = min(
+            float(signal.get("copy_source_size_multiplier", 1.0)), self.source_side_size_multiplier,
+        )
+        return True
 
     def _get_source_side_closed_trades(self) -> List[Dict]:
-        now = time.time()
+        now = clock_provider.unix_now()
         cache_ts = float(self._source_side_policy_cache.get("ts", 0.0) or 0.0)
         if (now - cache_ts) < self._source_side_policy_cache_ttl_s:
             return list(self._source_side_policy_cache.get("closed") or [])
@@ -328,24 +311,19 @@ class CopyTrader:
         if not side:
             return True, ""
         source_key = self._source_key(signal)
-        cache_key = f"{source_key}:{side}"
-        policies = dict(self._source_side_policy_cache.get("policies") or {})
-        policy = policies.get(cache_key)
-        if not policy:
-            policy = evaluate_side_source_policy(
-                self._get_source_side_closed_trades(),
-                side=side,
-                source_key=source_key,
-                min_trades=self.source_side_min_closed_trades,
-                degrade_win_rate=self.source_side_degrade_win_rate,
-                block_win_rate=self.source_side_block_win_rate,
-                block_net_pnl=self.source_side_block_net_pnl,
-            )
-            policies[cache_key] = dict(policy)
-            self._source_side_policy_cache["policies"] = policies
-
+        policy = self._wallet_policy(
+            f"{source_key}:{side}",
+            side=side,
+            source_key=source_key,
+            min_trades=self.source_side_min_closed_trades,
+            degrade_win_rate=self.source_side_degrade_win_rate,
+            block_win_rate=self.source_side_block_win_rate,
+            block_net_pnl=self.source_side_block_net_pnl,
+        )
         status = str(policy.get("status", "") or "").lower()
         if status == "blocked":
+            if self._on_trial(signal, side=side, source=source_key):
+                return True, ""
             return False, policy.get("reason", "copy source/side policy blocked signal")
         if status == "degraded":
             original_confidence = float(signal.get("confidence", 0.5) or 0.5)
@@ -1193,6 +1171,13 @@ class CopyTrader:
         pending_entries = []
         self._annotate_open_trades(open_trades, mids)
         guardrail = self._refresh_copy_guardrail_status()
+        # Blocked for past losses: one reduced copy a day may show whether that still holds.
+        trial = guardrail.get("status") == "blocked" and may_try_again(
+            db, self._get_source_side_closed_trades(), source="copy_trade",
+        )
+        if trial:
+            guardrail["status"] = "trial"  # the research replays the guard's own verdicts, and this is an exception
+            logger.info("Copy trader opens one trial: %s", guardrail.get("reason"))
         allow_new_entries = guardrail.get("status") not in {"blocked", "paused"}
         if not allow_new_entries:
             logger.warning(
@@ -1200,6 +1185,7 @@ class CopyTrader:
                 guardrail.get("reason", "copy guardrail blocked"),
             )
         blocklisted_summary: Dict[str, Dict[str, object]] = {}
+        entry_cap = 1 if trial else self.max_new_trades_per_cycle
         candidate_cap = 0
         if self.max_new_trades_per_cycle > 0:
             # The execution cap must apply to successful opens, not merely to
@@ -1262,6 +1248,8 @@ class CopyTrader:
                     if not allow_new_entries:
                         reject(str(guardrail.get("reason") or "copy_guardrail_blocked"))
                         continue
+                    if trial:
+                        signal["copy_source_size_multiplier"] = self.source_side_size_multiplier
                     source_issue = self._entry_source_issue(signal)
                     if source_issue:
                         logger.warning(
@@ -1342,15 +1330,15 @@ class CopyTrader:
                         # full.  Pre-screen only signal-level checks here; final
                         # execution-time validation still runs against the real
                         # post-rotation portfolio state.
-                        trial = trade_signal.on_trial()
+                        checked = trade_signal.copied()
                         passed, reason = self.firewall.validate(
-                            trial,
+                            checked,
                             regime_data=regime_data,
                             open_positions=[],
                             ignore_position_limit=True,
                             dry_run=True,
                         )
-                        trade_signal.context.update(trial.context)
+                        trade_signal.context.update(checked.context)
                         if not passed:
                             logger.info(f"  Firewall rejected copy {signal['side']} {signal['coin']}: {reason}")
                             self._journal_entry_result(
@@ -1398,10 +1386,7 @@ class CopyTrader:
         ):
             signal = candidate["signal"]
             trade_signal = candidate["trade_signal"]
-            if (
-                self.max_new_trades_per_cycle > 0
-                and len(executed) >= self.max_new_trades_per_cycle
-            ):
+            if entry_cap > 0 and len(executed) >= entry_cap:
                 self._journal_entry_result(
                     trade_signal, "paper_execution", "copy_entry_rejected", "copy_execution_cap",
                 )

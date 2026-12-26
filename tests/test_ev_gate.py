@@ -62,8 +62,9 @@ def test_strong_edge_passes():
 
 
 def test_weak_edge_rejected():
-    # 45% win prob, symmetric 2R/2R, costs 30bps -> negative EV
+    # 45% win prob, target as far away as the stop, costs 30bps -> negative EV
     sig = _signal(confidence=0.45, leverage=1.0)
+    sig.risk = _FakeRisk(stop_loss_pct=0.02, take_profit_pct=0.02)
     ok, reason, br = evaluate_signal_ev(
         sig, costs={"total_bps": 30.0},
     )
@@ -100,3 +101,13 @@ def test_compute_ev_returns_breakdown():
     for key in ("ev_bps", "sigma_bps", "p_win", "avg_win_bps", "avg_loss_bps", "cost_bps"):
         assert key in br
     assert br["cost_bps"] == 25.0
+
+
+@pytest.mark.parametrize("leverage", [1.0, 3.0, 10.0])
+def test_leverage_does_not_make_a_trade_look_better(leverage):
+    """Target and stop were counted with leverage and the costs without, so at 10x nearly everything seemed to pay."""
+    sig = _signal(confidence=0.40, leverage=leverage)
+    sig.risk = _FakeRisk(stop_loss_pct=0.004, take_profit_pct=0.007)
+    ok, _, br = evaluate_signal_ev(sig, costs={"total_bps": 19.0})
+    assert (br["avg_win_bps"], br["avg_loss_bps"]) == (70.0, 40.0)
+    assert br["ev_bps"] == pytest.approx(0.40 * 70 - 0.60 * 40 - 19) and not ok

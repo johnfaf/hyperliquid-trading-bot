@@ -549,36 +549,16 @@ class ExchangeAggregator:
 
         return overview
 
-    def get_volume_confirmation(self, coin: str, side: str) -> Tuple[bool, float]:
-        """
-        Check if multi-exchange volume confirms a trade direction.
-        Returns (confirmed: bool, confidence: float 0-1).
+    def get_volume_confirmation(self, coin: str, side: str) -> Tuple[Optional[bool], float]:
+        """What the volume on other exchanges says about a side, and how strongly (0-1).
 
-        Used by the paper trader to filter signals:
-        - Only take longs when volume bias is bullish or neutral
-        - Only take shorts when volume bias is bearish or neutral
+        True: it leans the same way.  False: it leans the other way.  None: it is neutral or there is no data.
         """
         data = self.get_multi_exchange_data(coin)
-        if not data:
-            return True, 0.5  # No data = don't block, but low confidence
-
-        bias = data["directional_bias"]
-        score = data["bias_score"]
-
-        if side == "long":
-            if bias == "bearish" and score < -0.25:
-                return False, 0.2  # Strong bearish = don't go long
-            elif bias == "bullish":
-                return True, min(1.0, 0.6 + abs(score))
-            else:
-                return True, 0.5
-        else:  # short
-            if bias == "bullish" and score > 0.25:
-                return False, 0.2  # Strong bullish = don't go short
-            elif bias == "bearish":
-                return True, min(1.0, 0.6 + abs(score))
-            else:
-                return True, 0.5
+        leaning = {"bullish": "long", "bearish": "short"}.get(data["directional_bias"]) if data else None
+        if leaning is None:
+            return None, 0.0
+        return leaning == side, abs(float(data["bias_score"]))
 
 
 if __name__ == "__main__":

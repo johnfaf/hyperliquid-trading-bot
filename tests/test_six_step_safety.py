@@ -142,6 +142,21 @@ def test_missing_quotes_are_not_zero_returns_or_a_reset_of_peak(tmp_path):
         ledger.observe("main", now=NOW, equity=2000.)
 
 
+def test_a_drawdown_stop_can_end_once_the_loss_is_old_enough(tmp_path):
+    """Measured from the best value ever it was final: an account that may not trade cannot win its loss back."""
+    ledger = EquityRiskLedger(tmp_path / "risk.db")
+    ledger.observe("main", now=NOW, equity=1000.)
+    for day in range(1, 16):
+        ledger.observe("main", now=NOW+timedelta(days=day), equity=880.)
+    def state(day, **kw):
+        return ledger.status("main", now=NOW+timedelta(days=day), **kw)
+    assert state(13, peak_days=14)["reason"] == "peak_equity_drawdown_limit"
+    assert state(13, peak_days=14)["resumes_at"] == (NOW+timedelta(days=14)).isoformat()
+    after = state(15, peak_days=14)
+    assert not after["blocked"] and after["drawdown"] == 0 and after["peak"] == 1000
+    assert state(15)["reason"] == "peak_equity_drawdown_limit" and "resumes_at" not in state(15)
+
+
 def test_missing_risk_storage_is_read_only_and_blocks_entries(tmp_path):
     path = tmp_path / "missing.db"
     assert EquityRiskLedger(path).status("main", now=NOW)["blocked"]

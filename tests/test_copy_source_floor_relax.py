@@ -55,6 +55,7 @@ def _fw(scorer=None, **over):
     cfg = {
         "enable_predictive_derisk": False, "funding_risk_enabled": False,
         "agent_scorer": scorer or _Scorer(),
+        "recent_side_block_max_hours": 0,  # the floor alone; its daily trial is tested in test_recent_side_block_escape
     }
     cfg.update(over)
     return DecisionFirewall(cfg)

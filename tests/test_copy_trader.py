@@ -581,6 +581,7 @@ def test_new_copy_receipt_is_captured_before_pause_without_using_missing_mid(mon
     monkeypatch.setattr(route.db, "get_open_paper_trades", lambda: [])
     monkeypatch.setattr(route.hl, "get_all_mids", lambda: {})
     monkeypatch.setattr(ct, "_refresh_copy_guardrail_status", lambda: {"status": "blocked", "reason": "test guard"})
+    monkeypatch.setattr(route, "may_try_again", lambda *_, **__: False)
     monkeypatch.setattr(ct, "_open_copy_trade", MagicMock(side_effect=AssertionError("guard bypassed")))
     monkeypatch.setattr(route.decision_journal, "record_decision_snapshot", lambda *a, **k: None)
     monkeypatch.setattr(route.decision_journal, "record_stage_event", observed := MagicMock())

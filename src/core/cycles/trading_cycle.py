@@ -14,6 +14,7 @@ import math
 import config
 from src.core import clock_provider
 from src.core.coin_names import exchange_coins
+from src.analysis.trade_analytics import may_try_again
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
@@ -1718,7 +1719,9 @@ def _execute_lcrs_signals(container, lcrs_signals, regime_data):
                     mem = container.trade_memory.find_similar(
                         sig.get("features", {}), coin=sig["coin"], side=sig["side"]
                     )
-                    if mem.recommendation == "avoid":
+                    if mem.recommendation == "avoid" and not may_try_again(
+                        db, coin=sig["coin"], side=sig["side"],
+                    ):
                         logger.info("  LCRS memory blocked %s: %s", sig["coin"], mem.reason)
                         decision_coverage.resolve(ref, "blocked", reason=f"trade_memory: {mem.reason}")
                         continue

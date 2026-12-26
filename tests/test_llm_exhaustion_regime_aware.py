@@ -27,7 +27,6 @@ def _ctx(regime):
 
 def _filter(**over):
     cfg = {
-        "check_memory": False,
         "check_conflicts": False,
         "check_correlation": False,
         "exhaustion_regime_aware": True,

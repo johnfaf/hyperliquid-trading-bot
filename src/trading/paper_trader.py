@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
 from src.core import clock_provider
 from src.core.coin_names import exchange_coin, strategy_coins
+from src.analysis.trade_analytics import may_try_again
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
@@ -40,7 +41,6 @@ from src.trading.trade_decision_memory import entry_memory
 from src.signals.calibration import (
     CalibrationTracker,
     bucket_regime as _bucket_regime,
-    compose_calibration_key,
 )
 from src.signals.llm_filter import LLMFilter
 from src.signals.risk_policy import RiskPolicyEngine
@@ -864,17 +864,18 @@ class PaperTrader:
                 # Multi-exchange volume confirmation
                 if exchange_agg:
                     try:
-                        confirmed, vol_confidence = exchange_agg.get_volume_confirmation(
+                        confirmed, strength = exchange_agg.get_volume_confirmation(
                             signal["coin"], signal["side"]
                         )
-                        if not confirmed:
+                        if confirmed is False and strength > 0.25:
                             decision_coverage.resolve(ref, "blocked", reason="no_volume_confirmation")
                             _drop_counts["volume_reject"] += 1
                             logger.info(f"Volume rejects {signal['side']} {signal['coin']} "
-                                        f"(confidence={vol_confidence:.2f})")
+                                        f"(it leans the other way by {strength:.2f})")
                             continue
-                        signal["confidence"] = signal.get("confidence", 0.5) * (0.5 + vol_confidence * 0.5)
-                        signal["volume_confirmed"] = True
+                        if confirmed is False:
+                            signal["confidence"] = signal.get("confidence", 0.5) * 0.75
+                        signal["volume_confirmed"] = confirmed  # None: neutral or no data, which says nothing
                     except Exception as e:
                         # Don't let an errored confirmation masquerade as
                         # "confirmed". Mark explicitly unconfirmed + log so
@@ -991,15 +992,15 @@ class PaperTrader:
                     # here so full books can still produce rotation candidates.
                     # Execution-time validation below runs again against the real
                     # post-rotation portfolio state before any trade is opened.
-                    trial = trade_signal.on_trial()
+                    checked = trade_signal.copied()
                     passed, reason = self.firewall.validate(
-                        trial,
+                        checked,
                         regime_data=regime_data,
                         open_positions=[],
                         ignore_position_limit=True,
                         dry_run=True,
                     )
-                    trade_signal.context.update(trial.context)  # what it found out, for the journal and the next steps
+                    trade_signal.context.update(checked.context)  # what it found out, for the journal and the next steps
                     if not passed:
                         _drop_counts["firewall"] += 1
                         logger.info(f"Firewall rejected {sig['side']} {sig['coin']}: {reason}")
@@ -1122,79 +1123,27 @@ class PaperTrader:
                     except Exception as e:
                         logger.debug(f"Arena consensus error: {e}")
 
-                # Calibration adjustment — correct miscalibrated confidence
-                if self.calibration:
+                # What this source's confidence has been worth so far, for the journal.  The firewall uses it to judge
+                # whether the trade pays and quarantines a source whose confidence means nothing.
+                decision_id = self._decision_id_for_signal(trade_signal, sig)
+                if self.calibration and decision_id:
                     try:
                         source_key = (
                             self.agent_scorer.get_source_key(trade_signal)
                             if self.agent_scorer
                             else self._resolve_source_context(sig, {}).get("source_key", "strategy")
                         )
-                        cal_side = (sig.get("side") or "").lower()
-                        cal_regime = _bucket_regime(
-                            (regime_data or {}).get("overall_regime", "")
-                        )
-                        adjusted = self.calibration.get_adjustment_factor(
-                            source_key,
-                            trade_signal.confidence,
-                            side=cal_side,
-                            regime=cal_regime,
-                        )
-                        if abs(adjusted - trade_signal.confidence) > 0.05:
-                            logger.debug(f"Calibration adjust {sig['coin']}: "
-                                       f"{trade_signal.confidence:.2f} -> {adjusted:.2f}")
-                        trade_signal.confidence = adjusted
-                        # Push the post-calibration value back to the
-                        # snapshot so the calibrated_confidence column
-                        # reflects what the gate actually saw, not the
-                        # pre-adjustment raw score.
-                        decision_id = self._decision_id_for_signal(trade_signal, sig)
-                        if decision_id:
-                            try:
-                                decision_journal.update_calibrated_confidence(
-                                    decision_id, trade_signal.confidence
-                                )
-                            except Exception as exc:
-                                logger.debug(
-                                    "calibrated_confidence snapshot update "
-                                    "failed for %s: %s",
-                                    decision_id, exc,
-                                )
-                        composed_key = compose_calibration_key(
-                            source_key, cal_side, cal_regime
-                        )
-                        reliability_mult = self.calibration.get_reliability_multiplier(composed_key)
-                        if reliability_mult < 1.0:
-                            before = trade_signal.confidence
-                            trade_signal.confidence = max(0.05, trade_signal.confidence * reliability_mult)
-                            logger.info(
-                                "Calibration derisk %s: %.2f -> %.2f (mult=%.2f)",
-                                sig["coin"],
-                                before,
-                                trade_signal.confidence,
-                                reliability_mult,
-                            )
-                        if self.calibration.is_quarantined(
-                            source_key, side=cal_side, regime=cal_regime
-                        ):
-                            _drop_counts["calibration_quarantine"] += 1
-                            logger.warning(
-                                "Calibration QUARANTINE %s %s (%s): source above ECE bar; "
-                                "routing to shadow only",
-                                sig["side"],
-                                sig["coin"],
+                        decision_journal.update_calibrated_confidence(
+                            decision_id,
+                            self.calibration.get_adjustment_factor(
                                 source_key,
-                            )
-                            self._journal_signal_final(
-                                trade_signal,
-                                sig,
-                                final_status="calibration_quarantined",
-                                stage="calibration",
-                                reason="quarantine_ece_above_threshold",
-                            )
-                            continue
-                    except Exception as e:
-                        logger.debug(f"Calibration error: {e}")
+                                trade_signal.confidence,
+                                side=(sig.get("side") or "").lower(),
+                                regime=_bucket_regime((regime_data or {}).get("overall_regime", "")),
+                            ),
+                        )
+                    except Exception as exc:
+                        logger.debug("calibrated_confidence snapshot update failed for %s: %s", decision_id, exc)
 
                 # Trade memory lookup — check similar past trades
                 memory_result = None
@@ -1204,8 +1153,12 @@ class PaperTrader:
                             features=sig.get("features", {}),
                             coin=sig["coin"],
                             side=sig["side"],
-                            top_k=8,
+                            top_k=20,
                         )
+                        if memory_result.recommendation == "avoid" and may_try_again(
+                            db, coin=sig["coin"], side=sig["side"],
+                        ):
+                            memory_result.recommendation = "caution"
                         if memory_result.recommendation == "avoid":
                             _drop_counts["memory"] += 1
                             logger.info(f"Memory BLOCKED {sig['side']} {sig['coin']}: {memory_result.reason}")
@@ -1241,7 +1194,10 @@ class PaperTrader:
                             "open_positions": open_trades,
                             "all_signals": raw_signals,
                         }
-                        llm_approved, llm_conf, llm_reason = self.llm_filter.filter(sig, llm_context)
+                        # Judge the confidence reached so far, or the steps above would have been for nothing.
+                        llm_approved, llm_conf, llm_reason = self.llm_filter.filter(
+                            {**sig, "confidence": trade_signal.confidence}, llm_context,
+                        )
                         if not llm_approved:
                             _drop_counts["llm_filter"] += 1
                             logger.info(f"LLM filter BLOCKED {sig['side']} {sig['coin']}: {llm_reason}")
