@@ -14,7 +14,6 @@ import math
 import config
 from src.core import clock_provider
 from src.core.coin_names import exchange_coins
-from src.analysis.trade_analytics import may_try_again
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
@@ -757,8 +756,8 @@ def _train_rl_sizer_if_due(container):
 def _execute_signal_live(container, trade_signal, source_label: str, bypass_firewall: bool = True):
     """Execute a TradeSignal directly on the live trader and log the outcome.
 
-    Note: this is the direct-to-live path used by LCRS, Options Flow, and
-    Alpha Arena -- it bypasses both the paper executor and (by default)
+    Note: this is the direct-to-live path used by Options Flow and Alpha
+    Arena -- it bypasses both the paper executor and (by default)
     the DecisionFirewall. Without the safety brakes below it would skip
     every gate added for the paper->live mirror path. The funding-
     divergence and unknown-source gates are applied here too because
@@ -1081,9 +1080,6 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
         # ── Phase 3e: Multi-Exchange Scan ──
         cross_venue_data, funding_arbs = _run_multi_exchange_scan(container)
 
-        # ── Phase 3f: Liquidation Strategy ──
-        lcrs_signals = _run_liquidation_scan(container, regime_data)
-
         # ── Phase 4: Paper Trading (regime-aware) ──
         logger.info("Phase 4: Paper Trading (regime-aware)")
         top_strategies = container.scorer.get_top_strategies() if container.scorer else []
@@ -1250,9 +1246,6 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
                 open_positions=open_trades, kelly_stats=kelly_stats,
             )
 
-        # AgentScorer dynamic weights
-        _apply_agent_scorer_weights(container, top_strategies)
-
         # Execute new signals
         if top_strategies and container.paper_trader:
             executed = container.paper_trader.execute_strategy_signals(
@@ -1276,11 +1269,7 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
         elif not top_strategies:
             decision_coverage.expect("strategy", [])
 
-        # Phase 4a: LCRS execution
-        if lcrs_signals:
-            _execute_lcrs_signals(container, lcrs_signals, regime_data)
-
-        # Phase 4a2: Options flow standalone trades
+        # Phase 4a: Options flow standalone trades
         _execute_options_flow_trades(container, regime_data)
 
         # Phase 4b: Copy trading
@@ -1377,110 +1366,6 @@ def _run_multi_exchange_scan(container):
     return cross_venue_data, funding_arbs
 
 
-def _run_liquidation_scan(container, regime_data):
-    """Phase 3f: liquidation cascade reversal scan."""
-    lcrs_signals = []
-    if not container.liquidation_strategy:
-        return lcrs_signals
-    logger.info("Phase 3f: Liquidation Strategy Scan")
-    try:
-        from src.data import hyperliquid_client as hl_client
-        from src.core.api_manager import get_manager, Priority
-        mids = hl_client.get_all_mids() or {}
-        coins = ["BTC", "ETH", "SOL", "DOGE", "AVAX", "LINK", "ARB",
-                 "OP", "SUI", "APT", "INJ", "SEI"]
-        for coin in coins:
-            price = float(mids.get(coin, 0))
-            if price <= 0:
-                continue
-            try:
-                lcrs_features = {}
-                if regime_data and "per_coin" in regime_data:
-                    coin_regime = regime_data["per_coin"].get(coin, {})
-                    lcrs_features["trend_strength"] = coin_regime.get("trend_strength", 0.5)
-                    lcrs_features["volatility"] = coin_regime.get("atr_pct", 0.02)
-                    lcrs_features["volume_ratio"] = coin_regime.get("volume_ratio", 1.0)
-
-                # Funding rate
-                try:
-                    meta_data = get_manager().post(
-                        payload={"type": "metaAndAssetCtxs"},
-                        priority=Priority.NORMAL, timeout=10,
-                    )
-                    if isinstance(meta_data, list) and len(meta_data) > 1:
-                        for asset_ctx in meta_data[1]:
-                            if isinstance(asset_ctx, dict) and asset_ctx.get("coin") == coin:
-                                lcrs_features["funding_rate"] = float(asset_ctx.get("funding", 0))
-                                lcrs_features["oi_change"] = float(asset_ctx.get("openInterest", 0)) * 0.01
-                                break
-                except Exception as e:
-                    # Incomplete LCRS features here -> the data-readiness
-                    # gate later rejects this signal for missing
-                    # feature_vector. Log so the rejection is traceable
-                    # to this root cause, not just its symptom.
-                    logger.debug(
-                        "LCRS funding/oi fetch failed for %s "
-                        "(features will be partial): %s", coin, e,
-                    )
-
-                # Feature engine enrichment
-                if container.feature_engine:
-                    try:
-                        payload = {
-                            "type": "candleSnapshot",
-                            "req": {
-                                "coin": coin, "interval": "1h",
-                                "startTime": int((clock_provider.utc_now().timestamp() - 100 * 3600) * 1000),
-                                "endTime": int(clock_provider.utc_now().timestamp() * 1000),
-                            },
-                        }
-                        raw = get_manager().post(payload=payload, priority=Priority.NORMAL, timeout=10)
-                        if isinstance(raw, list) and len(raw) >= 20:
-                            candles = [
-                                {"open": float(c.get("o", 0)), "high": float(c.get("h", 0)),
-                                 "low": float(c.get("l", 0)), "close": float(c.get("c", 0)),
-                                 "volume": float(c.get("v", 0))} for c in raw
-                            ]
-                            feat = container.feature_engine.compute(coin, candles)
-                            lcrs_features.setdefault("rsi", feat.rsi)
-                            lcrs_features.setdefault("momentum_score", feat.momentum_score)
-                            lcrs_features.setdefault("trend_strength", feat.trend_strength)
-                            lcrs_features.setdefault("volatility", feat.volatility)
-                            lcrs_features.setdefault("volume_ratio", feat.volume_ratio)
-                            lcrs_features.setdefault("overall_score", feat.overall_score)
-                            lcrs_features.setdefault("bollinger_position", feat.bollinger_position)
-                            if len(candles) >= 8:
-                                lcrs_features["price_change"] = (
-                                    (candles[-1]["close"] - candles[-8]["close"]) / candles[-8]["close"]
-                                )
-                    except Exception as e:
-                        logger.debug(
-                            "LCRS feature-engine enrichment failed for %s "
-                            "(features will be partial -> may be rejected "
-                            "by data-readiness gate): %s", coin, e,
-                        )
-
-                sig = container.liquidation_strategy.generate_signal(coin, lcrs_features, price)
-                if sig:
-                    lcrs_signals.append(sig)
-                    logger.info(
-                        "  LCRS: %s %s (conf=%s, type=%s)",
-                        sig["side"].upper(), coin,
-                        f"{sig['confidence']:.0%}",
-                        sig["features"].get("setup_type", ""),
-                    )
-            except Exception as exc:
-                logger.debug("  LCRS scan error %s: %s", coin, exc)
-
-        if lcrs_signals:
-            logger.info("  LCRS found %d setups", len(lcrs_signals))
-        else:
-            logger.info("  LCRS: no setups detected")
-    except Exception as exc:
-        logger.warning("  Liquidation strategy error: %s", exc)
-    return lcrs_signals
-
-
 def _run_cross_venue_confirmation(container, top_strategies):
     """Enrich strategies with cross-venue confirmation scores."""
     if not (container.multi_scanner and getattr(container.multi_scanner, "cross_venue", None) and top_strategies):
@@ -1553,23 +1438,6 @@ def _run_cross_venue_confirmation(container, top_strategies):
             logger.info("  Cross-venue: confirmed %d signals, %d boosted", len(signals_to_confirm), boosted)
     except Exception as exc:
         logger.warning("  Cross-venue confirmation error: %s", exc)
-
-
-def _apply_agent_scorer_weights(container, top_strategies):
-    """Apply AgentScorer dynamic weights to strategy confidences."""
-    if not top_strategies or not container.agent_scorer:
-        return
-    try:
-        if hasattr(container.agent_scorer, "apply_weights_to_signals"):
-            for s in top_strategies:
-                stype = s.get("strategy_type", "unknown")
-                source_key = f"strategy:{stype}"
-                weight = container.agent_scorer.get_weight(source_key)
-                orig_conf = float(s.get("confidence", 0.5))
-                s["confidence"] = round(orig_conf * 0.6 + weight * 0.4, 3)
-                s["agent_scorer_weight"] = round(weight, 3)
-    except Exception as exc:
-        logger.debug("  AgentScorer weight apply error: %s", exc)
 
 
 def _direct_account_balance(container):
@@ -1663,129 +1531,10 @@ def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
         return None
 
 
-def _execute_lcrs_signals(container, lcrs_signals, regime_data):
-    """Phase 4a: execute liquidation reversal signals."""
-    from src.notifications import telegram_bot as tg
-    logger.info("Phase 4a: Liquidation Strategy Execution")
-    refs = decision_coverage.expect("liquidation", lcrs_signals)
-    try:
-        from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource, RiskParams
-        lcrs_executed = []
-        for sig, ref in zip(lcrs_signals, refs):
-            try:
-                price = float(sig["price"])
-                stop, target = float(sig["stop_loss"]), float(sig["take_profit"])
-                side = sig["side"]
-                if not all(math.isfinite(x) and x > 0 for x in (price, stop, target)) or not (
-                    stop < price < target if side == "long" else target < price < stop if side == "short" else False
-                ):
-                    decision_coverage.resolve(ref, "blocked", reason="invalid_entry_or_protection")
-                    continue
-                trade_signal = TradeSignal(
-                    coin=sig["coin"], side=SignalSide(sig["side"]),
-                    confidence=sig["confidence"], source=SignalSource.STRATEGY,
-                    reason=f"LCRS: {sig['features'].get('setup_type', 'unknown')}",
-                    strategy_type="liquidation_reversal",
-                    entry_price=sig["price"], leverage=sig["leverage"],
-                    position_pct=sig.get("position_pct", 0.06),
-                    risk=RiskParams(stop_loss_pct=abs(price-stop)/price, take_profit_pct=abs(target-price)/price,
-                                    risk_basis="price", enforce_reward_to_risk=False),
-                    context={
-                        "features": sig.get("features", {}) or {},
-                        "volatility": (sig.get("features", {}) or {}).get("volatility"),
-                        "expected_return": sig.get("expected_return"),
-                    },
-                    regime=regime_data.get("overall_regime", "") if regime_data else "",
-                )
-                trade_signal = _apply_dynamic_risk_policy(container, trade_signal, regime_data=regime_data)
-                decision_coverage.bind_signal(ref, trade_signal)
-
-                if getattr(container, "kelly_sizer", None) or getattr(container, "rl_sizer", None):
-                    sizing_balance = _direct_account_balance(container)
-                    if sizing_balance is not None:
-                        sizing = _get_dynamic_sizing(
-                            container,
-                            "liquidation_reversal",
-                            sizing_balance,
-                            trade_signal.confidence,
-                            regime_data=regime_data,
-                            coin=sig["coin"],
-                            volatility=sig.get("features", {}).get("volatility", 0.02),
-                        )
-                        if sizing:
-                            trade_signal.position_pct = min(trade_signal.position_pct, sizing.position_pct)
-
-                if container.trade_memory:
-                    mem = container.trade_memory.find_similar(
-                        sig.get("features", {}), coin=sig["coin"], side=sig["side"]
-                    )
-                    if mem.recommendation == "avoid" and not may_try_again(
-                        db, coin=sig["coin"], side=sig["side"],
-                    ):
-                        logger.info("  LCRS memory blocked %s: %s", sig["coin"], mem.reason)
-                        decision_coverage.resolve(ref, "blocked", reason=f"trade_memory: {mem.reason}")
-                        continue
-
-                if container.llm_filter:
-                    ctx = {"regime_data": regime_data, "open_positions": get_execution_open_positions(container)}
-                    approved, adj_conf, reason = container.llm_filter.filter(sig, ctx)
-                    if not approved:
-                        logger.info("  LCRS LLM filter blocked %s: %s", sig["coin"], reason)
-                        decision_coverage.resolve(ref, "blocked", reason=f"llm_filter: {reason}")
-                        continue
-                    trade_signal.confidence = adj_conf
-
-                balance = _admit_direct_entry(container, trade_signal, regime_data, ref)
-                if balance is None:
-                    continue
-                if is_live_trading_active(container):
-                    live_result = _execute_signal_live(container, trade_signal, "LCRS")
-                    if live_result:
-                        lcrs_executed.append(live_result)
-                        if tg.is_configured():
-                            tg.notify_trade_opened(
-                                {"coin": sig["coin"], "side": sig["side"], "entry_price": sig["price"]},
-                                source="liquidation_strategy",
-                            )
-                    continue
-
-                trade_id = _open_direct_paper_trade(
-                    container, trade_signal, balance, ref, "liquidation_strategy", {
-                        "setup_type": sig["features"].get("setup_type", ""),
-                        "features": sig["features"],
-                    },
-                )
-                if trade_id is None:
-                    continue
-                decision_journal.record_paper_opened(
-                    decision_journal.resolve_decision_id(trade_signal), trade_id, confidence=trade_signal.confidence,
-                )
-                lcrs_executed.append({"id": trade_id, "coin": sig["coin"], "side": sig["side"]})
-                logger.info(
-                    "  LCRS executed: %s %s @ $%s (conf=%s)",
-                    sig["side"].upper(), sig["coin"],
-                    f"{sig['price']:,.2f}", f"{trade_signal.confidence:.0%}",
-                )
-                if tg.is_configured():
-                    tg.notify_trade_opened(
-                        {"coin": sig["coin"], "side": sig["side"], "entry_price": sig["price"]},
-                        source="liquidation_strategy",
-                    )
-            except Exception as exc:
-                decision_coverage.resolve(ref, "error", reason=type(exc).__name__)
-                logger.debug("  LCRS execution error %s: %s", sig.get("coin"), exc)
-
-        if lcrs_executed:
-            logger.info("  Executed %d LCRS trades", len(lcrs_executed))
-    except Exception as exc:
-        decision_coverage.mark_failed()
-        logger.warning("  LCRS execution phase error: %s", exc)
-
-
 def _execute_options_flow_trades(container, regime_data):
-    """Phase 4a2: high-conviction options flow → direct trade."""
+    """Phase 4a: high-conviction options flow → direct trade."""
     from src.notifications import telegram_bot as tg
-    logger.info("Phase 4a2: Options Flow Trades")
+    logger.info("Phase 4a: Options Flow Trades")
     try:
         from src.signals.signal_schema import signal_from_options_flow
         from src.data import hyperliquid_client as hl_client

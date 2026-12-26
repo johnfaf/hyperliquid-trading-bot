@@ -322,20 +322,6 @@ def test_polymarket_signals_are_recorded_with_their_market(log, monkeypatch):
     assert row["details"]["probability"] == 0.4
 
 
-def test_liquidation_signals_are_recorded(log, monkeypatch):
-    from src.analysis.liquidation_strategy import LiquidationStrategy
-    strategy = LiquidationStrategy()
-    setup = SimpleNamespace(side="short", confidence=0.7, funding_rate=0.001, oi_change=0.1, price_change=0.05,
-                            exhaustion_score=0.6, crowding_score=0.4, setup_type="long_squeeze")
-    monkeypatch.setattr(strategy, "analyze", lambda coin, features: setup)
-
-    signal = strategy.generate_signal("SOL", {}, 150.0)
-
-    (row,) = rows(log, "liquidation")
-    assert (row["coin"], row["side"], row["price"]) == ("SOL", "short", 150.0)
-    assert row["details"]["stop_loss"] == signal["stop_loss"] and signal["source"] == "liquidation_strategy"
-
-
 def test_llm_filter_verdicts_are_recorded_separately(log, monkeypatch):
     from src.signals.llm_filter import LLMFilter
     llm = LLMFilter()

@@ -109,7 +109,7 @@ class KellySizer:
         Record a trade outcome for Kelly calculation.
 
         Args:
-            strategy_key: e.g. "momentum_long", "copy_trade:0xabc", "liquidation_reversal"
+            strategy_key: e.g. "momentum_long", "copy_trade:0xabc", "options_flow"
             pnl: Absolute PnL in USD
             entry_price: Entry price
             size: Position size (units)

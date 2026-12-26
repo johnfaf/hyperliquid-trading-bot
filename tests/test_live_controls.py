@@ -19,7 +19,6 @@ from src.core.cycles.fast_cycle import check_file_kill_switch, run_fast_cycle
 from src.core.cycles.reporting_cycle import run_reporting
 from src.core.cycles.trading_cycle import (
     _execute_signal_live,
-    _execute_lcrs_signals,
     _execute_options_flow_trades,
     _get_dynamic_sizing,
     _live_safety_stop_reason,
@@ -1233,127 +1232,6 @@ def test_free_margin_prefers_account_value_minus_used_margin_over_withdrawable()
     assert LiveTrader._extract_free_margin_from_state(state) == 850.0
 
 
-def test_execute_lcrs_signals_live_path_executes_signal(monkeypatch):
-    executed = []
-
-    class FakeLiveTrader:
-        def get_account_value(self):
-            return 1000.
-
-        def execute_signal(self, signal, bypass_firewall=False):
-            executed.append((signal.coin, signal.side.value, bypass_firewall))
-            return {"status": "success", "coin": signal.coin}
-
-    class FakeFirewall:
-        def validate(self, signal, **kwargs):
-            return True, "ok"
-
-    container = type(
-        "Container",
-        (),
-        {
-            "live_trader": FakeLiveTrader(),
-            "firewall": FakeFirewall(),
-            "kelly_sizer": None,
-            "trade_memory": None,
-            "llm_filter": None,
-        },
-    )()
-
-    monkeypatch.setattr("src.core.cycles.trading_cycle.is_live_trading_active", lambda container: True)
-    monkeypatch.setattr("src.core.cycles.trading_cycle.get_execution_open_positions", lambda container: [])
-    monkeypatch.setattr("src.notifications.telegram_bot.is_configured", lambda: False)
-
-    _execute_lcrs_signals(
-        container,
-        [
-            {
-                "coin": "ETH",
-                "side": "long",
-                "confidence": 0.7,
-                "price": 2000.0,
-                "leverage": 2,
-                "stop_loss": 1950.0,
-                "take_profit": 2100.0,
-                "features": {"setup_type": "reversal"},
-            }
-        ],
-        {"overall_regime": "neutral"},
-    )
-
-    assert executed == [("ETH", "long", True)]
-
-
-def test_execute_lcrs_live_sizing_uses_live_account_balance(monkeypatch):
-    seen = {}
-    executed = []
-
-    class FakeLiveTrader:
-        def is_live_enabled(self):
-            return True
-
-        def is_deployable(self):
-            return True
-
-        def get_account_value(self):
-            return 42.0
-
-        def execute_signal(self, signal, bypass_firewall=False):
-            executed.append((signal.coin, signal.position_pct))
-            return {"status": "success", "coin": signal.coin}
-
-    class FakeFirewall:
-        def validate(self, signal, **kwargs):
-            return True, "ok"
-
-    class FakeKellySizer:
-        def get_sizing(self, strategy_key, account_balance, signal_confidence):
-            seen["strategy_key"] = strategy_key
-            seen["account_balance"] = account_balance
-            seen["signal_confidence"] = signal_confidence
-            return types.SimpleNamespace(position_pct=0.123)
-
-    container = type(
-        "Container",
-        (),
-        {
-            "live_trader": FakeLiveTrader(),
-            "firewall": FakeFirewall(),
-            "kelly_sizer": FakeKellySizer(),
-            "rl_sizer": None,
-            "trade_memory": None,
-            "llm_filter": None,
-        },
-    )()
-
-    monkeypatch.setattr("src.core.cycles.trading_cycle.is_live_trading_active", lambda container: True)
-    monkeypatch.setattr("src.core.cycles.trading_cycle.get_execution_open_positions", lambda container: [])
-    monkeypatch.setattr("src.core.cycles.trading_cycle.db.get_paper_account", lambda: {"balance": 10_000.0})
-    monkeypatch.setattr("src.notifications.telegram_bot.is_configured", lambda: False)
-
-    _execute_lcrs_signals(
-        container,
-        [
-            {
-                "coin": "ETH",
-                "side": "long",
-                "confidence": 0.7,
-                "price": 2000.0,
-                "leverage": 2,
-                "stop_loss": 1950.0,
-                "take_profit": 2100.0,
-                "features": {"setup_type": "reversal", "volatility": 0.02},
-            }
-        ],
-        {"overall_regime": "neutral"},
-    )
-
-    assert seen["strategy_key"] == "liquidation_reversal"
-    assert seen["account_balance"] == 42.0
-    assert seen["signal_confidence"] == 0.7
-    assert executed == [("ETH", 0.06)]  # sizing cannot enlarge the risk-policy allocation
-
-
 def test_execute_options_flow_live_path_executes_signal(monkeypatch):
     executed = []
 
@@ -1480,6 +1358,11 @@ def test_execute_options_flow_live_precomputes_size_for_firewall(monkeypatch):
             seen["account_balance"] = kwargs.get("account_balance")
             return False, "risk_blocked"
 
+    class FakeKellySizer:
+        def get_sizing(self, strategy_key, account_balance, signal_confidence):
+            seen["sizing_balance"] = account_balance
+            return types.SimpleNamespace(position_pct=0.123)
+
     container = type(
         "Container",
         (),
@@ -1487,6 +1370,8 @@ def test_execute_options_flow_live_precomputes_size_for_firewall(monkeypatch):
             "live_trader": FakeLiveTrader(),
             "firewall": FakeFirewall(),
             "agent_scorer": None,
+            "kelly_sizer": FakeKellySizer(),
+            "rl_sizer": None,
             "options_scanner": type(
                 "Scanner",
                 (),
@@ -1513,8 +1398,8 @@ def test_execute_options_flow_live_precomputes_size_for_firewall(monkeypatch):
     _execute_options_flow_trades(container, {"overall_regime": "neutral"})
 
     assert executed == []
-    assert seen["account_balance"] == 20.0
-    assert abs(seen["size"] - 0.0004) < 1e-12  # 4% of the $20 wallet, not a $1000 ceiling
+    assert seen["account_balance"] == seen["sizing_balance"] == 20.0
+    assert abs(seen["size"] - 0.0004) < 1e-12  # 4% of the $20 wallet: neither a $1000 ceiling nor the sizer's 12.3%
 
 
 def test_execute_signal_live_logs_warning_for_insufficient_margin(monkeypatch, caplog):

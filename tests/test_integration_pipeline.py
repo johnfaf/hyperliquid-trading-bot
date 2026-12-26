@@ -88,7 +88,6 @@ class TestIntegrationPipeline:
         container.feature_engine = None
         container.regime_strategy_filter = None
         container.shadow_tracker = None
-        container.liquidation_strategy = None
         container.arena = None
         container._last_regime_data = None
 

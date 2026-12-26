@@ -34,7 +34,7 @@ ROUTE_RULE_FILES = {
     "copy_trade": ("src/trading/copy_trader.py",),
 }
 RULE_PREFIXES = ("PAPER_", "RISK_POLICY_", "ATR_STOP_", "SL_MIN_HOLD_", "FIREWALL_", "EV_GATE_",
-                 "ARENA_", "COPY_", "LCRS_", "OPTIONS_FLOW_", "KELLY_", "RL_SIZER_", "DATA_READINESS_",
+                 "ARENA_", "COPY_", "OPTIONS_FLOW_", "KELLY_", "RL_SIZER_", "DATA_READINESS_",
                  "REGIME_REVERSAL_", "META_LABEL_", "PORTFOLIO_ROTATION_")
 
 

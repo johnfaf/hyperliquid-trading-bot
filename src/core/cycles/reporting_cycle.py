@@ -441,12 +441,6 @@ def _check_pipeline_health(container, cycle_count: int) -> None:
 def _log_module_stats(container):
     """Log V2.5+ module statistics."""
     _safe_stat("Signal log", signal_log.status_line)
-    _safe_stat("LCRS", lambda: (
-        container.liquidation_strategy and
-        _fmt("setups_detected={setups_detected}, signals={signals_generated}, "
-             "oi_spike={oi_spike_threshold:.3f}, funding_long={funding_extreme_long:.4f}",
-             container.liquidation_strategy.get_stats())
-    ))
     _safe_stat("Kelly", lambda: (
         container.kelly_sizer and
         _fmt_kelly(container.kelly_sizer.get_all_sizing_stats())

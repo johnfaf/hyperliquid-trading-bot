@@ -73,7 +73,7 @@ def test_promotion_rejects_conflicting_identity_before_database_lookup(monkeypat
     }}) == (False, "source_key_mismatch")
 
 
-@pytest.mark.parametrize("route", ["liquidation", "options_flow", "arena"])
+@pytest.mark.parametrize("route", ["options_flow", "arena"])
 @pytest.mark.parametrize("policy", ["missing", "reject", "derisk"])
 def test_every_direct_route_has_final_admission_and_stop_budget(monkeypatch, route, policy):
     opened, validations = [], []
@@ -102,8 +102,6 @@ def test_every_direct_route_has_final_admission_and_stop_budget(monkeypatch, rou
     monkeypatch.setattr("src.notifications.telegram_bot.is_configured", lambda: False)
     if route == "arena":
         cycle._run_alpha_arena(container, {})
-    elif route == "liquidation":
-        cycle._execute_lcrs_signals(container, [signal], {})
     else:
         cycle._execute_options_flow_trades(container, {})
     if policy != "derisk":

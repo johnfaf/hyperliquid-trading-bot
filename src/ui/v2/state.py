@@ -33,7 +33,6 @@ class V2Components:
     shadow_tracker: Any = None
     trade_memory: Any = None
     llm_filter: Any = None
-    liquidation_strategy: Any = None
     options_scanner: Any = None
     copy_trader: Any = None
     live_trader: Any = None

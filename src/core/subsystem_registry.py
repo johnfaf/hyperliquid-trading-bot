@@ -40,7 +40,7 @@ FUNDABLE_CORE = {
 FULL_PROFILE = FUNDABLE_CORE | {
     "copy_trader", "live_trader", "options_flow", "polymarket",
     "predictive_forecaster", "xgboost_forecaster", "alpha_pipeline", "multi_scanner", "event_scanner",
-    "liquidation_strategy", "kelly_sizer", "trade_memory", "calibration",
+    "kelly_sizer", "trade_memory", "calibration",
     "llm_filter", "risk_policy_engine", "signal_processor", "arena_incubator", "decision_engine",
     "alpha_arena", "position_monitor", "dashboard", "telegram",
     "cross_venue_hedger", "shadow_tracker", "adaptive_bot_detector",
@@ -55,7 +55,7 @@ FULL_PROFILE = FUNDABLE_CORE | {
 #   - DROPS heavy / ML / live-execution / discovery: alpha_pipeline,
 #     lstm_agent, xgboost_forecaster, rl_sizer, live_trader, copy_trader,
 #     llm_filter, position_monitor, dashboard, telegram, discovery,
-#     liquidation_strategy, arena_incubator, alpha_arena.
+#     arena_incubator, alpha_arena.
 #   - The harness then OVERWRITES these container slots with neutral stub
 #     subsystems (see src/backtest/replay/stub_subsystems.py):
 #     polymarket, options_flow, macro_regime, event_scanner,
@@ -112,7 +112,6 @@ class SubsystemContainer:
     multi_scanner: Any = None
     event_scanner: Any = None
     alpha_pipeline: Any = None
-    liquidation_strategy: Any = None
     kelly_sizer: Any = None
     trade_memory: Any = None
     calibration: Any = None
@@ -596,10 +595,6 @@ def build_subsystems(
     )
 
     # ─── V2.5 modules ────────────────────────────────────────
-    if "liquidation_strategy" in profile:
-        from src.analysis.liquidation_strategy import LiquidationStrategy
-        c.liquidation_strategy = _safe_init("liquidation_strategy", LiquidationStrategy, health)
-
     if "kelly_sizer" in profile:
         from src.signals.kelly_sizing import KellySizer
         c.kelly_sizer = _safe_init("kelly_sizer", KellySizer, health)
@@ -1023,7 +1018,6 @@ def build_subsystems(
                 trade_memory=c.trade_memory,
                 calibration=c.calibration,
                 llm_filter=c.llm_filter,
-                liquidation_strategy=c.liquidation_strategy,
                 signal_processor=c.signal_processor,
                 arena_incubator=c.arena_incubator,
                 decision_engine=c.decision_engine,
@@ -1066,7 +1060,6 @@ def build_subsystems(
                 shadow_tracker=c.shadow_tracker,
                 trade_memory=c.trade_memory,
                 llm_filter=c.llm_filter,
-                liquidation_strategy=c.liquidation_strategy,
                 options_scanner=c.options_scanner,
                 copy_trader=c.copy_trader,
                 live_trader=execution_trader,
@@ -1117,7 +1110,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "reporter":               "reporter",
     "predictive_forecaster":  "predictive_forecaster",
     "firewall":               "decision_firewall",
-    "liquidation_strategy":   "liquidation_strategy",
     "kelly_sizer":            "kelly_sizer",
     "trade_memory":           "trade_memory",
     "calibration":            "calibration",

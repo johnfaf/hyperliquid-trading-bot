@@ -101,7 +101,6 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── regime_strategy_filter.py # Filter strategies by regime
 │   │   ├── features.py              # Feature engineering
 │   │   ├── sharpe_calculator.py     # Sharpe ratio computation
-│   │   ├── liquidation_strategy.py  # Liquidation cascade detection
 │   │   └── shadow_tracker.py        # Top trader shadowing
 │   ├── signals/
 │   │   ├── signal_schema.py         # TradeSignal dataclass (universal contract)

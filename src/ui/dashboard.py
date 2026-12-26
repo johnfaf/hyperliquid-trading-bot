@@ -602,7 +602,6 @@ _kelly_sizer = None
 _trade_memory = None
 _calibration = None
 _llm_filter = None
-_liquidation_strategy = None
 _signal_processor = None
 _arena_incubator = None
 _decision_engine = None
@@ -717,14 +716,14 @@ def _live_chart_payload(coin: str = "BTC", interval: str = "1m", hours: int = 12
 def set_v2_components(firewall=None, regime_detector=None, arena=None,
                        agent_scorer=None, kelly_sizer=None, trade_memory=None,
                        calibration=None, llm_filter=None,
-                       liquidation_strategy=None, signal_processor=None,
+                       signal_processor=None,
                        arena_incubator=None, decision_engine=None,
                        multi_scanner=None, event_scanner=None, shadow_tracker=None,
                        health_registry=None, copy_trader=None):
     """Set V2 + V2.5 + V3 + V4 component references for dashboard metrics."""
     global _firewall, _regime_detector, _arena  # noqa: PLW0603
     global _agent_scorer, _shadow_tracker  # noqa: PLW0603
-    global _kelly_sizer, _trade_memory, _calibration, _llm_filter, _liquidation_strategy  # noqa
+    global _kelly_sizer, _trade_memory, _calibration, _llm_filter  # noqa
     global _signal_processor, _arena_incubator, _decision_engine  # noqa
     global _multi_scanner, _event_scanner, _health_registry, _copy_trader  # noqa
     _firewall = firewall
@@ -735,7 +734,6 @@ def set_v2_components(firewall=None, regime_detector=None, arena=None,
     _trade_memory = trade_memory
     _calibration = calibration
     _llm_filter = llm_filter
-    _liquidation_strategy = liquidation_strategy
     _signal_processor = signal_processor
     _arena_incubator = arena_incubator
     _decision_engine = decision_engine
@@ -2331,11 +2329,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 try:
                     if _llm_filter:
                         v25["llm_filter"] = _llm_filter.get_stats()
-                except Exception:
-                    pass
-                try:
-                    if _liquidation_strategy:
-                        v25["lcrs"] = _liquidation_strategy.get_stats()
                 except Exception:
                     pass
                 try:
