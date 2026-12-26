@@ -51,12 +51,10 @@
       <a href="/" class="desk-brand"><span>{{ icon("activity", 18) }}</span><b>HL Trading</b></a>
       <nav class="desk-nav" aria-label="Main navigation">
         {% for path, label, glyph in [
-          ("/", "Overview", "layout"), ("/trades", "Trades", "file"), ("/trade-quality", "Trade Quality", "activity"), ("/stock-pilot", "Stock Pilot", "chart"),
-          ("/reward-offers", "Rewards", "layers"),
-          ("/positions", "Positions", "layers"), ("/settings", "Settings", "sliders"),
-          ("/sources", "Sources", "activity"),
-          ("/calibration", "Calibration", "chart"), ("/traders", "Traders", "users"), ("/audit", "Audit", "shield"),
-          ("/backtest", "Backtest", "file")
+          ("/", "Overview", "layout"), ("/running", "Status", "activity"), ("/refusals", "Refusals", "shield"),
+          ("/positions", "Positions", "layers"), ("/trades", "Trades", "file"), ("/crash-buyer", "Crash Buyer", "chart"),
+          ("/reward-offers", "Rewards", "layers"), ("/stock-pilot", "Stock Pilot", "chart"), ("/sources", "Sources", "activity"),
+          ("/traders", "Traders", "users"), ("/audit", "Audit", "shield"), ("/settings", "Settings", "sliders")
         ] %}
         <a href="{{ path }}"{% if request.url.path == path or (path == "/trades" and request.url.path.startswith("/trades/")) %} aria-current="page"{% endif %}>
           {{ icon(glyph, 15) }}<span>{{ label }}</span>

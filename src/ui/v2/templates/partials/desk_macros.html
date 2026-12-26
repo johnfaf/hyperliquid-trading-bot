@@ -26,10 +26,14 @@
 {% if amount is none %}<span class="desk-muted">Unavailable</span>{% else %}{% if amount < 0 %}-{% elif signed and amount > 0 %}+{% endif %}${{ "{:,.2f}".format(amount|abs) }}{% endif %}
 {%- endmacro %}
 
+{% macro no_host_status() -%}
+<p class="desk-decision-empty">The server has sent no status in the last three minutes, so what runs beside the bot is not known. Its timer hyperliquid-dashboard-status sends it every minute.</p>
+{%- endmacro %}
+
 {% macro job(name, row, detail="") -%}
 <li class="desk-job">
   <div><strong>{{ name }}</strong>{% if detail %}<span>{{ detail }}</span>{% endif %}</div>
-  {% if not row %}{{ badge("Unverified") }}
+  {% if not row %}{{ badge("No status") }}
   {% elif row.result not in [none, "success"] %}{{ badge("Failed", "bad") }}
   {% elif not row.timer_active %}{{ badge("Schedule off", "warn") }}
   {% elif row.last_run and row.result == "success" %}{{ badge("Passed", "good") }}

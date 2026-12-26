@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge %}
+{% macro part(row) %}<th scope="row">{{ row.name }}{% if row.what %}<small>{{ row.what }}</small>{% endif %}</th>{% endmacro %}
+{% block content %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("activity", 15) }} Status</div><h1>What's running</h1>
+      <p class="desk-muted">Every part of the bot{% if report.started %} &middot; Started {{ report.started.strftime("%Y-%m-%d %H:%M") }} UTC{% endif %}</p></div>
+    <div class="desk-actions"><time datetime="{{ report.updated.isoformat() }}">As of {{ report.updated.strftime("%H:%M UTC") }}</time>
+      <a href="/running" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
+  </header>
+
+  <section class="desk-panel" id="ideas">
+    <div class="desk-panel-heading"><div><h2>Where trade ideas come from</h2><p>Ideas and paper trades of the last 24 hours</p></div>
+      <a href="/refusals" class="desk-text-link">Why ideas are refused {{ icon("arrow", 15) }}</a></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Where trade ideas come from">
+      <table class="desk-table desk-parts"><thead><tr><th scope="col">Source</th><th scope="col">Right now</th><th scope="col">Ideas</th><th scope="col">Trades</th><th scope="col">Mostly refused for</th><th scope="col">State</th></tr></thead>
+        <tbody>{% for row in report.ideas %}
+          <tr>{{ part(row) }}<td>{{ row.now }}</td><td>{{ row.ideas }}</td><td>{{ row.trades }}</td><td>{{ row.refused or "" }}</td><td>{{ badge(*row.state) }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+  </section>
+
+  <section class="desk-panel" id="helpers">
+    <div class="desk-panel-heading"><div><h2>Checks and helpers</h2><p>They judge the ideas, size the trades and watch them</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Checks and helpers">
+      <table class="desk-table desk-parts"><thead><tr><th scope="col">Part</th><th scope="col">Right now</th><th scope="col">State</th></tr></thead>
+        <tbody>{% for row in report.helpers %}
+          <tr>{{ part(row) }}<td>{{ row.now }}</td><td>{{ badge(*row.state) }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+  </section>
+
+  <section class="desk-panel" id="jobs">
+    <div class="desk-panel-heading"><div><h2>Separate jobs on the server</h2><p>Studies and reports that run beside the bot. None of them sends real orders</p></div></div>
+    {% if report.jobs %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Separate jobs on the server">
+      <table class="desk-table desk-parts"><thead><tr><th scope="col">Job</th><th scope="col">Right now</th><th scope="col">State</th></tr></thead>
+        <tbody>{% for row in report.jobs %}
+          <tr>{{ part(row) }}<td>{{ row.now }}</td><td>{{ badge(*row.state) }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+    {% else %}<p class="desk-decision-empty">The server has sent no status in the last three minutes. The timer hyperliquid-dashboard-status sends it every minute.</p>{% endif %}
+  </section>
+
+  <section class="desk-panel" id="real-money">
+    <div class="desk-panel-heading"><div><h2>Real money</h2>
+      <p>{% if report.real_money %}The settings ask for real orders. Check them on the settings page.{% else %}Off. No source above has shown in a test on past prices that it makes money after costs. The crash buyer has, and it has a lock of its own.{% endif %}</p></div>
+      <a href="/crash-buyer" class="desk-text-link">Crash buyer {{ icon("arrow", 15) }}</a></div>
+  </section>
+</div>
+{% endblock %}

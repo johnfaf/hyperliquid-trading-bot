@@ -1,71 +1,33 @@
-"""Shared component registry for v2 dashboard.
+"""The bot's running parts, for the dashboard's routes.
 
-The bot constructs all its subsystems in
-:mod:`src.core.subsystem_registry`. The v2 dashboard reads from those
-live objects (it never reaches around them into the DB unless the
-component is unavailable). We keep references in a module-level
-dataclass and let the FastAPI routes pull from it through a single
-``get_components()`` accessor.
-
-This is deliberately not a global ``app.state`` — multiple test
-clients can spin up the app independently, and we want the
-production binding to survive across reloads.
+The boot sequence in :mod:`src.core.subsystem_registry` hands them over once they are built.  They are kept here
+and not in ``app.state``, because several test clients can build an app of their own.
 """
-from __future__ import annotations
-
-from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 
-@dataclass
-class V2Components:
-    firewall: Any = None
-    calibration: Any = None
-    agent_scorer: Any = None
-    kelly_sizer: Any = None
-    regime_detector: Any = None
-    arena: Any = None
-    arena_incubator: Any = None
-    decision_engine: Any = None
-    signal_processor: Any = None
-    multi_scanner: Any = None
-    event_scanner: Any = None
-    shadow_tracker: Any = None
-    trade_memory: Any = None
-    llm_filter: Any = None
-    options_scanner: Any = None
-    copy_trader: Any = None
-    live_trader: Any = None
-    cross_venue_hedger: Any = None
-    health_registry: Any = None
-    extras: dict = field(default_factory=dict)
+class Components(SimpleNamespace):
+    """Parts by the names they have in the bot.  One that was never started is None."""
+
+    def __getattr__(self, name: str) -> None:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return None
 
 
-_components = V2Components()
+_components = Components()
 
 
-def set_components(**kwargs: Any) -> None:
-    """Replace registered components. Unknown keys land in ``extras``.
-
-    Called from the boot sequence right after the subsystem registry
-    has finished initializing. Callable repeatedly — a re-bind during
-    a hot reload should just update references.
-    """
-    extras = {}
-    for key, value in kwargs.items():
-        if hasattr(_components, key):
-            setattr(_components, key, value)
-        else:
-            extras[key] = value
-    if extras:
-        _components.extras.update(extras)
+def set_components(**parts: Any) -> None:
+    """Add or replace parts."""
+    vars(_components).update(parts)
 
 
-def get_components() -> V2Components:
+def get_components() -> Components:
     return _components
 
 
 def reset_components() -> None:
-    """Test-only: clear registered components."""
-    global _components
-    _components = V2Components()
+    """Test-only: forget all parts."""
+    vars(_components).clear()

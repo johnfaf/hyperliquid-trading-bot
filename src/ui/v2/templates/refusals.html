@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge %}
+{% macro result(played) %}{% if played %}<span class="{{ 'tone-text-bad' if played.average < 0 else 'tone-text-good' }}">{{ "%+.2f%%"|format(played.average) }}</span> <span class="desk-muted">in {{ played.trades }}</span>{% endif %}{% endmacro %}
+{% block content %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("shield", 15) }} Decisions</div><h1>Why ideas are refused</h1>
+      <p class="desk-muted">Every idea passes many rules before it may trade. The first one that says no is counted here</p></div>
+    <div class="desk-actions">
+      <div class="desk-segments" aria-label="Time window">{% for hours, label in windows %}
+        <a href="/refusals?hours={{ hours }}"{% if report.hours == hours %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</div>
+      <a href="/refusals?hours={{ report.hours }}" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a>
+    </div>
+  </header>
+  {% if not report.available %}
+  <section class="desk-panel"><p class="desk-decision-empty">The decision journal cannot be read.</p></section>
+  {% else %}
+  <section class="desk-kpis" aria-label="Decisions in this window">
+    <div><span>Ideas</span><strong>{{ report.total }}</strong><small>From all sources</small></div>
+    <div><span>Became paper trades</span><strong>{{ report.executed }}</strong><small>{{ "{:.0%}".format(report.executed / report.total) if report.total else "None" }} of all ideas</small></div>
+    <div><span>Refused</span><strong>{{ report.refused }}</strong><small>{{ report.rules|length }} different reasons</small></div>
+    <div><span>Average trade it allowed</span><strong>{{ "%+.2f%%"|format(report.allowed.average) if report.allowed else "None yet" }}</strong><small>{{ report.allowed.trades if report.allowed else "No" }} finished paper trades in 30 days</small></div>
+  </section>
+
+  <section class="desk-panel" id="reasons">
+    <div class="desk-panel-heading"><div><h2>Reasons</h2><p>Once an hour the bot plays refused ideas to their end on the real prices that followed, with costs. An average below zero means that the rule was right</p></div></div>
+    {% if report.rules %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Reasons">
+      <table class="desk-table desk-parts"><thead><tr><th scope="col">Reason</th><th scope="col">Last time</th><th scope="col">Refused</th><th scope="col">Would have made</th><th scope="col">Was it right?</th></tr></thead>
+        <tbody>{% for row in report.rules %}
+          <tr><th scope="row">{{ row.title }}<small>{{ row.meaning }}</small></th>
+            <td>{{ row.latest.coin }} {{ row.latest.side or "" }}, {{ row.latest.at[5:16]|replace("T", " ") }}<small>{{ row.latest.text }}</small></td>
+            <td>{{ row.count }}</td><td>{{ result(row.played) }}</td><td>{{ badge(*row.verdict) }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+    <p class="desk-decision-empty">{% if report.played_until %}{{ report.played }} refused ideas of the last 30 days played, up to {{ report.played_until.strftime("%Y-%m-%d %H:%M") }} UTC. {% endif %}An idea is played a day after it was refused, and a reason needs 30 of them on 5 days before it is judged.</p>
+    {% else %}<p class="desk-decision-empty">Nothing was refused in this window.</p>{% endif %}
+  </section>
+
+  <section class="desk-panel" id="sources">
+    <div class="desk-panel-heading"><div><h2>By source</h2><p>Where the ideas came from</p></div>
+      <a href="/audit" class="desk-text-link">Every single decision {{ icon("arrow", 15) }}</a></div>
+    {% if report.sources %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="By source">
+      <table class="desk-table"><thead><tr><th scope="col">Source</th><th scope="col">Mostly refused for</th><th scope="col">Ideas</th><th scope="col">Trades</th><th scope="col">Refused ideas would have made</th></tr></thead>
+        <tbody>{% for row in report.sources %}
+          <tr><th scope="row">{{ row.name }}</th><td>{{ row.refused or "" }}</td><td>{{ row.ideas }}</td><td>{{ row.trades }}</td><td>{{ result(row.played) }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+    {% else %}<p class="desk-decision-empty">No idea in this window.</p>{% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

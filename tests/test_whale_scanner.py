@@ -65,7 +65,7 @@ def test_strategy_queue_gets_one_signal_per_trade(exchange, monkeypatch):
     exchange.listed = [trade()]
     monkeypatch.setattr("src.data.cryptocom_client.CryptoComClient",
                         lambda: SimpleNamespace(get_whale_trades=lambda coin, **_kwargs: exchange.listed if coin == "BTC" else []))
-    container = SimpleNamespace(whale_scanner=None, signal_processor=object())   # The bot sets the scanner up itself.
+    container = SimpleNamespace(whale_scanner=whale_scanner.WhaleScanner(), signal_processor=object())
     for _ in range(5):   # The fast cycles between two trading cycles.
         exchange.now += timedelta(minutes=1)
         fast_cycle._scan_whale_trades(container)

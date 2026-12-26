@@ -49,7 +49,7 @@ def test_publisher_collects_job_and_report_status(tmp_path, monkeypatch):
     assert host_status(destination, datetime.now(timezone.utc) + timedelta(minutes=4)) == {}
 
 
-def test_overview_uses_eligible_paper_costs_and_separates_decisions(tmp_path, monkeypatch, operator_session):
+def test_overview_uses_eligible_paper_costs(tmp_path, monkeypatch, operator_session):
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
     monkeypatch.setattr(config, "LIVE_TRADING_ENABLED", False)
     path = tmp_path / "bot.db"
@@ -61,20 +61,16 @@ def test_overview_uses_eligible_paper_costs_and_separates_decisions(tmp_path, mo
             CREATE TABLE paper_account(id, balance, total_pnl);
             INSERT INTO paper_account VALUES (1, 9976.21, -23.79);
             CREATE TABLE paper_trades(id, coin, side, pnl, closed_at, metadata, status);
-            CREATE TABLE decision_snapshots(decision_id, paper_trade_id, final_status, firewall_decision, created_at);
         """)
         db.executemany("INSERT INTO paper_trades VALUES (?, ?, ?, ?, ?, ?, ?)", [
             (1, "BTC", "short", -8.25, now, '{"close_reason":"trailing_stop","source":"copy_trade"}', "closed"),
             (2, "ETH", "long", 4.00, now, '{"close_reason":"time_limit"}', "closed"),
             (3, "XRP", "long", -900, now, '{"close_reason":"live_reconciled_closed"}', "closed"),
         ])
-        db.executemany("INSERT INTO decision_snapshots VALUES (?, ?, ?, ?, ?)", [
-            ("a", 1, "paper_closed", "approved", now), ("b", None, "copy_entry_rejected", "approved", now),
-        ])
     client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
     response = operator_session(client).get("/")
     assert response.status_code == 200
-    for value in ("$9,976.21", "-$4.25", "50.0%", "trailing stop", "Linked to a paper trade", "chart-loss"):
+    for value in ("$9,976.21", "-$4.25", "50.0%", "trailing stop", "chart-loss"):
         assert value in response.text
     assert "XRP" not in response.text and "-$900.00" not in response.text
     assert "7-day window" in client.get("/?hours=168").text

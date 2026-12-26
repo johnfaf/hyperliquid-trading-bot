@@ -543,32 +543,10 @@ def _record_copy_wallets(copy_trader) -> None:
 
 
 def _scan_whale_trades(container) -> None:
-    """
-    Detect whale trades on crypto.com and feed into signal processor.
-
-    Process:
-      1. Get whale_scanner from container (or create if absent)
-      2. Scan crypto.com for trades >$100K notional
-      3. Convert whales to TradeSignal objects
-      4. Feed into signal_processor if available
-      5. Log whale activity at INFO level
-    """
+    """Queue large trades on crypto.com as signals for the next trading cycle."""
     try:
-        # Get or create whale scanner
-        if not hasattr(container, "whale_scanner") or container.whale_scanner is None:
-            try:
-                from src.exchanges.whale_scanner import WhaleScanner
-                container.whale_scanner = WhaleScanner(
-                    coins=["BTC", "ETH", "SOL"],
-                    min_notional=100000.0,
-                )
-                logger.info("[whale] WhaleScanner initialized")
-            except Exception as e:
-                logger.warning(f"[whale] Failed to initialize WhaleScanner: {e}")
-                return
-
-        # Scan for whales
-        whales = container.whale_scanner.scan_whales()
+        scanner = getattr(container, "whale_scanner", None)
+        whales = scanner.scan_whales() if scanner else []
         if not whales:
             return
 

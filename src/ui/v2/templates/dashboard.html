@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "partials/desk_macros.html" import icon, badge, money, job %}
+{% from "partials/desk_macros.html" import icon, badge, money, job, no_host_status %}
 {% block content %}
 {% set paper = desk.paper %}
 {% set jobs = desk.host.get("jobs", {}) %}
@@ -8,7 +8,7 @@
     <div>
       <div class="desk-kicker">{{ icon("activity", 15) }} Trading desk</div>
       <h1>Overview</h1>
-      <p class="desk-muted">Crypto and US equities</p>
+      <p class="desk-muted">Crypto and US stocks, on paper money</p>
     </div>
     <div class="desk-actions">
       <time datetime="{{ desk.updated.isoformat() }}">As of {{ desk.updated.strftime("%H:%M UTC") }}</time>
@@ -19,12 +19,17 @@
   <section class="desk-venue-strip" aria-label="Trading environments">
     <div class="desk-venue">
       <span class="desk-venue-icon crypto-icon">{{ icon("layers", 21) }}</span>
-      <div><b>Hyperliquid</b><span>Crypto</span></div>
+      <div><b>Hyperliquid</b><span>Main bot</span></div>
       {{ badge("Paper mode" if desk.crypto.paper_only else "Review live configuration", "good" if desk.crypto.paper_only else "warn") }}
     </div>
     <div class="desk-venue">
+      <span class="desk-venue-icon crypto-icon">{{ icon("shield", 21) }}</span>
+      <div><b><a href="/crash-buyer">Crash buyer</a></b><span>{{ crash.accounts|map(attribute="name")|unique|join(" · ") or "The one strategy that passed the tests" }}</span></div>
+      {{ badge(*crash.state) }}
+    </div>
+    <div class="desk-venue">
       <span class="desk-venue-icon stock-icon">{{ icon("chart", 21) }}</span>
-      <div><b><a href="/stock-pilot">Alpaca</a></b><span>US equities · Paper only</span></div>
+      <div><b><a href="/stock-pilot">Alpaca</a></b><span>US stocks</span></div>
       {{ badge(*desk.stock_status) }}
     </div>
   </section>
@@ -61,14 +66,14 @@
           <p>{{ "No eligible paper closes in this window." if paper.complete_window else "Performance unavailable for this window." }}</p>
         </div>
       {% endif %}
-      {% if paper.decisions and paper.decisions.total %}
+      {% if ideas.available %}
       <div class="desk-decision-strip">
-        <div><span>Decisions recorded</span><b>{{ paper.decisions.total }}</b></div>
-        <div><span>Filtered</span><b>{{ paper.decisions.rejected }}</b></div>
-        <div><span>Linked to a paper trade</span><b>{{ paper.decisions.linked }}</b></div>
+        <div><span>Trade ideas</span><b>{{ ideas.total }}</b></div>
+        <div><span>Refused</span><b>{{ ideas.refused }}</b></div>
+        <div><span>Became paper trades</span><b>{{ ideas.executed }}</b></div>
       </div>
       {% else %}
-      <div class="desk-decision-empty">Decision counts unmeasured in this window</div>
+      <div class="desk-decision-empty">The trade ideas of this window cannot be read</div>
       {% endif %}
     </section>
 
@@ -84,15 +89,31 @@
           {% if desk.crypto.unresolved is not none %}{{ badge(desk.crypto.unresolved|string, "bad" if desk.crypto.unresolved else "good") }}
           {% else %}{{ badge("Standby" if desk.crypto.paper_only else "Unverified") }}{% endif %}
         </li>
+        {% if desk.host %}
         {{ job("Daily pilot report", jobs.get("pilot_report"), desk.host.get("pilot_report") or "") }}
-        {% set coverage = desk.host.get("coverage") %}
-        {{ job("BTC exit scorecard", jobs.get("exit_scorecard"), "{:.2f}% usable since capture".format(coverage.percent) if coverage else "") }}
+        {% set coverage = desk.host.get("coverage") or {} %}
+        {{ job("BTC exit scorecard", jobs.get("exit_scorecard"), "{:.2f}% usable since capture".format(coverage.percent) if coverage.percent is defined else "") }}
         {{ job("Absorption scorecard", jobs.get("absorption_report")) }}
         {{ job("Encrypted study backup", jobs.get("study_backup")) }}
+        {% endif %}
       </ul>
-      <a class="text-sm text-sky-300 underline" href="/research">Research and archived paper week</a>
+      {% if not desk.host %}{{ no_host_status() }}{% endif %}
+      <p class="desk-decision-empty"><a class="desk-text-link" href="/running">Every part of the bot {{ icon("arrow", 15) }}</a> &nbsp; <a class="desk-text-link" href="/research">Research and archived paper week {{ icon("arrow", 15) }}</a></p>
     </section>
   </div>
+
+  {% if ideas.available and ideas.rules %}
+  <section class="desk-panel" id="refused-ideas">
+    <div class="desk-panel-heading"><div><h2>Why ideas did not become trades</h2><p>The most common reasons in this window</p></div>
+      <a href="/refusals?hours={{ desk.hours }}" class="desk-text-link">All reasons {{ icon("arrow", 15) }}</a></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Most common reasons">
+      <table class="desk-table desk-parts"><thead><tr><th scope="col">Reason</th><th scope="col">What it means</th><th scope="col">Ideas</th><th scope="col">Was it right?</th></tr></thead>
+        <tbody>{% for row in ideas.rules[:4] %}
+          <tr><th scope="row">{{ row.title }}</th><td>{{ row.meaning }}</td><td>{{ row.count }}</td><td>{{ badge(*row.verdict) }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+  </section>
+  {% endif %}
 
   <section class="desk-panel desk-trades">
     <div class="desk-panel-heading">

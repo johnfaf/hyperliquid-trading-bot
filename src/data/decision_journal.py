@@ -1059,22 +1059,33 @@ def refusal_reason(row: Dict[str, Any]) -> str:
 
 
 def _summarize_decision_rows(rows: list, *, window_hours: float) -> Dict[str, Any]:
-    """What became of the decisions, and which rules turned them down."""
-    executed = sum(_is_executed_row(row) for row in rows)
-    refused = [(refusals.name(reason), row) for row in rows if (reason := refusal_reason(row))]
-    reasons = Counter(rule for rule, _ in refused)
-    by_source = Counter(str(row.get("source") or "unknown").strip().lower() for _, row in refused)
-    by_coin = Counter(exchange_coin(row.get("coin") or "?") for _, row in refused)
+    """What became of the decisions, and which rules turned them down.  Newest row first."""
+    reasons, coins, sources, latest = Counter(), Counter(), {}, {}
+    for row in rows:
+        name = str(row.get("source") or "unknown").strip().lower()
+        source = sources.setdefault(name, {"source": name, "ideas": 0, "executed": 0, "reasons": Counter()})
+        source["ideas"] += 1
+        source["executed"] += _is_executed_row(row)
+        if reason := refusal_reason(row):
+            rule, coin = refusals.name(reason), exchange_coin(row.get("coin") or "?")
+            reasons[rule] += 1
+            coins[coin] += 1
+            source["reasons"][rule] += 1
+            latest.setdefault(rule, {"text": reason, "coin": coin, "side": row.get("side"), "source": name,
+                                     "at": row.get("created_at")})
+    executed, rejected = sum(s["executed"] for s in sources.values()), sum(reasons.values())
     return {
         "available": True,
         "window_hours": window_hours,
         "total": len(rows),
         "executed": executed,
-        "rejected": len(refused),
-        "other": len(rows) - executed - len(refused),
-        "top_reasons": reasons.most_common(10),
-        "by_source": by_source.most_common(8),
-        "by_coin": by_coin.most_common(8),
+        "rejected": rejected,
+        "other": len(rows) - executed - rejected,
+        "reasons": reasons.most_common(),
+        "latest": latest,
+        "by_source": [{**s, "reasons": s["reasons"].most_common()}
+                      for s in sorted(sources.values(), key=lambda s: -s["ideas"])],
+        "by_coin": coins.most_common(8),
     }
 
 
@@ -1082,7 +1093,7 @@ def _summary_line(summary: Dict[str, Any]) -> str:
     """Compact one-liner for the trading-cycle log."""
     if not summary.get("available"):
         return "Decision summary: unavailable"
-    top = summary.get("top_reasons") or []
+    top = summary.get("reasons") or []
     top_txt = ", ".join(f"{r} x{c}" for r, c in top[:5]) or "none"
     return (
         f"Decision summary ({summary.get('window_hours')}h): "
@@ -1110,7 +1121,7 @@ def summarize_recent_decisions(hours: float = 6.0, limit: int = 20000) -> Dict[s
             rows = conn.execute(
                 """
                 SELECT created_at, final_status, rejection_reason,
-                       firewall_decision, source, coin, paper_trade_id
+                       firewall_decision, source, coin, side, paper_trade_id
                 FROM decision_snapshots
                 WHERE created_at >= ?
                 ORDER BY created_at DESC

@@ -218,6 +218,29 @@ def review(days=7, group="source", scope="copy", *, path=None, now=None, period=
     return base
 
 
+def open_book(*, path=None, now=None):
+    """The open paper trades at current prices.  A missing price leaves only its own trade without a result."""
+    now, path = now or datetime.now(timezone.utc), Path(path or config.DB_PATH)
+    book = {**valuation(path, now), "available": False, "trades": [], "exposure": 0.0, "priced": None}
+    try:
+        with closing(read_sqlite(path)) as conn:
+            rows = conn.execute(f"SELECT {COLUMNS} FROM paper_trades WHERE status='open' ORDER BY julianday(opened_at) DESC, id DESC").fetchall()
+            saved = conn.execute("SELECT value FROM bot_state WHERE key='paper_mark_prices'").fetchone()
+    except sqlite3.Error:
+        return book
+    saved = as_dict(saved and saved[0])
+    seen = stamp(saved.get("observed_at"))
+    prices = as_dict(saved.get("mids")) if seen and 0 <= (now - seen).total_seconds() <= 900 else {}
+    for trade in map(normalize, rows):
+        entry, size, leverage = (number(trade[name]) or 0.0 for name in ("entry_price", "size", "leverage"))
+        price, amount = number(prices.get(trade["coin"])), size * leverage
+        result = (price - entry) * amount * (1 if trade["side"] == "long" else -1) if price else None
+        book["trades"].append({**trade, "price": price, "exposure": (price or entry) * amount, "result": result,
+                               "share": result / (entry * size) if price and entry * size else None})
+        book["exposure"] += (price or entry) * amount
+    return {**book, "available": True, "priced": seen.strftime("%H:%M") if prices else None}
+
+
 def detail(trade_id, *, path=None, immutable=False):
     with closing(read_sqlite(Path(path or config.DB_PATH), immutable=immutable)) as conn:
         row = conn.execute(f"SELECT {COLUMNS} FROM paper_trades WHERE id=?", (trade_id,)).fetchone()

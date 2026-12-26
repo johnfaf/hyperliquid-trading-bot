@@ -107,6 +107,11 @@ offers to set up an [email alarm](#email-alarm). Run the command again to update
 sudo docker exec hyperliquid-crash-buyer python -m scripts.crash_buyer status
 ```
 
+The main bot's dashboard shows the same on its page **Crash Buyer**, together with the test orders and what
+real money still waits for. For that, each container writes its results once a minute to
+`/var/lib/hyperliquid-crash-status`, without any key or alarm address, and the dashboard can only read that
+folder. A container that is missing there comes from an older version: run the command above again.
+
 Stop and remove it (its account stays in `/var/lib/hyperliquid-crash-buyer`):
 
 ```bash

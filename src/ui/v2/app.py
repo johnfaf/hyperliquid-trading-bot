@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import sys
 import threading
@@ -58,10 +59,20 @@ def _configure_stdio_encoding() -> None:
             pass
 
 
+def price(value: Optional[float]) -> str:
+    """With enough digits for a coin at $100,000 and for one at $0.00005."""
+    if value is None:
+        return "—"
+    digits = max(0, min(12, 5 - math.floor(math.log10(abs(value))))) if value else 0
+    text = f"{value:,.{digits}f}"
+    return text.rstrip("0").rstrip(".") if digits else text
+
+
 def get_templates() -> Jinja2Templates:
     global _templates
     if _templates is None:
         _templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+        _templates.env.filters["price"] = price
     return _templates
 
 

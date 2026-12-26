@@ -45,7 +45,7 @@ FULL_PROFILE = FUNDABLE_CORE | {
     "alpha_arena", "position_monitor", "dashboard", "telegram",
     "cross_venue_hedger", "shadow_tracker", "adaptive_bot_detector",
     "regime_strategy_filter", "exchange_aggregator",
-    "lstm_agent", "rl_sizer",
+    "lstm_agent", "rl_sizer", "whale_scanner",
 }
 
 # Profile for historical replay (src/backtest/replay/harness.py).
@@ -125,6 +125,7 @@ class SubsystemContainer:
     regime_strategy_filter: Any = None
     lstm_agent: Any = None
     rl_sizer: Any = None
+    whale_scanner: Any = None
 
     # Infra
     cross_venue_hedger: Any = None
@@ -803,6 +804,10 @@ def build_subsystems(
             health,
         )
 
+    if "whale_scanner" in profile:
+        from src.exchanges.whale_scanner import WhaleScanner
+        c.whale_scanner = _safe_init("whale_scanner", WhaleScanner, health)
+
     # News calendar: US jobs and inflation figures, Fed decisions, exchange outages
     if "event_scanner" in profile and getattr(config, "EVENT_SCANNER_ENABLED", True):
         from src.data.event_scanner import EventScanner
@@ -1036,27 +1041,7 @@ def build_subsystems(
         try:
             from src.ui.v2 import set_components as _set_v2_components
             from src.ui.v2 import start_server as _start_v2_server
-            _set_v2_components(
-                firewall=c.firewall,
-                calibration=c.calibration,
-                agent_scorer=c.agent_scorer,
-                kelly_sizer=c.kelly_sizer,
-                regime_detector=c.regime_detector,
-                arena=c.arena,
-                arena_incubator=c.arena_incubator,
-                decision_engine=c.decision_engine,
-                signal_processor=c.signal_processor,
-                multi_scanner=c.multi_scanner,
-                event_scanner=c.event_scanner,
-                shadow_tracker=c.shadow_tracker,
-                trade_memory=c.trade_memory,
-                llm_filter=c.llm_filter,
-                options_scanner=c.options_scanner,
-                copy_trader=c.copy_trader,
-                live_trader=execution_trader,
-                cross_venue_hedger=c.cross_venue_hedger,
-                health_registry=health,
-            )
+            _set_v2_components(**{**vars(c), "live_trader": execution_trader, "health_registry": health})
             if dashboard_v2_primary:
                 c.dashboard_v2 = _start_v2_server(
                     port=int(os.environ.get("PORT", "8080")), host=os.environ.get("DASHBOARD_HOST", "127.0.0.1"),
@@ -1126,6 +1111,7 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "position_monitor":       "position_monitor",
     "lstm_agent":             "lstm_agent",
     "rl_sizer":               "rl_sizer",
+    "whale_scanner":          "whale_scanner",
 }
 
 

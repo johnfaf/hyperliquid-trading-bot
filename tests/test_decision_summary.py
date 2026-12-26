@@ -5,7 +5,7 @@ import src.data.decision_journal as dj
 from src.data.decision_journal import _summarize_decision_rows, _summary_line
 
 
-def test_counts_executed_rejected_other_and_top_reasons():
+def test_counts_executed_rejected_other_and_reasons():
     rows = [
         {"final_status": "paper_opened", "paper_trade_id": 12,
          "rejection_reason": None, "source": "copy_trade", "coin": "BTC"},
@@ -25,10 +25,10 @@ def test_counts_executed_rejected_other_and_top_reasons():
     assert s["executed"] == 1
     assert s["rejected"] == 3
     assert s["other"] == 1
-    tr = dict(s["top_reasons"])
-    assert tr["rejected_exposure"] == 2
-    assert tr["rejected_source_policy"] == 1
-    assert ("options_flow", 2) in s["by_source"]
+    assert s["reasons"] == [("rejected_exposure", 2), ("rejected_source_policy", 1)]
+    assert s["by_source"][0] == {"source": "options_flow", "ideas": 2, "executed": 0,
+                                 "reasons": [("rejected_exposure", 2)]}
+    assert s["latest"]["rejected_exposure"]["coin"] == "BTC"   # the newest row comes first
 
 
 def test_one_rule_counts_as_one_reason_whatever_its_numbers():
@@ -37,7 +37,7 @@ def test_one_rule_counts_as_one_reason_whatever_its_numbers():
         "Max positions for BTC (3/3)", "Max positions reached (8/8)",
         "Current market read blocks long: best read is short", "Current market read blocks short: different detail",
     )]
-    assert _summarize_decision_rows(rows, window_hours=6)["top_reasons"] == [
+    assert _summarize_decision_rows(rows, window_hours=6)["reasons"] == [
         ("low_confidence", 2), ("position_limit", 2), ("against_market", 2)]
 
 

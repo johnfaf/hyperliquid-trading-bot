@@ -19,6 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from src.data.decision_coverage import read_report as decision_coverage_report
 from src.trading import polymarket_rewards
+from src.ui.v2 import crash_page, parts, refusal_report
 from src.ui.v2.auth import require_auth, verify_cookie
 from src.ui.v2.cache import get_ttl
 from src.ui.v2.copy_risk_progress import read_progress
@@ -40,9 +41,38 @@ async def index(request: Request, hours: int = Query(default=24)):
     from src.ui.v2.app import get_templates
     hours = 168 if hours == 168 else 24
     desk = await run_in_threadpool(get_ttl, ("desk", hours), 15, lambda: snapshot(hours))
-    return get_templates().TemplateResponse(
-        request, "dashboard.html", {"title": "Overview", "desk": desk}
-    )
+    ideas = await run_in_threadpool(get_ttl, ("refusals", hours), 15, lambda: refusal_report.report(hours))
+    crash = await run_in_threadpool(get_ttl, "crash-buyer", 15, crash_page.snapshot)
+    return get_templates().TemplateResponse(request, "dashboard.html", {"title": "Overview", "desk": desk, "ideas": ideas, "crash": crash})
+
+
+@router.get("/running", response_class=HTMLResponse)
+async def running(request: Request):
+    if not verify_cookie(request):
+        return RedirectResponse("/login", status_code=303)
+    from src.ui.v2.app import get_templates
+    report = await run_in_threadpool(get_ttl, "running", 15, parts.snapshot)
+    return get_templates().TemplateResponse(request, "running.html", {"title": "What's running", "report": report})
+
+
+@router.get("/refusals", response_class=HTMLResponse)
+async def refusals(request: Request, hours: int = 24):
+    if not verify_cookie(request):
+        return RedirectResponse("/login", status_code=303)
+    from src.ui.v2.app import get_templates
+    hours = hours if hours in dict(refusal_report.WINDOWS) else 24
+    report = await run_in_threadpool(get_ttl, ("refusals", hours), 15, lambda: refusal_report.report(hours))
+    return get_templates().TemplateResponse(request, "refusals.html", {
+        "title": "Why ideas are refused", "report": report, "windows": refusal_report.WINDOWS})
+
+
+@router.get("/crash-buyer", response_class=HTMLResponse)
+async def crash_buyer(request: Request):
+    if not verify_cookie(request):
+        return RedirectResponse("/login", status_code=303)
+    from src.ui.v2.app import get_templates
+    report = await run_in_threadpool(get_ttl, "crash-buyer", 15, crash_page.snapshot)
+    return get_templates().TemplateResponse(request, "crash_buyer.html", {"title": "Crash buyer", "report": report})
 
 
 @router.get("/settings", response_class=HTMLResponse)

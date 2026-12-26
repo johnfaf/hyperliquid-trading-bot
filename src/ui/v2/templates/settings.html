@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "partials/desk_macros.html" import icon, badge, money, job %}
+{% from "partials/desk_macros.html" import icon, badge, money, job, no_host_status %}
 {% block content %}
 {% set s = desk.settings %}
 {% set jobs = desk.host.get("jobs", {}) %}
@@ -22,7 +22,7 @@
         <div><dt>Daily equity-loss cap</dt><dd>{{ "{:.2f}%".format(s.paper_daily_equity_loss_pct) }}</dd></div>
         <div><dt>Peak equity-drawdown cap</dt><dd>{{ "{:.2f}%".format(s.paper_max_equity_drawdown_pct) }}</dd></div>
         <div><dt>Live trading requested</dt><dd>{{ "Yes" if desk.crypto.requested else "No" }}</dd></div>
-        <div><dt>Live entry authorization</dt><dd><a class="text-sky-300 underline" href="/research#strategy-evidence">Locked</a></dd></div>
+        <div><dt>Live entry authorization</dt><dd><a class="desk-table-link" href="/research#strategy-evidence">Locked</a></dd></div>
         <div><dt>Live signer</dt><dd>{{ "Available" if desk.crypto.signer else "Not loaded" }}</dd></div>
         <div><dt>Live kill switch</dt><dd>{{ "Standby" if desk.crypto.paper_only else "Paused" if desk.crypto.paused else "Not active" }}</dd></div>
         <div><dt>Unconfirmed submissions</dt><dd>{{ desk.crypto.unresolved if desk.crypto.unresolved is not none else "Not measured" }}</dd></div>
@@ -64,11 +64,13 @@
   {% endif %}
   <section class="desk-panel settings-jobs">
     <div class="desk-panel-heading"><div><h2>Scheduled jobs</h2><p>UTC</p></div></div>
+    {% if desk.host %}
     <ul class="desk-jobs">
       {{ job("Daily pilot report", jobs.get("pilot_report"), "00:10 daily") }}
       {{ job("BTC exit scorecard", jobs.get("exit_scorecard"), "00:20 daily") }}
       {{ job("Encrypted study backup", jobs.get("study_backup"), "00:40 daily") }}
     </ul>
+    {% else %}{{ no_host_status() }}{% endif %}
   </section>
 </div>
 {% endblock %}

@@ -10,3 +10,10 @@ services:
         source: /var/lib/hyperliquid-copy-risk
         target: /research-status
         read_only: true
+      # Written by the crash buyers' own containers, see deploy/crash-buyer/install.sh
+      - type: bind
+        source: /var/lib/hyperliquid-crash-status
+        target: /crash-status
+        read_only: true
+        bind:
+          create_host_path: true

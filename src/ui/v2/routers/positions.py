@@ -1,15 +1,8 @@
-"""Positions tab — live positions, kill-switch state, operator clear button.
+"""Positions tab — the open paper trades, and with real orders also those of the exchange.
 
-This is the page operators reach for first when something is happening.
-We render exchange-truth positions, surface the daily-PnL guard, expose
-the calibration live-pause flag, and let an authenticated operator
-clear the sticky kill switch through ``operator_clear_kill_switch`` on
-:class:`LiveTrader`.
-
-Dry-run / paper-only deployments degrade gracefully: when no live
-trader is wired in we return an empty positions list and disable the
-clear-switch button. Tests rely on this behaviour to avoid pulling in
-the full LiveTrader stack.
+With real orders it shows the exchange's own positions, the daily loss, and lets a signed-in
+operator close a position or clear the sticky kill switch of :class:`LiveTrader`.  Without a live
+trader, and in a dry run, that part is left out.
 """
 from __future__ import annotations
 
@@ -20,9 +13,11 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from src.core.api_manager import Priority
 from src.ui.v2.auth import require_auth, verify_cookie
 from src.ui.v2.cache import get_ttl, invalidate
 from src.ui.v2.state import get_components
+from src.ui.v2.trade_review import open_book
 
 logger = logging.getLogger(__name__)
 
@@ -138,19 +133,7 @@ def _recent_fills(live_trader: Any, limit: int = 25) -> List[Dict[str, Any]]:
     if api is None or not address:
         return []
     try:
-        from src.exchanges.api_manager import Priority  # type: ignore
-        priority = Priority.NORMAL
-    except Exception:
-        priority = None
-    try:
-        if priority is not None:
-            raw = api.post(
-                {"type": "userFills", "user": address},
-                priority=priority,
-                timeout=5,
-            )
-        else:
-            raw = api.post({"type": "userFills", "user": address}, timeout=5)
+        raw = api.post({"type": "userFills", "user": address}, priority=Priority.NORMAL, timeout=5)
     except Exception as exc:
         logger.debug("recent_fills userFills failed: %s", exc)
         return []
@@ -226,6 +209,7 @@ def _build_summary_payload() -> Dict[str, Any]:
     total_notional = sum(p["notional"] for p in positions)
 
     return {
+        "paper": open_book(),
         "live_available": live_trader is not None,
         "dry_run": bool(getattr(live_trader, "dry_run", True)) if live_trader else True,
         "positions": positions,

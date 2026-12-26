@@ -1,56 +1,42 @@
+{% from "partials/desk_macros.html" import icon, badge, money %}
 {% set d = data %}
-<section id="positions-summary" class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6"
-         data-ws-refresh-on="cycle,kill_switch,calibration"
-         hx-get="/positions?fragment=summary"
-         hx-trigger="wsEvent, every 15s"
-         hx-swap="outerHTML">
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Open positions</div>
-    <div class="mt-1 text-2xl font-semibold text-slate-100">{{ d.totals.count }}</div>
-    <div class="mt-1 text-[10px] text-slate-500">
-      notional ${{ '%.0f'|format(d.totals.notional) }}
+{% set paper = d.paper %}
+<div id="positions-summary"
+     data-ws-refresh-on="cycle,kill_switch,calibration"
+     hx-get="/positions?fragment=summary"
+     hx-trigger="wsEvent, every 15s"
+     hx-swap="outerHTML">
+  <section class="desk-kpis" aria-label="Paper account">
+    <div><span>Paper account</span><strong>{{ money(paper.equity) }}</strong><small>{{ money(paper.cash) }} without the open trades</small></div>
+    <div><span>Open trades</span><strong>{{ paper.trades|length if paper.available else "Unavailable" }}</strong><small>Simulated, at real prices</small></div>
+    <div><span>Their result so far</span><strong class="{{ 'tone-text-bad' if paper.unrealized is not none and paper.unrealized < 0 else 'tone-text-good' if paper.unrealized else '' }}">{{ money(paper.unrealized, true) }}</strong><small>Before the costs of closing them</small></div>
+    <div><span>Bet in total</span><strong>{{ money(paper.exposure) }}</strong><small>{% if paper.equity %}{{ "{:.0%}".format(paper.exposure / paper.equity) }} of the account{% else %}Size times leverage{% endif %}</small></div>
+  </section>
+  <section class="desk-panel" id="paper-positions">
+    <div class="desk-panel-heading"><div><h2>Open positions</h2><p>Paper money{% if paper.priced %} &middot; Prices of {{ paper.priced }} UTC{% elif paper.trades %} &middot; The last prices are older than 15 minutes{% endif %}</p></div>
+      <a href="/trades?scope=all" class="desk-text-link">Finished trades {{ icon("arrow", 15) }}</a></div>
+    {% if paper.trades %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Open paper positions">
+      <table class="desk-table review-table"><thead><tr><th scope="col">Coin</th><th scope="col">Side</th><th scope="col">Source</th><th scope="col">Opened (UTC)</th><th scope="col">Size</th><th scope="col">Bought or sold at</th><th scope="col">Now</th><th scope="col">Stop loss</th><th scope="col">Take profit</th><th scope="col">Result so far</th></tr></thead>
+        <tbody>{% for t in paper.trades %}
+          <tr><th scope="row"><a class="desk-table-link" href="/trades/{{ t.id }}">{{ t.coin }}</a></th><td>{{ badge(t.side|capitalize, "good" if t.side == "long" else "bad") }}</td>
+            <td>{{ t.source|replace("_", " ") }}</td><td>{{ (t.opened_at or "")[:16]|replace("T", " ") }}</td>
+            <td>{{ money(t.exposure) }}</td><td>{{ t.entry_price|price }}</td><td>{{ t.price|price }}</td><td>{{ t.stop_loss|price }}</td><td>{{ t.take_profit|price }}</td>
+            <td class="{{ 'tone-text-bad' if t.result is not none and t.result < 0 else 'tone-text-good' if t.result else '' }}">{% if t.result is not none %}{{ money(t.result, true) }} ({{ "{:+.1%}".format(t.share) }}){% else %}No price{% endif %}</td></tr>
+        {% endfor %}</tbody></table>
     </div>
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Unrealized PnL</div>
-    <div class="mt-1 text-2xl font-semibold {% if d.totals.unrealized_pnl > 0 %}text-emerald-300{% elif d.totals.unrealized_pnl < 0 %}text-rose-300{% else %}text-slate-200{% endif %}">
-      ${{ '%+.2f'|format(d.totals.unrealized_pnl) }}
-    </div>
-    <div class="mt-1 text-[10px] text-slate-500">across all open positions</div>
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Daily PnL</div>
-    {% if d.daily.pnl is none %}
-      <div class="mt-1 text-2xl font-semibold text-slate-500">—</div>
-    {% else %}
-      <div class="mt-1 text-2xl font-semibold {% if d.daily.pnl > 0 %}text-emerald-300{% elif d.daily.pnl < 0 %}text-rose-300{% else %}text-slate-200{% endif %}">
-        ${{ '%+.2f'|format(d.daily.pnl) }}
-      </div>
-    {% endif %}
-    {% if d.daily.max_loss %}
-      <div class="mt-1 text-[10px] text-slate-500">limit -${{ '%.0f'|format(d.daily.max_loss) }}</div>
-    {% endif %}
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Live status</div>
-    {% if not d.live_available %}
-      <div class="mt-1 text-2xl font-semibold text-slate-500">N/A</div>
-      <div class="mt-1 text-[10px] text-slate-500">no live trader wired</div>
-    {% elif d.dry_run %}
-      <div class="mt-1 text-2xl font-semibold text-amber-300">DRY-RUN</div>
-      <div class="mt-1 text-[10px] text-slate-500">paper only</div>
-    {% elif d.kill_switch.operator_bypass %}
-      <div class="mt-1 text-2xl font-semibold text-amber-300">BYPASS</div>
-      <div class="mt-1 text-[10px] text-amber-400">LIVE_KILL_SWITCH_DISABLED=true</div>
-    {% elif d.kill_switch.active %}
-      <div class="mt-1 text-2xl font-semibold text-rose-300">BLOCKED</div>
-      <div class="mt-1 text-[10px] text-rose-400 break-all">{{ d.kill_switch.reason or d.kill_switch.status_reason }}</div>
-    {% elif d.calibration.live_paused %}
-      <div class="mt-1 text-2xl font-semibold text-amber-300">PAUSED</div>
-      <div class="mt-1 text-[10px] text-amber-400">global ECE high</div>
-    {% else %}
-      <div class="mt-1 text-2xl font-semibold text-emerald-300">LIVE</div>
-      <div class="mt-1 text-[10px] text-slate-500">accepting entries</div>
-    {% endif %}
-  </div>
-</section>
+    {% else %}<p class="desk-decision-empty">{% if paper.available %}No paper trade is open. <a class="desk-table-link" href="/refusals">Why ideas are refused</a>{% else %}The paper trades cannot be read.{% endif %}</p>{% endif %}
+  </section>
+  {% if d.live_available and not d.dry_run %}
+  <section class="desk-kpis" aria-label="Real orders" style="margin-top: 22px">
+    <div><span>Real positions</span><strong>{{ d.totals.count }}</strong><small>{{ money(d.totals.notional) }} in total</small></div>
+    <div><span>Their result so far</span><strong>{{ money(d.totals.unrealized_pnl, true) }}</strong><small>As the exchange reports it</small></div>
+    <div><span>Result today</span><strong>{{ money(d.daily.pnl, true) }}</strong><small>{% if d.daily.max_loss %}It stops at a loss of {{ money(d.daily.max_loss) }}{% endif %}</small></div>
+    <div><span>Real orders</span>
+      {% if d.kill_switch.operator_bypass %}<strong>Bypass</strong><small>LIVE_KILL_SWITCH_DISABLED=true</small>
+      {% elif d.kill_switch.active %}<strong>Blocked</strong><small>{{ d.kill_switch.reason or d.kill_switch.status_reason }}</small>
+      {% elif d.calibration.live_paused %}<strong>Paused</strong><small>Confidence was too often wrong</small>
+      {% else %}<strong>On</strong><small>New entries still need their own release</small>{% endif %}</div>
+  </section>
+  {% endif %}
+</div>

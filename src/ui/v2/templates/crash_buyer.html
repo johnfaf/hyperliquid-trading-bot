@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge, money %}
+{% block content %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("chart", 15) }} The one strategy that passed the tests</div><h1>Crash buyer</h1>
+      <p class="desk-muted">Buys large coins that fall far below their hourly average together with Bitcoin, and sells them a day later &middot; <a class="desk-table-link" href="{{ report.guide }}" target="_blank" rel="noopener noreferrer">How it was tested</a></p></div>
+    <div class="desk-actions"><time datetime="{{ report.updated.isoformat() }}">As of {{ report.updated.strftime("%H:%M UTC") }}</time>
+      <a href="/crash-buyer" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
+  </header>
+
+  {% for name in report.broken %}
+  <section class="desk-panel"><p class="desk-decision-empty">The account cannot be read: {{ name }}.</p></section>
+  {% endfor %}
+
+  {% for a in report.accounts %}
+  <section class="desk-panel crash-account" id="crash-{{ loop.index }}">
+    <div class="desk-panel-heading"><div><h2>{{ a.name }}</h2><p>{{ a.where }} &middot; {{ a.what }}</p></div>{{ badge(*a.state) }}</div>
+    <div class="desk-kpis">
+      <div><span>Account</span><strong>{{ money(a.value) }}</strong><small>{{ "%+.1f%%"|format(100 * (a.value / a.start - 1)) }} since {{ a.started }} &middot; Lowest {{ "%+.1f%%"|format(100 * (a.lowest / a.start - 1)) }}</small></div>
+      <div><span>Bitcoin against its hourly average</span><strong>{{ "%+.2f%%"|format(100 * a.btc_dip) if a.btc_dip is not none else "Not known yet" }}</strong><small>{% if a.btc_needs is not none %}Buying can start at {{ "%+.2f%%"|format(100 * a.btc_needs) }}{% else %}It needs about six minutes of prices{% endif %}</small></div>
+      <div><span>Finished trades</span><strong>{{ a.closed }}</strong><small>{% if a.closed %}{{ "{:.0%}".format(a.won / a.closed) }} won &middot; {{ "%+.2f%%"|format(100 * a.average) }} on average{% else %}Crashes come 16 to 38 days a year{% endif %}</small></div>
+      <div><span>Email alarm</span><strong>{{ {"on": "On", "off": "Off", "broken": "Not working"}[a.alarm] }}</strong><small>{% if a.alarm == "broken" %}Since {{ a.alarm_at }} UTC{% elif a.alarm == "off" %}Nobody hears when it stops{% else %}You get an email when it stops{% endif %}</small></div>
+    </div>
+    {% if a.stopped_ms or not a.running or a.late or a.orders %}
+    <p class="desk-decision-empty">
+      {% if not a.running %}Last price check: {{ a.seen or "never" }} UTC. {% endif %}
+      {% if a.late %}It could not sell {{ a.late|join(", ") }} in time, and keeps trying. {% endif %}
+      {% if a.stopped_ms %}It buys nothing more, after its loss limit or the close command. {% endif %}
+      {% if a.orders %}Orders: {{ a.orders.get("done", 0) }} traded, {{ a.orders.get("refused", 0) }} traded nothing, {{ a.orders.get("sent", 0) }} waiting for an answer.{% endif %}</p>
+    {% endif %}
+    {% if a.trades %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Trades, {{ a.name }}">
+      <table class="desk-table"><thead><tr><th scope="col">Bought (UTC)</th><th scope="col">Coin</th><th scope="col">Amount</th><th scope="col">Price</th><th scope="col">Sold (UTC)</th><th scope="col">Result</th></tr></thead>
+        <tbody>{% for t in a.trades %}
+          <tr><td>{{ t.opened }}</td><th scope="row">{{ t.coin }}</th><td>{{ money(t.dollars) }}</td><td>{{ "%g"|format(t.entry) }}</td><td>{{ t.closed or "Planned " ~ t.due }}</td>
+            <td>{% if t.closed_ms %}<span class="{{ 'tone-text-bad' if t.net < 0 else 'tone-text-good' }}">{{ money(t.net, true) }} ({{ "%+.2f%%"|format(100 * t.net / t.dollars) }})</span>{% else %}Open{% endif %}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+    {% else %}<p class="desk-decision-empty">No trade yet.</p>{% endif %}
+  </section>
+  {% else %}{% if not report.broken %}
+  <section class="desk-panel"><p class="desk-decision-empty">No crash buyer reports here yet.</p></section>
+  {% endif %}{% endfor %}
+
+  {% if report.twice %}
+  <section class="desk-panel"><p class="desk-decision-empty">Two paper accounts make the same trades. To keep only the container's, set CRASH_BUYER_ENABLED=false for this bot.</p></section>
+  {% endif %}
+
+  <section class="desk-panel" id="lock">
+    <div class="desk-panel-heading"><div><h2>Real money stays locked until</h2><p>Past prices cannot show what order books cost in a crash, nor that ordering works in one. The practice accounts can</p></div></div>
+    <dl class="desk-settings-list">{% for text, now, done in report.steps %}
+      <div><dt>{{ text }}</dt><dd>{% if done %}{{ badge(now, "good") }}{% else %}{{ now }}{% endif %}</dd></div>{% endfor %}
+    </dl>
+  </section>
+
+  <section class="desk-panel" id="connect">
+    <div class="desk-panel-heading"><div><h2>One in its own container is missing here?</h2><p>Install it again on the server. It keeps its account and then reports here every minute. For test orders, add <code>-s -- test-orders</code> at the end</p></div></div>
+    <pre class="desk-command" tabindex="0">curl -fsSL https://raw.githubusercontent.com/johnfaf/hyperliquid-trading-bot/main/deploy/crash-buyer/install.sh | sudo bash</pre>
+  </section>
+</div>
+{% endblock %}
