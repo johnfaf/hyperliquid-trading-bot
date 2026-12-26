@@ -51,6 +51,9 @@ trading had changed the account by less than a quarter of the rewards.
 
 So the rule looks for calm questions, stands behind others, and leaves a question alone for a day after a hit.
 
+**What a choice promises.** A question looks best while its order book happens to be thin. In an hour of recorded
+order books, offers earned 80% of what the choice had promised for the next half hour. So only 80% is counted on.
+
 ## What could go wrong
 
 - **It is shrinking.** Polymarket paid $133,030 on 1 July, $96,999 on 1 December and $65,992 on 26 December. The

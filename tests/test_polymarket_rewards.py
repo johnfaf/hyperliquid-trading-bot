@@ -159,8 +159,8 @@ def test_the_place_that_gains_most_is_chosen():
 
     calm, moving, dear = best(), best(moved=0.10), best(moved=0.10, fee=0.05)
     assert (calm.bid, calm.ask, calm.rivals) == (0.48, 0.52, pytest.approx(1000))
-    assert calm.pays(100, Rule()) == pytest.approx(100 * 36 / 1036)
-    assert calm.gains(100, Rule()) == pytest.approx(0.7 * 100 * 36 / 1036 - 0.15)
+    assert calm.pays(100, Rule()) == pytest.approx(0.8 * 100 * 36 / 1036)    # A good moment does not last
+    assert calm.gains(100, Rule()) == pytest.approx(0.7 * 0.8 * 100 * 36 / 1036 - 0.15)
     assert moving.lost == pytest.approx(0.0015 + 0.0009 * 0.10 / 0.02) and dear.lost == pytest.approx(1.5 * moving.lost)
     assert best(moved=0.26) is None and best(Rule(lowest=0.51)) is None
     assert best(Rule(loss_moved=0.04), moved=0.10).bid == 0.46       # It stands further off where that is worth it
@@ -175,7 +175,7 @@ def test_money_is_spread_over_questions_and_topics():
     assert share_out([spot("A")], 2_000, 2_000, Rule()) == {"A": 200}                # $96 of at most $100
     assert share_out([spot("A")], 150, 2_000, Rule()) == {"A": 100}                  # Both sides cost $96 together
     assert share_out([spot("A", pool=5.0)], 2_000, 2_000, Rule()) == {}              # Pays less than it loses
-    assert 0 < spot("A", pool=7.0).gains(100, Rule()) and share_out([spot("A", pool=7.0)], 2_000, 2_000, Rule()) == {}   # Too little
+    assert 0 < spot("A", pool=10.0).gains(100, Rule()) and share_out([spot("A", pool=10.0)], 2_000, 2_000, Rule()) == {}   # Too little
     same = [spot(f"Q{i}", ("Space",)) for i in range(5)]
     assert sum(share_out(same, 2_000, 2_000, Rule()).values()) * 0.48 <= 0.15 * 2_000
     many = [spot(f"Q{i}", ("Politics",)) for i in range(11)]
@@ -195,7 +195,7 @@ def test_it_chooses_offers_and_earns_its_share(start, feed):
     a_day = 2 * 100 * 72 / 1072
     assert report["today"] == pytest.approx(10 * a_day / 1440) and report["paid"] == 0 and report["value"] == 2_000
     assert report["state"] == "running" and report["offered"] == pytest.approx(2 * 200 * 0.96)
-    assert [q["pays"] for q in report["offering"]] == pytest.approx([a_day / 2] * 2)
+    assert [q["pays"] for q in report["offering"]] == pytest.approx([0.8 * a_day / 2] * 2)
     assert report["days"][0]["minutes"] == 10
 
 

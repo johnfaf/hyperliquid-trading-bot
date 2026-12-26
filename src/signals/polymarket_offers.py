@@ -29,6 +29,7 @@ class Rule:
     cushion: float = 200.0        # Dollars of other people's offers that must stand in front of ours
     distances: Tuple[float, ...] = (0.2, 0.35, 0.5, 0.65, 0.8)   # Parts of the paying distance to choose from
     most_share: float = 0.5       # Never count on more than this part of a pool: others would join
+    lasts: float = 0.8            # What the offers still earned in the half hour after they looked best
     # What one share offered on each side lost a day in December 2026, in dollars.  "Moved" is how far the price
     # travelled within the last four days, "away" is how far our offers are from the middle.
     loss: float = 0.0015
@@ -159,8 +160,8 @@ class Spot:
         return max(self.bid, 1 - self.ask)
 
     def pays(self, shares: float, rule: Rule) -> float:
-        """Dollars a day."""
-        return self.pool * share(self.points * shares, self.rivals, rule)
+        """Dollars a day that these offers can be expected to earn."""
+        return rule.lasts * self.pool * share(self.points * shares, self.rivals, rule)
 
     def gains(self, shares: float, rule: Rule) -> float:
         """Dollars a day after the expected losses."""
