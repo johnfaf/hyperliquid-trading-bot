@@ -71,7 +71,7 @@ class _FakeEventScanner:
     def __init__(self, payload):
         self.payload = payload
 
-    def get_risk_state(self, asset=None):
+    def get_risk_state(self):
         return dict(self.payload)
 
 
@@ -756,14 +756,7 @@ def test_firewall_blocks_on_active_event_risk(mock_db):
     fw = DecisionFirewall(
         {
             "event_scanner": _FakeEventScanner(
-                {
-                    "enabled": True,
-                    "block_new_entries": True,
-                    "degrade": False,
-                    "confidence_multiplier": 1.0,
-                    "size_multiplier": 1.0,
-                    "reasons": ["Active critical incident: Coinbase Status API outage"],
-                }
+                {"block_new_entries": True, "size_multiplier": 1.0, "reasons": ["Outage at Coinbase: API"]}
             ),
             "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
@@ -773,7 +766,7 @@ def test_firewall_blocks_on_active_event_risk(mock_db):
     passed, reason = fw.validate(MockSignal(confidence=0.8))
 
     assert passed is False
-    assert "incident" in reason.lower()
+    assert reason == "Event risk: Outage at Coinbase: API"
     assert fw.get_stats()["rejected_event_risk"] == 1
 
 
@@ -789,14 +782,7 @@ def test_firewall_derisks_on_upcoming_event_window(mock_db):
         {
             "min_confidence": 0.3,
             "event_scanner": _FakeEventScanner(
-                {
-                    "enabled": True,
-                    "block_new_entries": False,
-                    "degrade": True,
-                    "confidence_multiplier": 0.6,
-                    "size_multiplier": 0.5,
-                    "reasons": ["High-impact release ahead: CPI (20m)"],
-                }
+                {"block_new_entries": False, "size_multiplier": 0.5, "reasons": ["Consumer Price Index at 13:30 UTC"]}
             ),
             "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
@@ -808,7 +794,7 @@ def test_firewall_derisks_on_upcoming_event_window(mock_db):
 
     assert passed is True
     assert reason == "approved"
-    assert signal.confidence == 0.48
+    assert signal.confidence == 0.8
     assert signal.size == 0.1
     assert signal.position_pct == 0.05
 

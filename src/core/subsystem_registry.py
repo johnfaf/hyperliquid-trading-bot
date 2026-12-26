@@ -45,7 +45,7 @@ FULL_PROFILE = FUNDABLE_CORE | {
     "alpha_arena", "position_monitor", "dashboard", "telegram",
     "cross_venue_hedger", "shadow_tracker", "adaptive_bot_detector",
     "regime_strategy_filter", "exchange_aggregator",
-    "lstm_agent", "rl_sizer", "macro_regime",
+    "lstm_agent", "rl_sizer",
 }
 
 # Profile for historical replay (src/backtest/replay/harness.py).
@@ -58,7 +58,7 @@ FULL_PROFILE = FUNDABLE_CORE | {
 #     arena_incubator, alpha_arena.
 #   - The harness then OVERWRITES these container slots with neutral stub
 #     subsystems (see src/backtest/replay/stub_subsystems.py):
-#     polymarket, options_flow, macro_regime, event_scanner,
+#     polymarket, options_flow, event_scanner,
 #     multi_scanner, exchange_aggregator, predictive_forecaster,
 #     cross_venue_hedger.
 # Result: the cycle runs end-to-end without any code path that needs an
@@ -74,7 +74,7 @@ REPLAY_PROFILE = {
     "kelly_sizer", "trade_memory", "calibration", "regime_strategy_filter",
     "shadow_tracker",
     # Stub-target slots (built minimally; harness will overwrite):
-    "polymarket", "options_flow", "macro_regime", "event_scanner",
+    "polymarket", "options_flow", "event_scanner",
     "multi_scanner", "exchange_aggregator", "predictive_forecaster",
     "cross_venue_hedger",
 }
@@ -125,7 +125,6 @@ class SubsystemContainer:
     regime_strategy_filter: Any = None
     lstm_agent: Any = None
     rl_sizer: Any = None
-    macro_regime: Any = None
 
     # Infra
     cross_venue_hedger: Any = None
@@ -259,7 +258,7 @@ def build_subsystems(
 
     c = SubsystemContainer()
     c.data_source_registry = DataSourceRegistry()
-    for source_name in ("polymarket", "options_flow", "deribit", "exchange_aggregator", "macro_regime"):
+    for source_name in ("polymarket", "options_flow", "deribit", "exchange_aggregator"):
         c.data_source_registry.register_source(source_name)
     logger.info("Building subsystems (profile has %d features)...", len(profile))
 
@@ -400,10 +399,6 @@ def build_subsystems(
         )
 
     # Firewall — needs forecaster injected
-    # min_confidence is env-tunable via FIREWALL_MIN_CONFIDENCE (default 0.40).
-    # Previously 0.45; lowered because macro conf_drag (-0.07) + source
-    # warmup weighting were consistently pushing well-formed signals to
-    # 41–43% — just below the gate, so nothing ever reached live.
     import config as _fw_cfg
     c.firewall = _safe_init(
         "decision_firewall",
@@ -808,7 +803,7 @@ def build_subsystems(
             health,
         )
 
-    # Structured event scanner (official macro / policy releases)
+    # News calendar: US jobs and inflation figures, Fed decisions, exchange outages
     if "event_scanner" in profile and getattr(config, "EVENT_SCANNER_ENABLED", True):
         from src.data.event_scanner import EventScanner
         c.event_scanner = _safe_init(
@@ -818,16 +813,6 @@ def build_subsystems(
             affects_trading=False,
         )
         _wire_event_scanner(c, health)
-
-    # Macro regime overlay (external data → protective risk posture)
-    if "macro_regime" in profile and getattr(config, "MACRO_REGIME_ENABLED", True):
-        from src.data.macro_regime_scraper import MacroRegimeScraper
-        c.macro_regime = _safe_init(
-            "macro_regime",
-            lambda: MacroRegimeScraper({"source_registry": c.data_source_registry}),
-            health,
-            affects_trading=False,
-        )
 
     # ─── Copy trader ──────────────────────────────────────────
     if "copy_trader" in profile:
@@ -1141,7 +1126,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "position_monitor":       "position_monitor",
     "lstm_agent":             "lstm_agent",
     "rl_sizer":               "rl_sizer",
-    "macro_regime":           "macro_regime",
 }
 
 

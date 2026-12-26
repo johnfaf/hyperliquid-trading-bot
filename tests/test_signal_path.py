@@ -96,7 +96,7 @@ def options(bot):
 def verdicts():
     with db.get_connection() as conn:
         return [(row["source"], row["final_status"], row["rejection_reason"]) for row in conn.execute(
-            "SELECT source, final_status, rejection_reason FROM decision_snapshots ORDER BY created_at")]
+            "SELECT source, final_status, rejection_reason FROM decision_snapshots ORDER BY rowid")]
 
 
 @pytest.mark.parametrize("route, coin", [(strategy, "BTC"), (copied_wallet, "kPEPE"), (options, "ETH")])

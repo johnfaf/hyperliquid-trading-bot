@@ -3,8 +3,7 @@
 Each stub implements ONLY the methods that trading_cycle / decision_firewall /
 paper_trader actually call. They return values that would produce the same
 behaviour as if the live subsystem had simply observed nothing interesting:
-no signals, neutral sentiment, "normal" macro risk, no event blocks, healthy
-venues.
+no signals, neutral sentiment, no event blocks, healthy venues.
 
 Crucially, each stub records every call into a `STUBBED` counter so the
 harness operator can audit which code paths the replay actually exercised.
@@ -85,61 +84,23 @@ class StubOptionsFlowScanner(_StubBase):
         return {"stubbed": True, "convictions": []}
 
 
-# --- macro regime --------------------------------------------------
-
-class StubMacroRegime(_StubBase):
-    """Web-scraped macro sentiment. Stubbed to NEUTRAL.
-
-    `_apply_macro_regime_overlay` in trading_cycle.py short-circuits when the
-    posture is `normal`, so this is effectively a no-op overlay. Any real
-    macro signal during the replay window is invisible -- callers should
-    note that in the harness report.
-    """
-
-    def __init__(self):
-        super().__init__("macro_regime")
-
-    def get_risk_posture(self) -> Dict[str, Any]:
-        self._record("get_risk_posture")
-        return {
-            "stubbed": True,
-            "macro_risk_level": "normal",
-            "macro_score": 0.0,
-            "size_modifier": 1.0,
-            "confidence_drag": 0.0,
-            "block_new_entries": False,
-            "reasons": [],
-        }
-
-
 # --- event scanner -------------------------------------------------
 
 class StubEventScanner(_StubBase):
-    """Macro event / exchange status scanner. Stubbed to NEVER BLOCK.
+    """The news calendar, stubbed to never block and never make a trade smaller.
 
-    The firewall's `_apply_event_risk` reads `get_risk_state(coin)` and either
-    blocks the trade, applies size/confidence multipliers, or passes through.
-    A stub that returns no block + no degrade is the most permissive option;
-    we surface in the report that no event filter was actually applied.
+    We surface in the report that no event filter was actually applied.
     """
 
     def __init__(self):
         super().__init__("event_scanner")
 
-    def get_risk_state(self, coin: str) -> Dict[str, Any]:
-        self._record("get_risk_state")
-        return {
-            "stubbed": True,
-            "block_new_entries": False,
-            "degrade": False,
-            "confidence_multiplier": 1.0,
-            "size_multiplier": 1.0,
-            "reasons": [],
-        }
+    def scan_events(self) -> None:
+        self._record("scan_events")
 
-    def has_blocking_event(self, *args: Any, **kwargs: Any) -> bool:
-        self._record("has_blocking_event")
-        return False
+    def get_risk_state(self) -> Dict[str, Any]:
+        self._record("get_risk_state")
+        return {"stubbed": True, "block_new_entries": False, "size_multiplier": 1.0, "reasons": []}
 
 
 # --- exchange aggregator -------------------------------------------
@@ -273,7 +234,6 @@ def all_stubs() -> Dict[str, _StubBase]:
     return {
         "polymarket": StubPolymarketScanner(),
         "options_scanner": StubOptionsFlowScanner(),
-        "macro_regime": StubMacroRegime(),
         "event_scanner": StubEventScanner(),
         "exchange_agg": StubExchangeAggregator(),
         "multi_scanner": StubMultiScanner(),

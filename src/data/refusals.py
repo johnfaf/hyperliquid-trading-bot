@@ -56,8 +56,6 @@ KNOWN = (
             r"regime disagreement|contra-regime|.*blocks (long|short)|cycle countertrend block"),
     Refusal("regime_pause", "Market phase does not suit",
             "This kind of strategy rests in the present kind of market.", MARKET, r"regime .*pauses"),
-    Refusal("macro_block", "Big economic news", "New trades wait while the wider markets are in turmoil.", MARKET,
-            r"macro regime blocks"),
     Refusal("event_risk", "News ahead", "Important news is out or due shortly.", MARKET, r"event risk"),
     Refusal("too_late", "Price already ran away",
             "The price is too far from its average to join the move now.", MARKET,

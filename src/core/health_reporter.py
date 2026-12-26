@@ -209,15 +209,7 @@ def write_health_report(
         _record_collection_failure("options_scanner", exc)
     try:
         if getattr(container, "event_scanner", None):
-            stats = container.event_scanner.get_stats()
-            pipeline["events"] = {
-                "upcoming": stats.get("upcoming_count", 0),
-                "recent": stats.get("recent_count", 0),
-                "incidents": stats.get("incident_count", 0),
-                "active": stats.get("active_count", 0),
-                "high_impact_next_24h": stats.get("high_impact_next_24h", 0),
-                "critical_incidents": stats.get("critical_incidents", 0),
-            }
+            pipeline["events"] = container.event_scanner.get_stats()
     except Exception as exc:
         _record_collection_failure("event_scanner", exc)
     try:

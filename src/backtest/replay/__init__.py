@@ -16,7 +16,7 @@ What lives here:
   - clock.ReplayClock: controllable wall clock, injected via SubsystemContainer
   - candle_oracle.CandleOracle: read-only candle DB with t-strict invariants
   - api_manager_shim.ReplayAPIManager: drop-in for src.core.api_manager
-  - stub_subsystems: null-objects for polymarket / options / macro / events
+  - stub_subsystems: null-objects for polymarket / options / events
   - strategy_seed: frozen strategy pool snapshot loader
   - harness.ReplayHarness: top-level orchestrator
 """

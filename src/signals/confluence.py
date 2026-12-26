@@ -13,8 +13,7 @@ from typing import Tuple
 
 # Context keys (besides the explicit TradeSignal booleans) that count as an
 # independent confirmation when truthy.
-_CONTEXT_CONFIRMATION_KEYS = ("regime_aligned", "cross_venue_confirmed",
-                              "liquidation_confirmed", "macro_aligned")
+_CONTEXT_CONFIRMATION_KEYS = ("regime_aligned", "cross_venue_confirmed")
 
 
 def _regime_aligned(signal, regime_data) -> bool:

@@ -73,7 +73,7 @@ def test_container_stubs_replace_data_source_slots(monkeypatch):
     ) as h:
         # Every overlay slot is a _StubBase instance, not whatever the
         # registry would have produced.
-        for slot in ("polymarket", "options_scanner", "macro_regime",
+        for slot in ("polymarket", "options_scanner",
                      "event_scanner", "exchange_agg", "multi_scanner",
                      "predictive_forecaster", "cross_venue_hedger"):
             sub = getattr(h.container, slot, None)

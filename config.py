@@ -347,12 +347,6 @@ RISK_POLICY_SHORT_CAUTION_BREAKEVEN_AT_R = float(
     os.environ.get("RISK_POLICY_SHORT_CAUTION_BREAKEVEN_AT_R", 0.65)
 )
 
-# ─── Macro Regime Overlay ────────────────────────────────────────
-# Protective regime that scrapes external macro sources and adjusts risk posture
-MACRO_REGIME_ENABLED = os.environ.get("MACRO_REGIME_ENABLED", "true").lower() in ("true", "1", "yes")
-MACRO_REGIME_REFRESH_SECONDS = int(os.environ.get("MACRO_REGIME_REFRESH_SECONDS", 900))
-MACRO_REGIME_BLOCK_AT_LEVEL = os.environ.get("MACRO_REGIME_BLOCK_AT_LEVEL", "extreme").strip()
-
 # ─── Trader Discovery ─────────────────────────────────────────
 # Maximum number of top traders to track at any time
 MAX_TRACKED_TRADERS = 2000  # Scan top 2000 — bots are skipped via DB, APIManager handles rate limits
@@ -2256,16 +2250,8 @@ POLYMARKET_TRADE_BACKFILL_LIMIT_PER_MARKET = int(
 OPTIONS_FLOW_ENABLED = os.environ.get("OPTIONS_FLOW_ENABLED", "true").lower() in ("true", "1", "yes")
 OPTIONS_FLOW_SCAN_INTERVAL = int(os.environ.get("OPTIONS_FLOW_SCAN_INTERVAL", 120))  # 2 minutes
 
-# ─── Structured Event Scanner ──────────────────────────────
+# ─── News calendar (US figures, Fed decisions, exchange outages) ───
 EVENT_SCANNER_ENABLED = os.environ.get("EVENT_SCANNER_ENABLED", "true").lower() in ("true", "1", "yes")
-EVENT_SCANNER_LOOKAHEAD_DAYS = int(os.environ.get("EVENT_SCANNER_LOOKAHEAD_DAYS", 14))
-EVENT_SCANNER_RECENT_HOURS = int(os.environ.get("EVENT_SCANNER_RECENT_HOURS", 72))
-EVENT_SCANNER_REFRESH_SECONDS = int(os.environ.get("EVENT_SCANNER_REFRESH_SECONDS", 900))
-EVENT_SCANNER_MAX_UPCOMING = int(os.environ.get("EVENT_SCANNER_MAX_UPCOMING", 12))
-EVENT_SCANNER_MAX_RECENT = int(os.environ.get("EVENT_SCANNER_MAX_RECENT", 12))
-EVENT_SCANNER_INCLUDE_MEDIUM = os.environ.get(
-    "EVENT_SCANNER_INCLUDE_MEDIUM", "true"
-).lower() in ("true", "1", "yes")
 EVENT_SCANNER_ENABLE_CRYPTO_INCIDENTS = os.environ.get(
     "EVENT_SCANNER_ENABLE_CRYPTO_INCIDENTS", "true"
 ).lower() in ("true", "1", "yes")
@@ -2274,9 +2260,6 @@ EVENT_RISK_BLOCK_MINUTES = int(os.environ.get("EVENT_RISK_BLOCK_MINUTES", 10))
 EVENT_RISK_COOLDOWN_MINUTES = int(os.environ.get("EVENT_RISK_COOLDOWN_MINUTES", 30))
 EVENT_RISK_DEGRADE_LOOKAHEAD_MINUTES = int(
     os.environ.get("EVENT_RISK_DEGRADE_LOOKAHEAD_MINUTES", 60)
-)
-EVENT_RISK_CONFIDENCE_MULTIPLIER = float(
-    os.environ.get("EVENT_RISK_CONFIDENCE_MULTIPLIER", 0.65)
 )
 EVENT_RISK_SIZE_MULTIPLIER = float(os.environ.get("EVENT_RISK_SIZE_MULTIPLIER", 0.60))
 
@@ -2406,15 +2389,9 @@ def _validate_config_bounds() -> None:
         ("RISK_POLICY_DEFAULT_BREAKEVEN_BUFFER_ROE_PCT", 0.0, 1.0, 0.005),
         ("RISK_POLICY_DEFAULT_TRAIL_AFTER_R", 0.0, 20.0, 1.35),
         ("RISK_POLICY_DEFAULT_TRAILING_DISTANCE_RATIO", 0.0, 5.0, 0.65),
-        ("EVENT_SCANNER_LOOKAHEAD_DAYS", 1, 90, 14),
-        ("EVENT_SCANNER_RECENT_HOURS", 1, 720, 72),
-        ("EVENT_SCANNER_REFRESH_SECONDS", 60, 86_400, 900),
-        ("EVENT_SCANNER_MAX_UPCOMING", 1, 200, 12),
-        ("EVENT_SCANNER_MAX_RECENT", 1, 200, 12),
         ("EVENT_RISK_BLOCK_MINUTES", 0, 1_440, 10),
         ("EVENT_RISK_COOLDOWN_MINUTES", 0, 1_440, 30),
         ("EVENT_RISK_DEGRADE_LOOKAHEAD_MINUTES", 0, 2_880, 60),
-        ("EVENT_RISK_CONFIDENCE_MULTIPLIER", 0.0, 1.0, 0.65),
         ("EVENT_RISK_SIZE_MULTIPLIER", 0.0, 1.0, 0.60),
         ("FORECASTER_EXTERNAL_DATA_TTL", 10, 86_400, 600),
         ("ARENA_CHAMPION_MIN_FITNESS", 0.0, 1.0, 0.15),
@@ -2542,7 +2519,6 @@ def _validate_config_bounds() -> None:
         ("READINESS_ALERT_COOLDOWN_S", 30, 86_400, 900),
         ("RUNTIME_CONFIG_POLL_SECONDS", 1, 3_600, 10),
         ("VAULT_KV_VERSION", 1, 2, 2),
-        ("MACRO_REGIME_REFRESH_SECONDS", 60, 86_400, 900),
     ]
     for name, min_value, max_value, fallback in rules:
         _validate_numeric_bounds(name, min_value, max_value, fallback)

@@ -16,7 +16,7 @@ bot saw real market state and made decisions that landed in the
 audit_trail. If the replay sees the same prices and stubs everything
 else neutrally, the decisions it makes should overlap meaningfully
 with the live ones -- though not 100% because the stubs flatten polymarket
-/ options / macro signals the live bot consulted.
+and options signals the live bot consulted.
 
 Usage:
     python scripts/replay_audit_diff.py \\
@@ -52,7 +52,6 @@ _SUBSYSTEM_REASON_HINTS = (
     ("poly", "polymarket"),
     ("options", "options_flow"),
     ("deribit", "options_flow"),
-    ("macro", "macro_regime"),
     ("event", "event_scanner"),
     ("calendar", "event_scanner"),
     ("regime", "regime_forecaster"),

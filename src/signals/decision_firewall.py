@@ -432,7 +432,6 @@ class DecisionFirewall:
             "rejected_source_cap": 0,
             "rejected_source_policy": 0,
             "rejected_drawdown": 0,
-            "rejected_macro_regime": 0,
             "rejected_exposure": 0,
             "rejected_funding": 0,
             "rejected_event_risk": 0,
@@ -1771,33 +1770,17 @@ class DecisionFirewall:
         if not self.event_risk_enabled or not self.event_scanner:
             return True, ""
 
-        try:
-            risk = self.event_scanner.get_risk_state(signal.coin)
-        except Exception as exc:
-            logger.debug("Event risk lookup failed for %s: %s", signal.coin, exc)
-            return True, ""
+        risk = self.event_scanner.get_risk_state()
+        reasons = "; ".join(risk["reasons"])
+        if risk["block_new_entries"]:
+            return False, f"Event risk: {reasons}"
 
-        reasons = "; ".join(risk.get("reasons", []) or [])
-        if risk.get("block_new_entries"):
-            return False, f"Event risk: {reasons or 'no new trades now'}"
-
-        if risk.get("degrade"):
-            conf_mult = float(risk.get("confidence_multiplier", 1.0) or 1.0)
-            size_mult = float(risk.get("size_multiplier", 1.0) or 1.0)
-            original_confidence = float(signal.confidence)
-            signal.confidence *= conf_mult
-            if size_mult < 1.0:
-                signal.position_pct *= size_mult
-                if signal.size > 0:
-                    signal.size *= size_mult
-            logger.warning(
-                "Event risk de-risking %s: confidence %.0f%% -> %.0f%%, size *= %.2f (%s)",
-                signal.coin,
-                original_confidence * 100,
-                signal.confidence * 100,
-                size_mult,
-                reasons or "scheduled event window",
-            )
+        size_mult = risk["size_multiplier"]
+        if size_mult < 1.0:
+            signal.position_pct *= size_mult
+            if signal.size > 0:
+                signal.size *= size_mult
+            logger.warning("Event risk: %s gets %.0f%% of its size (%s)", signal.coin, size_mult * 100, reasons)
         return True, ""
 
     def _apply_source_policy(
@@ -2623,18 +2606,6 @@ class DecisionFirewall:
                     signal.size *= size_mod
                 if getattr(signal, "position_pct", None):
                     signal.position_pct *= size_mod
-
-            # Apply macro regime confidence drag (protective overlay)
-            macro_conf_drag = float(regime_data.get("macro_confidence_drag", 0.0) or 0.0)
-            if macro_conf_drag < 0 and signal.confidence > 0:
-                signal.confidence = max(0.05, signal.confidence + macro_conf_drag)
-
-            # Block new entries if macro regime says so
-            if regime_data.get("macro_block_new_entries"):
-                macro_reasons = regime_data.get("macro_reasons", [])
-                reason_str = macro_reasons[0] if macro_reasons else "extreme macro risk"
-                return _reject("rejected_macro_regime",
-                              f"Macro regime blocks new entries: {reason_str}")
 
             countertrend_block_side = str(
                 regime_data.get("countertrend_block_side", "") or ""

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +14,7 @@ from src.core import clock_provider
 from src.core.cycles import trading_cycle as cycle
 from src.data import database as db
 from src.data.exchange_aggregator import ExchangeAggregator
+from src.signals import decision_firewall
 from src.signals.decision_firewall import DecisionFirewall
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal
 from src.trading.copy_trader import CopyTrader
@@ -108,18 +111,11 @@ def test_the_market_regime_reduces_a_direct_trade_once(paper):
     assert trade["size"] * trade["entry_price"] == pytest.approx(10_000 * 0.04 * 0.5)
 
 
-def test_every_refusal_is_counted(paper):
-    """A macro refusal raised a KeyError, so the direct routes reported a broken check instead."""
-    paper.setattr(config, "DATA_READINESS_GATE_ENABLED", False)
-    paper.setattr(config, "EV_GATE_ENABLED", False)
-    firewall = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False,
-                                 "block_unknown_sources": False, "max_signals_per_source_per_day": 0})
-    signal = TradeSignal(coin="BTC", side=SignalSide.LONG, confidence=0.8, source=SignalSource.STRATEGY,
-                         reason="test", strategy_type="momentum_long", entry_price=100.0)
-    regime = {"strategy_guidance": {}, "macro_block_new_entries": True, "macro_reasons": ["war"]}
-    assert firewall.validate(signal, regime_data=regime, open_positions=[]) == (
-        False, "Macro regime blocks new entries: war")
-    assert firewall.stats["rejected_macro_regime"] == 1
+def test_every_refusal_is_counted():
+    """One without a counter raised a KeyError, so the direct routes reported a broken check instead."""
+    source = Path(decision_firewall.__file__).read_text(encoding="utf-8")
+    named = set(re.findall(r'_reject\(\s*"(\w+)"', source))
+    assert len(named) > 20 and named <= set(DecisionFirewall({}).stats)
 
 
 def strategy(**kw):

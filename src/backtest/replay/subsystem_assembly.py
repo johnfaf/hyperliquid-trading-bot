@@ -3,7 +3,7 @@
 `subsystem_registry.build_subsystems(REPLAY_PROFILE)` instantiates the real
 post-signal decision pipeline (scorer + firewall + paper_trader + regime +
 sizing + calibration). After that returns, we overlay the stub subsystems
-on the container so the live data sources (polymarket, macro_regime, etc.)
+on the container so the live data sources (polymarket, options flow, etc.)
 are inert. The harness uses this instead of building a container itself --
 keeping all subsystem construction in one place.
 """
@@ -27,7 +27,6 @@ logger = logging.getLogger(__name__)
 _STUB_OVERLAY: Dict[str, str] = {
     "polymarket": "polymarket",
     "options_scanner": "options_scanner",
-    "macro_regime": "macro_regime",
     "event_scanner": "event_scanner",
     "exchange_agg": "exchange_agg",
     "multi_scanner": "multi_scanner",

@@ -2,7 +2,7 @@
 
 The api_manager_shim intercepts everything routed through `APIManager.post()`.
 But several modules in the codebase reach for `requests.get/post` directly:
-the macro scraper, polymarket clients, options flow, etc. Stubs handle those
+the news calendar, polymarket clients, options flow, etc. Stubs handle those
 at the subsystem level -- but the network sandbox is a belt-and-suspenders
 catch for any path we missed.
 

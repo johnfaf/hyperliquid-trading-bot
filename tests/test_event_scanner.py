@@ -1,291 +1,131 @@
+"""The news calendar reads the files as the offices really publish them, and only the firewall's clock decides."""
 from datetime import datetime, timedelta, timezone
-from email.utils import format_datetime
+import json
 
-from src.data.event_scanner import (
-    BEA_SCHEDULE_URL,
-    BLS_CALENDAR_ICS_URL,
-    BLS_LATEST_RSS_URL,
-    COINBASE_STATUS_INCIDENTS_URL,
-    ET_TZ,
-    FED_MONETARY_RSS_URL,
-    KRAKEN_STATUS_INCIDENTS_URL,
-    EventScanner,
-)
+import pytest
 
+from src.data import event_scanner
+from src.data.event_scanner import EventScanner
 
-def _future_et(days: int = 1, hour: int = 8, minute: int = 30) -> datetime:
-    base = datetime.now(ET_TZ) + timedelta(days=days)
-    return base.replace(hour=hour, minute=minute, second=0, microsecond=0)
-
-
-def test_parse_bls_calendar_extracts_core_releases_only():
-    scanner = EventScanner({"lookahead_days": 30})
-    cpi_dt = _future_et(days=2)
-    misc_dt = _future_et(days=3, hour=13)
-    ics = f"""BEGIN:VCALENDAR
-BEGIN:VEVENT
-DTSTART;TZID=America/New_York:{cpi_dt.strftime('%Y%m%dT%H%M')}
-SUMMARY:Consumer Price Index
-DESCRIPTION:CPI release
-END:VEVENT
-BEGIN:VEVENT
-DTSTART;TZID=America/New_York:{misc_dt.strftime('%Y%m%dT%H%M')}
-SUMMARY:Regional office hours
-DESCRIPTION:Not a core macro release
-END:VEVENT
-END:VCALENDAR
+# Cut from the real files of 26 December 2026.
+JOBS = """BEGIN:VCALENDAR\r
+X-WR-TIMEZONE:US-Eastern\r
+BEGIN:VTIMEZONE\r
+DTSTART:20070311T020000\r
+END:VTIMEZONE\r
+BEGIN:VEVENT\r
+UID:f65741ec-4080-474c-b2e3-1349fe430963\r
+DTSTART;TZID=US-Eastern:20261204T083000\r
+DURATION:PT0M\r
+SUMMARY:Employment Situation\r
+LOCATION:Washington\\, DC\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+DTSTART;TZID=US-Eastern:20260714T083000\r
+SUMMARY:Consumer Price Index\r
+END:VEVENT\r
+BEGIN:VEVENT\r
+DTSTART;TZID=US-Eastern:20261230T100000\r
+SUMMARY:Metropolitan Area Employment and Unemployment (Monthly)\r
+END:VEVENT\r
+END:VCALENDAR\r
 """
-
-    events = scanner._parse_bls_calendar(ics)
-
-    assert len(events) == 1
-    assert events[0]["source"] == "BLS"
-    assert events[0]["category"] == "inflation"
-    assert events[0]["severity"] == "critical"
-    assert events[0]["status"] == "upcoming"
-
-
-def test_parse_bea_schedule_extracts_release_rows():
-    scanner = EventScanner({"lookahead_days": 30})
-    bea_dt = _future_et(days=4)
-    extra_dt = bea_dt + timedelta(days=1)
-    html = f"""
-    <html><body>
-    <h1>Year {bea_dt.year} Release Schedule</h1>
-    <div>{bea_dt.strftime('%B')} {bea_dt.day}</div>
-    <div>{bea_dt.strftime('%I:%M %p').lstrip('0')}</div>
-    <div>News</div>
-    <div>Gross Domestic Product</div>
-    <div>{extra_dt.strftime('%B')} {extra_dt.day}</div>
-    <div>08:30 AM</div>
-    <div>News</div>
-    <div>Regional photography update</div>
-    </body></html>
-    """
-
-    events = scanner._parse_bea_schedule(html)
-
-    assert len(events) == 1
-    assert events[0]["source"] == "BEA"
-    assert events[0]["category"] == "growth"
-    assert events[0]["title"] == "Gross Domestic Product"
+FED = "\ufeff" + json.dumps({"events": [
+    {"description": "Supervision and Regulation", "title": "Panel Discussion", "time": "11:00 a.m.", "month": "2026-12", "days": "18", "type": "Speeches"},
+    {"description": "Meeting of December 12-13", "title": "FOMC Meeting", "time": "2:00 p.m.", "month": "", "days": "3", "type": "events"},
+    {"description": "Two-day meeting, December 8 - 9", "title": "FOMC Meeting", "time": "2:00 p.m.", "month": "2026-12", "days": "9", "type": "FOMC"},
+    {"title": "FOMC Press Conference", "time": "2:30 p.m.", "month": "2026-12", "days": "9", "type": "FOMC"},
+]})
+OUTAGES = json.dumps({"incidents": [
+    {"name": "Paused Sends/Receives - Cosmos (ATOM)", "impact": "major"},
+    {"name": "Trading is down", "impact": "critical"},
+]})
+QUIET = json.dumps({"incidents": []})
 
 
-def test_scan_events_combines_upcoming_and_recent_sources(monkeypatch):
-    scanner = EventScanner(
-        {
-            "lookahead_days": 30,
-            "recent_hours": 96,
-            "max_upcoming": 10,
-            "max_recent": 10,
-        }
-    )
-    cpi_dt = datetime.now(ET_TZ) + timedelta(hours=6)
-    cpi_dt = cpi_dt.replace(second=0, microsecond=0)
-    gdp_dt = _future_et(days=2)
-    recent_pub = format_datetime(datetime.now(timezone.utc) - timedelta(hours=2))
+class Pages:
+    """Answers like the web, and counts how often it is asked."""
 
-    ics = f"""BEGIN:VCALENDAR
-BEGIN:VEVENT
-DTSTART;TZID=America/New_York:{cpi_dt.strftime('%Y%m%dT%H%M')}
-SUMMARY:Consumer Price Index
-DESCRIPTION:CPI release
-END:VEVENT
-END:VCALENDAR
-"""
-    bea_html = f"""
-    <html><body>
-    <h1>Year {gdp_dt.year} Release Schedule</h1>
-    <div>{gdp_dt.strftime('%B')} {gdp_dt.day}</div>
-    <div>{gdp_dt.strftime('%I:%M %p').lstrip('0')}</div>
-    <div>News</div>
-    <div>Gross Domestic Product</div>
-    </body></html>
-    """
-    bls_rss = f"""<?xml version="1.0"?>
-    <rss><channel>
-      <item>
-        <title>Producer Price Index</title>
-        <link>https://www.bls.gov/example</link>
-        <pubDate>{recent_pub}</pubDate>
-        <description>PPI release</description>
-      </item>
-    </channel></rss>
-    """
-    fed_rss = f"""<?xml version="1.0"?>
-    <rss><channel>
-      <item>
-        <title>Statement from the Federal Open Market Committee</title>
-        <link>https://www.federalreserve.gov/example</link>
-        <pubDate>{recent_pub}</pubDate>
-        <description>Monetary policy decision</description>
-      </item>
-    </channel></rss>
-    """
+    def __init__(self, scanner, **pages):
+        self.pages, self.asked = pages, []
+        scanner.session.get = self.get
 
-    payloads = {
-        BLS_CALENDAR_ICS_URL: ics,
-        BEA_SCHEDULE_URL: bea_html,
-        BLS_LATEST_RSS_URL: bls_rss,
-        FED_MONETARY_RSS_URL: fed_rss,
-    }
-    monkeypatch.setattr(scanner, "_fetch_text", lambda url: payloads.get(url))
+    def get(self, address, timeout):
+        name = next(name for name in self.pages if name in address)
+        self.asked.append(name)
+        page = self.pages[name]
+        if page is None:
+            raise event_scanner.requests.ConnectionError("no answer")
 
-    snapshot = scanner.scan_events(force=True)
-
-    assert snapshot["summary"]["sources_ok"] == 4
-    assert snapshot["summary"]["upcoming_count"] == 2
-    assert snapshot["summary"]["recent_count"] == 2
-    assert snapshot["summary"]["high_impact_next_24h"] >= 1
-    assert snapshot["upcoming"][0]["title"] == "Consumer Price Index"
-    assert any(event["source"] == "Federal Reserve" for event in snapshot["recent"])
+        class Answer:
+            content = page.encode()
+            raise_for_status = staticmethod(lambda: None)
+        return Answer
 
 
-def test_scan_events_uses_cache_until_refresh(monkeypatch):
-    scanner = EventScanner({"refresh_seconds": 3600})
-    calls = {"n": 0}
-    cpi_dt = _future_et(days=1)
-    ics = f"""BEGIN:VCALENDAR
-BEGIN:VEVENT
-DTSTART;TZID=America/New_York:{cpi_dt.strftime('%Y%m%dT%H%M')}
-SUMMARY:Consumer Price Index
-END:VEVENT
-END:VCALENDAR
-"""
-
-    def _fake_fetch(url: str):
-        calls["n"] += 1
-        if url == BLS_CALENDAR_ICS_URL:
-            return ics
-        return None
-
-    monkeypatch.setattr(scanner, "_fetch_text", _fake_fetch)
-
-    first = scanner.scan_events(force=True)
-    second = scanner.scan_events(force=False)
-
-    assert first["summary"]["upcoming_count"] == 1
-    assert second["summary"]["upcoming_count"] == 1
-    assert calls["n"] == 8
+def at(text):
+    return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
 
 
-def test_parse_statuspage_feed_extracts_crypto_incident():
+def test_reads_the_published_files():
+    assert [(when.astimezone(timezone.utc), what) for when, what in event_scanner.figures(JOBS)] == [
+        (at("2026-12-04T13:30"), "Employment Situation"), (at("2026-07-14T12:30"), "Consumer Price Index")]
+    assert [(when.astimezone(timezone.utc), what) for when, what in event_scanner.decisions(FED)] == [
+        (at("2026-12-09T19:00"), "FOMC Meeting"), (at("2026-12-09T19:30"), "FOMC Press Conference")]
+    assert list(event_scanner.outages(OUTAGES)) == [(None, "Trading is down")]
+
+
+@pytest.mark.parametrize("now, waits, size", [
+    ("2026-12-04T12:20", False, 1.0),    # more than an hour ahead
+    ("2026-12-04T12:45", False, 0.6),    # within the hour before
+    ("2026-12-04T13:20", True, 1.0),     # ten minutes before
+    ("2026-12-04T13:59", True, 1.0),     # half an hour after
+    ("2026-12-04T14:05", False, 1.0),
+    ("2026-12-09T19:58", True, 1.0),     # the press conference goes on after the decision
+])
+def test_new_trades_wait_only_around_the_dates(now, waits, size):
     scanner = EventScanner()
-    recent_started = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-    payload = """
-    {
-      "incidents": [
-        {
-          "name": "API and trading degraded for BTC-USD",
-          "status": "identified",
-          "impact": "major",
-          "shortlink": "https://status.example/inc",
-          "started_at": "%s",
-          "incident_updates": [
-            {"body": "BTC trading and API latency are elevated"}
-          ],
-          "components": [
-            {"name": "BTC Trading"}
-          ]
-        }
-      ]
-    }
-    """ % recent_started
-
-    incidents = scanner._parse_statuspage_feed(payload, "Coinbase Status", "incidents")
-
-    assert len(incidents) == 1
-    assert incidents[0]["event_kind"] == "incident"
-    assert incidents[0]["severity"] == "high"
-    assert "BTC" in incidents[0]["assets"]
+    Pages(scanner, bls=JOBS, federalreserve=FED, coinbase=QUIET, kraken=QUIET)
+    scanner.scan_events(at("2026-12-01T00:00"))
+    state = scanner.get_risk_state(at(now))
+    assert (state["block_new_entries"], state["size_multiplier"]) == (waits, size)
+    assert bool(state["reasons"]) == (waits or size < 1)
 
 
-def test_macro_event_asset_inference_does_not_broadcast_specific_coin():
-    scanner = EventScanner({"recent_hours": 96})
-    recent_pub = format_datetime(datetime.now(timezone.utc) - timedelta(hours=2))
-    rss = f"""<?xml version="1.0"?>
-    <rss><channel>
-      <item>
-        <title>USDC depeg risk update</title>
-        <link>https://example.com/usdc</link>
-        <pubDate>{recent_pub}</pubDate>
-        <description>USDC liquidity conditions are stressed</description>
-      </item>
-    </channel></rss>
-    """
-
-    events = scanner._parse_rss_feed(rss, "Federal Reserve")
-
-    assert len(events) == 1
-    assert events[0]["assets"] == ["USDC"]
+def test_an_outage_counts_until_it_is_over():
+    scanner, now = EventScanner(), at("2026-12-20T00:00")
+    pages = Pages(scanner, bls=JOBS, federalreserve=FED, coinbase=OUTAGES, kraken=QUIET)
+    scanner.scan_events(now)
+    assert scanner.get_risk_state(now)["reasons"] == ["Outage at Coinbase: Trading is down"]
+    pages.pages["coinbase"] = QUIET
+    scanner.scan_events(now + timedelta(minutes=16))
+    assert not scanner.get_risk_state(now)["block_new_entries"]
 
 
-def test_parse_rss_feed_accepts_utf8_bom():
-    scanner = EventScanner({"recent_hours": 96})
-    recent_pub = format_datetime(datetime.now(timezone.utc) - timedelta(hours=2))
-    rss = f"\ufeff<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss><channel><item><title>Statement from the Federal Open Market Committee</title><link>https://www.federalreserve.gov/example</link><pubDate>{recent_pub}</pubDate><description>Monetary policy decision</description></item></channel></rss>"
-
-    events = scanner._parse_rss_feed(rss, "Federal Reserve")
-
-    assert len(events) == 1
-    assert events[0]["source"] == "Federal Reserve"
-    assert events[0]["severity"] == "critical"
+def test_asks_calendars_twice_a_day_and_status_pages_every_quarter_of_an_hour():
+    scanner, now = EventScanner(), at("2026-12-20T00:00")
+    pages = Pages(scanner, bls=JOBS, federalreserve=FED, coinbase=QUIET, kraken=QUIET)
+    for minutes in (0, 5, 15, 30, 721):
+        scanner.scan_events(now + timedelta(minutes=minutes))
+    assert {name: pages.asked.count(name) for name in pages.pages} == {"bls": 2, "federalreserve": 2, "coinbase": 4, "kraken": 4}
 
 
-def test_parse_rss_feed_accepts_misdecoded_utf8_bom():
-    scanner = EventScanner({"recent_hours": 96})
-    recent_pub = format_datetime(datetime.now(timezone.utc) - timedelta(hours=2))
-    rss = f"ï»¿<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss><channel><item><title>Statement from the Federal Open Market Committee</title><link>https://www.federalreserve.gov/example</link><pubDate>{recent_pub}</pubDate><description>Monetary policy decision</description></item></channel></rss>"
+@pytest.mark.parametrize("broken", [None, "<html>Access denied</html>", "BEGIN:VEVENT\nDTSTART:soon\nSUMMARY:Consumer Price Index\n"])
+def test_a_page_that_cannot_be_read_is_reported_and_keeps_its_old_dates(broken):
+    scanner = EventScanner()
+    pages = Pages(scanner, bls=JOBS, federalreserve=FED, coinbase=QUIET, kraken=QUIET)
+    scanner.scan_events(at("2026-12-04T00:00"))
+    pages.pages["bls"] = broken
+    scanner.scan_events(at("2026-12-04T13:25"))
+    stats = scanner.get_stats(at("2026-12-04T13:25"))
+    assert [name for name, source in stats["sources"].items() if not source["ok"]] == ["US jobs and inflation dates"]
+    assert stats["next"] == {"at": "2026-12-04T13:30:00+00:00", "what": "Employment Situation"}
+    assert scanner.get_risk_state(at("2026-12-04T13:25"))["block_new_entries"]
 
-    events = scanner._parse_rss_feed(rss, "Federal Reserve")
 
-    assert len(events) == 1
-    assert events[0]["source"] == "Federal Reserve"
-    assert events[0]["severity"] == "critical"
-
-
-def test_get_risk_state_blocks_on_imminent_event_and_incident(monkeypatch):
-    scanner = EventScanner(
-        {
-            "event_risk_block_minutes": 15,
-            "event_risk_degrade_lookahead_minutes": 60,
-            "event_risk_cooldown_minutes": 30,
-        }
-    )
-    cpi_dt = datetime.now(ET_TZ) + timedelta(minutes=5)
-    cpi_dt = cpi_dt.replace(second=0, microsecond=0)
-    recent_started = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
-    ics = f"""BEGIN:VCALENDAR
-BEGIN:VEVENT
-DTSTART;TZID=America/New_York:{cpi_dt.strftime('%Y%m%dT%H%M')}
-SUMMARY:Consumer Price Index
-END:VEVENT
-END:VCALENDAR
-"""
-    incident_payload = """
-    {
-      "incidents": [
-        {
-          "name": "ETH trading degraded",
-          "status": "identified",
-          "impact": "major",
-          "started_at": "%s",
-          "incident_updates": [{"body": "ETH order entry degraded"}],
-          "components": [{"name": "ETH Trading"}]
-        }
-      ]
-    }
-    """ % recent_started
-
-    payloads = {
-        BLS_CALENDAR_ICS_URL: ics,
-        COINBASE_STATUS_INCIDENTS_URL: incident_payload,
-        KRAKEN_STATUS_INCIDENTS_URL: '{"incidents":[]}',
-    }
-    monkeypatch.setattr(scanner, "_fetch_text", lambda url: payloads.get(url))
-
-    scanner.scan_events(force=True)
-    eth_risk = scanner.get_risk_state("ETH")
-
-    assert eth_risk["block_new_entries"] is True
-    assert eth_risk["incident_count"] >= 1
+def test_asking_for_the_risk_never_opens_a_page():
+    scanner = EventScanner()
+    pages = Pages(scanner)
+    assert scanner.get_risk_state() == {"block_new_entries": False, "reasons": [], "size_multiplier": 1.0}
+    assert scanner.get_stats() == {"next": None, "outages": [], "sources": {}}
+    assert pages.asked == []
