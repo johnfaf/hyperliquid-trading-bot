@@ -32,7 +32,7 @@ The signal pipeline is deliberately aggressive: of the ~900 strategies generated
 
 ## Crash Buyer
 
-The one strategy here that passes the [strategy check](docs/strategy-check.md): it buys market-wide crashes and sells a day later. It trades on paper, or with play money on Hyperliquid's test network, and runs alone in a small container.
+The one strategy here that passes the [strategy check](docs/strategy-check.md): it buys market-wide crashes and sells a day later. It trades on paper, or with play money on Hyperliquid's test network, and runs alone in a small container. [Real money](docs/crash-buyer.md#real-money) is locked until those two have shown enough.
 
 - [How it works, how it was tested, and how to run it](docs/crash-buyer.md)
 - [Its email alarm](docs/crash-buyer.md#email-alarm): how to set it up, and **what to do when you get one**
@@ -124,7 +124,9 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── paper_trader.py          # Paper trading (firewall + slippage)
 │   │   ├── copy_trader.py           # Copy trading engine
 │   │   ├── crash_buyer.py           # Paper account that buys market-wide crashes
-│   │   ├── crash_orders.py          # The same with orders on Hyperliquid's test network (play money)
+│   │   ├── crash_orders.py          # The same with orders on Hyperliquid
+│   │   ├── hyperliquid_account.py   # The account those orders go to: testnet.py (play money) or real_money.py
+│   │   ├── crash_lock.py            # When it may use real money
 │   │   ├── crash_alarm.py           # Sends an email, through Healthchecks.io, when the crash buyer stops
 │   │   ├── polymarket_rewards.py    # Practice account that earns Polymarket's rewards
 │   │   ├── live_trader.py           # Live execution (agent-wallet signing)
@@ -199,6 +201,7 @@ python -m scripts.crash_buyer status
 python -m scripts.crash_buyer run
 python -m scripts.crash_buyer alarm                # Get an email when it stops
 python -m scripts.crash_buyer run --test-orders    # Real orders with play money, after test-setup and test-drill
+python -m scripts.crash_buyer real-check           # What real money is still waiting for
 
 # Polymarket's rewards for resting offers, with practice money. Runs inside the bot. See docs/polymarket-rewards.md
 python -m scripts.polymarket_rewards status

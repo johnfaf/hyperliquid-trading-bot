@@ -2,7 +2,7 @@
 FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 WORKDIR /app
 COPY requirements.lock ./
-# Paper trading needs numpy and requests; test orders are signed with eth-account and msgpack.  The rest is what
+# Paper trading needs numpy and requests; orders are signed with eth-account and msgpack.  The rest is what
 # those four need.  Versions and checksums come from requirements.lock.
 RUN python -c "import re; want = set('annotated-types bitarray certifi charset-normalizer ckzg cytoolz eth-abi eth-account \
     eth-hash eth-keyfile eth-keys eth-rlp eth-typing eth-utils hexbytes idna msgpack numpy parsimonious pycryptodome pydantic \
@@ -14,6 +14,6 @@ COPY config.py ./
 COPY src ./src
 COPY scripts ./scripts
 ENV HL_BOT_DB=/data/bot.db HOME=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHON_DOTENV_DISABLED=1
-RUN python -c "import scripts.crash_buyer, src.trading.crash_orders"
+RUN python -c "import scripts.crash_buyer, src.trading.crash_orders, src.trading.testnet, src.trading.real_money"
 USER 10001:10001
 CMD ["python", "-m", "scripts.crash_buyer", "run"]

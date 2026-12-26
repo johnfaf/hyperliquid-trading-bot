@@ -1,4 +1,5 @@
-"""The crash buyer with orders on Hyperliquid's test network, instead of simulated fills.  Play money only.
+"""The crash buyer with orders on an exchange instead of simulated fills: with play money on Hyperliquid's test
+network (testnet.py), or with real money behind a lock (real_money.py).
 
 It watches the real market and uses the rule, sizes and bookkeeping of crash_buyer.py.  What differs is
 that buying and selling can go wrong halfway:
@@ -8,7 +9,8 @@ that buying and selling can go wrong halfway:
   counts as never arrived only when the exchange, by its own clock, can no longer accept it;
 * quantities, prices and fees come from the exchange's list of fills, and are saved together with the
   trade they open or close;
-* once an hour the positions are compared with the exchange's.
+* once an hour the positions are compared with the exchange's;
+* it never holds more than the money in the account can carry, as its owner may have taken some out.
 """
 from __future__ import annotations
 
@@ -24,13 +26,15 @@ from src.backtest.simulator import DAY_MS, HOUR_MS
 from src.data import hyperliquid_client
 from src.signals import crash_dips
 from src.trading.crash_buyer import MINUTE_MS, SLOW_MS, CrashBuyer
-from src.trading.testnet import VALID_MS, Lost, Refused, Testnet, total
+from src.trading.hyperliquid_account import VALID_MS, HyperliquidAccount, Lost, Refused, total
 
 logger = logging.getLogger(__name__)
 
 BUY_ROOM = 0.01        # Pay at most this much above the best offer, or buy less
 SELL_ROOM = 0.03       # Accept at most this much below the best bid; the rest is tried again
 GRACE_MS = 60_000      # After an order's expiry and this wait, what the exchange says about it is final
+CARRY = 1.5            # Hold at most this many times the money in the account: prices must then fall by another 60%
+                       # before the exchange closes anything.  With all its money there, it holds half of it at most
 _ORDERS = """
 CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY, coin TEXT NOT NULL, buy INTEGER NOT NULL, trade INTEGER, quantity REAL NOT NULL,
@@ -43,17 +47,15 @@ CREATE TABLE IF NOT EXISTS outside_sales (tid INTEGER PRIMARY KEY);   -- Already
 """
 
 
-class TestnetBuyer(CrashBuyer):
-    __test__ = False   # Not a pytest class
-    money = "test network"
-
-    def __init__(self, path: Path, venue: Testnet, balance: float = 1_000.0,
+class OrderBuyer(CrashBuyer):
+    def __init__(self, path: Path, venue: HyperliquidAccount, balance: float = 1_000.0,
                  rule: crash_dips.Rule = crash_dips.Rule(), feed: Any = hyperliquid_client):
         super().__init__(path, balance, rule, feed)
-        self.venue = venue
+        self.venue, self.money = venue, venue.money
         self._mids: Dict[str, float] = {}
-        self._heard_ms = self._checked_ms   # When the test network last answered
-        self._key_due_ms, self._bad_key = 0, ""   # When to look at the key again, and what was wrong with it
+        self._heard_ms = self._checked_ms         # When the exchange last answered
+        self._look_ms, self._unfit = 0, ""        # When to look at the account and its key again, and what was wrong
+        self._backing = 0, 0.0                    # The money in the account, and in which check that was
         with closing(self._connect()) as db, db:
             db.executescript(_ORDERS)
 
@@ -63,9 +65,9 @@ class TestnetBuyer(CrashBuyer):
             missing = [coin for coin in self.coins if coin not in self.venue.markets()]
         except Lost:
             return
-        logger.info("Crash buyer: not on the test network, so skipped there: %s", ", ".join(missing) or "none")
+        logger.info("Crash buyer: coins that %s does not have: %s", self.venue.name, ", ".join(missing) or "none")
 
-    # ── What the paper account gets from the real market comes from the test network here ──
+    # ── What the paper account gets from the real market comes from the account's own exchange here ──
 
     def _contexts(self) -> Dict[str, Dict[str, Any]]:
         try:
@@ -81,7 +83,7 @@ class TestnetBuyer(CrashBuyer):
             return [], []
 
     def _settle(self, db: sqlite3.Connection, now: int, prices: Dict[str, float]) -> Dict[str, float]:
-        """Find out what became of every order without a clear answer; return the test network's prices."""
+        """Find out what became of every order without a clear answer; return the exchange's prices."""
         for order in db.execute("SELECT * FROM orders WHERE state = 'sent' ORDER BY sent_ms").fetchall():
             try:
                 found = self.venue.find(order["id"])
@@ -111,7 +113,13 @@ class TestnetBuyer(CrashBuyer):
         if db.execute("SELECT 1 FROM orders WHERE coin = ? AND state = 'sent'", (coin,)).fetchone():
             return True   # Its fate is unknown, so it may be held already.
         try:
+            if why := self.venue.locked():
+                logger.warning("Crash buyer: not buying %s. Locked: %s", coin, why)
+                return False
             tradable = coin in self.venue.markets()
+            if tradable and not self._can_carry(db, dollars, now, prices):
+                logger.warning("Crash buyer: not buying %s, there is too little money in the account", coin)
+                return False
         except Lost:
             return False
         asks = self._book(coin)[1] if tradable and coin in prices else []
@@ -120,6 +128,13 @@ class TestnetBuyer(CrashBuyer):
         best = float(asks[0]["px"])
         quantity = self.venue.lots(coin, dollars / best)
         return self._send(db, coin, quantity, best * (1 + BUY_ROOM), prices[coin], now, dips=dips)
+
+    def _can_carry(self, db: sqlite3.Connection, dollars: float, now: int, prices: Dict[str, float]) -> bool:
+        if self._backing[0] != now:
+            self._backing = now, self.venue.dollars()
+        held = sum(t["quantity"] * prices.get(t["coin"], t["entry"]) for t in self._open(db))
+        unknown = db.execute("SELECT TOTAL(quantity * price_limit) FROM orders WHERE buy AND state = 'sent'").fetchone()[0]
+        return held + unknown + dollars <= CARRY * self._backing[1]
 
     def _sell(self, db: sqlite3.Connection, trade: sqlite3.Row, now: int, prices: Dict[str, float]) -> None:
         coin = trade["coin"]
@@ -194,18 +209,24 @@ class TestnetBuyer(CrashBuyer):
     def _report(self, now: int) -> Tuple[str, str]:
         trouble, held = super()._report(now)
         if now > self._heard_ms + SLOW_MS:
-            return trouble or "the test network does not answer", held
-        if self._bad_key or now >= self._key_due_ms:   # A key stops working after half a year at most
-            self._key_due_ms = now + HOUR_MS
+            return trouble or f"{self.venue.name} does not answer", held
+        if now >= self._look_ms:   # Not every minute, as the exchange allows only so many of these questions
             try:
-                self.venue.check_key()
-                self._bad_key = ""
+                self.venue.check_key()   # A key stops working after half a year at most
+                self._unfit = self.venue.trouble(self._most() / CARRY)
             except Lost:
                 pass
             except ValueError as exc:
                 logger.warning("Crash buyer: it cannot trade: %s", exc)
-                self._bad_key = "the key of its API wallet no longer works"
-        return trouble or self._bad_key, held
+                self._unfit = "the key of its API wallet no longer works"
+            self._look_ms = now + (5 * MINUTE_MS if self._unfit else HOUR_MS)
+        return trouble or self._unfit, held
+
+    def _most(self) -> float:
+        """The most it may hold at once, in dollars."""
+        with closing(self._connect()) as db:
+            account = db.execute("SELECT * FROM account").fetchone()
+        return account["value"] * account["size"] * self.rule.fraction * self.rule.coins
 
     def _compare(self, db: sqlite3.Connection, now: int, prices: Dict[str, float]) -> None:
         """Close in the books what was sold outside the bot, by hand or by the exchange."""
@@ -271,8 +292,12 @@ class _MadeUpCrash:
                 for t in range(start_time - start_time % step, end_time or start_time + HOUR_MS, step)]
 
 
-def drill(venue: Testnet, path: Path, coins: int, wait: Callable[[float], None], say: Callable[[str], None] = print) -> bool:
-    """Fake a crash: buy, restart, sell, and compare every step with the exchange.  Takes about a minute."""
+def drill(venue: HyperliquidAccount, path: Path, coins: int, wait: Callable[[float], None], say: Callable[[str], None] = print,
+          dollars: float = 25.0) -> bool:
+    """Fake a crash: buy each coin for ``dollars``, restart, sell, and compare every step with the exchange.
+
+    Takes about a minute.
+    """
     checks: List[Tuple[str, bool]] = []
 
     def check(what: str, passed: bool) -> None:
@@ -289,7 +314,7 @@ def drill(venue: Testnet, path: Path, coins: int, wait: Callable[[float], None],
         return question(*about)
 
     if ask(venue.positions):
-        raise ValueError("the test account already holds something; close it first, so that the drill can be checked")
+        raise ValueError("the account already holds something; close it first, so that the drill can be checked")
     began, busiest, tradable = ask(venue.clock), ask(venue.get_asset_contexts), ask(venue.markets)
     names = ["BTC", *(c for c in sorted(busiest, key=lambda c: -busiest[c]["day_volume"])
                       if c in tradable and c not in {"BTC", *crash_dips.NOT_CRYPTO})][:coins]
@@ -297,10 +322,10 @@ def drill(venue: Testnet, path: Path, coins: int, wait: Callable[[float], None],
     rule = crash_dips.Rule(hold_ms=60 * MINUTE_MS)
     clock = (began // DAY_MS * DAY_MS) + 12 * HOUR_MS          # A made-up clock too, away from the change of day
 
-    def start() -> TestnetBuyer:
-        return TestnetBuyer(path, venue, rule=rule, feed=feed)
+    def start() -> OrderBuyer:
+        return OrderBuyer(path, venue, dollars / rule.fraction, rule, feed)
 
-    def minutes(buyer: TestnetBuyer, count: int, until: Optional[Callable[[], bool]] = None) -> None:
+    def minutes(buyer: OrderBuyer, count: int, until: Optional[Callable[[], bool]] = None) -> None:
         """Let made-up minutes pass, with a real pause while something is not done yet."""
         nonlocal clock
         for _ in range(count):
@@ -323,7 +348,7 @@ def drill(venue: Testnet, path: Path, coins: int, wait: Callable[[float], None],
     def settled() -> bool:
         return not rows("SELECT 1 FROM orders WHERE state = 'sent'")
 
-    def crash(buyer: TestnetBuyer, count: int, until: Optional[Callable[[], bool]] = None) -> None:
+    def crash(buyer: OrderBuyer, count: int, until: Optional[Callable[[], bool]] = None) -> None:
         """Let it crash for a while, and then wait until every order's fate is known."""
         feed.crashed = True
         minutes(buyer, count, until)
@@ -354,7 +379,7 @@ def drill(venue: Testnet, path: Path, coins: int, wait: Callable[[float], None],
     check("everything was sold again", not books() and not left)
 
     paid = sum((-1 if f["side"] == "B" else 1) * float(f["sz"]) * float(f["px"]) - float(f["fee"])
-               for f in ask(venue.fills, began - MINUTE_MS))
+               for f in ask(venue.fills, began))
     booked = sum(t["net"] + t["funding"] for t in rows("SELECT * FROM trades WHERE closed_ms IS NOT NULL"))
     check(f"the result in the books (${booked:+.4f}) is the exchange's (${paid:+.4f})", abs(paid - booked) < 1e-6)
     refused = rows("SELECT coin, note FROM orders WHERE state = 'refused'")
@@ -362,7 +387,7 @@ def drill(venue: Testnet, path: Path, coins: int, wait: Callable[[float], None],
         say(f"        traded nothing: {order['coin']}, {order['note']}")
     passed = all(ok for _, ok in checks)
     if left:
-        say(f"  Still held on the test network: {left}. Close it there by hand before the next drill.")
+        say(f"  Still held on {venue.name}: {left}. Close it there by hand before the next drill.")
     say(f"DRILL {'PASSED' if passed else 'FAILED'}: {len(rows('SELECT 1 FROM orders'))} orders, {len(refused)} traded nothing, "
-        f"cost ${-paid:.2f} of play money")
+        f"cost ${-paid:.2f} of {venue.money}")
     return passed
