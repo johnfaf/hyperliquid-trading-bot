@@ -16,7 +16,7 @@ from scripts import crash_buyer as command
 from scripts import strategy_check
 from src.backtest.simulator import DAY_MS, HOUR_MS
 from src.signals.crash_dips import Rule, dips, most_traded, normal_move, orders
-from src.trading import crash_alarm
+from src.trading import crash_alarm, crash_report
 from src.trading.crash_buyer import CrashBuyer, path_for, status, take
 
 MINUTE = 60_000
@@ -666,6 +666,52 @@ def test_status_says_whether_the_alarm_works(watched, service, exchange, monkeyp
     assert "NOT RUNNING" in late and "Email alarm: on" in late
     file.unlink()
     assert f"Email alarm: off. How to set it up: {crash_alarm.GUIDE}" in shown(now)
+
+
+class Rounds:
+    """Stops the program after some rounds instead of waiting for a signal.  Each takes half a minute."""
+
+    def __init__(self, count, monkeypatch):
+        self.left, self.now = count, 1_000.0
+        monkeypatch.setattr(command.threading, "Event", lambda: self)
+        monkeypatch.setattr(command.signal, "signal", lambda *_: None)
+        monkeypatch.setattr(command.time, "monotonic", lambda: self.now)
+
+    def wait(self, _seconds):
+        self.left, self.now = self.left - 1, self.now + 30
+        return self.left < 0
+
+
+def test_the_dashboard_hears_how_it_goes_but_no_secret(open_account, exchange, tmp_path, monkeypatch):
+    buyer, now = open_account()
+    crash(exchange)
+    now = run(buyer, now, 1)
+    crash_alarm.file_for(buyer.path).write_text(ADDRESS)
+    folder, writes, write = tmp_path / "shown", [], crash_report.write
+    folder.mkdir()
+    monkeypatch.setenv("CRASH_BUYER_STATUS_DIR", str(folder))
+    monkeypatch.setattr(command, "CrashBuyer", lambda *_: SimpleNamespace(tick=lambda: None, money="paper", path=buyer.path))
+    monkeypatch.setattr(command.time, "time", lambda: now / 1000)
+    monkeypatch.setattr(crash_report, "write", lambda *a: (writes.append(a), write(*a)))
+    Rounds(5, monkeypatch)
+    assert command.main(["run", "--file", str(buyer.path)]) == 0
+    assert len(writes) == 3 and [f.name for f in folder.iterdir()] == ["paper.json"]    # Once a minute, whole files only
+    text = (folder / "paper.json").read_text()
+    assert ADDRESS not in text and crash_alarm.ID.search(text) is None
+    seen = crash_report.read(folder / "paper.json", now)
+    assert seen["running"] and seen["trades"] == trades(buyer) and len(seen["trades"]) == 2
+    assert seen["lock"] == ["the paper account has finished 0 of 3 crash days"]
+    assert not crash_report.read(folder / "paper.json", now + 10 * MINUTE)["running"]
+
+
+def test_it_goes_on_when_the_dashboard_cannot_be_told(open_account, tmp_path, monkeypatch, caplog):
+    buyer, _ = open_account()
+    ticks = []
+    monkeypatch.setenv("CRASH_BUYER_STATUS_DIR", str(tmp_path / "missing"))
+    monkeypatch.setattr(command, "CrashBuyer", lambda *_: SimpleNamespace(tick=lambda: ticks.append(1), money="paper", path=buyer.path))
+    Rounds(4, monkeypatch)
+    assert command.main(["run", "--file", str(buyer.path)]) == 0 and len(ticks) == 4
+    assert "The dashboard cannot be told" in caplog.text
 
 
 def test_status_tells_of_late_sales_and_missing_history(open_account, exchange, monkeypatch, capsys):

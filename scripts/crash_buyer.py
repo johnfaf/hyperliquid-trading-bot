@@ -42,8 +42,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
-from src.trading import crash_alarm  # noqa: E402
-from src.trading.crash_buyer import STOP_AT, CrashBuyer, overdue, path_for, status  # noqa: E402
+from src.trading import crash_alarm, crash_report  # noqa: E402
+from src.trading.crash_buyer import STOP_AT, CrashBuyer, path_for, status  # noqa: E402
 from src.trading.crash_lock import GUIDE, missing  # noqa: E402
 
 logger = logging.getLogger("crash_buyer")
@@ -118,11 +118,18 @@ def run(args) -> int:
         venue = exchange(args, saved_key(args), crash_alarm.file_for(account_file(args)))
         buyer = OrderBuyer(account_file(args), venue, balance)
     logger.info("Crash buyer started in %s mode. Account file: %s", buyer.money, buyer.path)
+    shared, told = os.environ.get("CRASH_BUYER_STATUS_DIR"), 0.0
     while not stop.wait(TICK_S):
         try:
             buyer.tick()
         except Exception:
             logger.exception("Crash buyer: this check failed; trying again")
+        if shared and time.monotonic() - told >= crash_report.EVERY_S:
+            told = time.monotonic()
+            try:
+                crash_report.write(Path(shared) / f"{args.kind}.json", report(args))
+            except Exception as exc:   # The dashboard only looks on
+                logger.warning("The dashboard cannot be told how it goes: %s", exc)
     return 0
 
 
@@ -251,32 +258,33 @@ def _day(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
 
 
+def report(args) -> dict:
+    path = account_file(args)
+    lock = {"paper": lambda: missing(path), "test": lambda: None,
+            "real": lambda: missing(*practice(), crash_alarm.file_for(path))}[args.kind]()
+    return crash_report.about(path, int(time.time() * 1000), lock)
+
+
 def show(args) -> int:
     path = account_file(args)
     if not path.exists():
         raise SystemExit(f"no account at {path}; the bot creates it when it runs")
-    s = status(path)
-    age = time.time() - s["seen_ms"] / 1000
+    s = report(args)
     title = "Paper" if s["orders"] is None else "Real-money" if args.kind == "real" else "Test-network"
     print(f"{title} account: ${s['value']:,.2f} from ${s['start']:,.2f} since "
           f"{_day(s['started_ms'])[:10]} ({s['value'] / s['start'] - 1:+.1%}), lowest {s['lowest'] / s['start'] - 1:+.1%}")
-    if not s["seen_ms"] or age > 180:
+    if not s["running"]:
         print("NOT RUNNING: " + (f"last price check {_day(s['seen_ms'])} UTC" if s["seen_ms"] else "no price check yet"))
     if s["stopped_ms"]:
         print(f"Stopped for good on {_day(s['stopped_ms'])} UTC, by the loss limit or the close command")
-    if late := overdue(s, s["trades"], int(time.time() * 1000)):
-        print(f"LATE: it could not sell {', '.join(late)} in time, and keeps trying")
+    if s["late"]:
+        print(f"LATE: it could not sell {', '.join(s['late'])} in time, and keeps trying")
     if s["btc_dip"] is not None and s["btc_needs"] is not None:
         print(f"Bitcoin is {s['btc_dip']:+.2%} from its hourly average; buying starts at {s['btc_needs']:+.2%}")
     else:
         print("Not ready to buy: it has too little price history yet")
-    armed = crash_alarm.file_for(path)
-    if not armed.exists():
-        print(f"Email alarm: off. How to set it up: {crash_alarm.GUIDE}")
-    elif age <= 180 and time.time() - armed.stat().st_mtime > 180:
-        print(f"Email alarm: NOT WORKING since {_day(armed.stat().st_mtime * 1000)} UTC. What to do: {crash_alarm.GUIDE}")
-    else:
-        print("Email alarm: on")
+    print({"on": "Email alarm: on", "off": f"Email alarm: off. How to set it up: {crash_alarm.GUIDE}",
+           "broken": f"Email alarm: NOT WORKING since {_day(s['alarm_ms'] or 0)} UTC. What to do: {crash_alarm.GUIDE}"}[s["alarm"]])
     print(f"{s['closed']} finished trades on {s['crash_days']} crash days, {s['open']} open")
     if s["orders"]:
         print("Orders: " + ", ".join(f"{s['orders'].get(state, 0)} {words}" for state, words in (
@@ -290,10 +298,10 @@ def show(args) -> int:
     elif s["book_cost"] is not None:
         print(f"Order books cost {s['book_cost']:.2%} per side; the test assumed 0.15%")
     if title == "Paper":
-        print("Real money: " + (f"locked, because {'; '.join(why)}" if (why := missing(path)) else
+        print("Real money: " + (f"locked, because {'; '.join(s['lock'])}" if s["lock"] else
                                 f"this account has shown enough. How to go on: {GUIDE}"))
-    elif title == "Real-money" and (why := missing(*practice(), armed)):
-        print(f"Buying is LOCKED, because {'; '.join(why)}")
+    elif title == "Real-money" and s["lock"]:
+        print(f"Buying is LOCKED, because {'; '.join(s['lock'])}")
     for t in s["trades"][-args.last:]:
         result = (f"sold {_day(t['closed_ms'])}  {t['net'] / (t['quantity'] * t['entry']):+7.2%}  ${t['net']:+.2f}"
                   if t["closed_ms"] else f"open until {_day(t['due_ms'])}")

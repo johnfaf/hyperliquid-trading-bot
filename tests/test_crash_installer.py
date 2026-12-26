@@ -144,15 +144,19 @@ def test_only_real_money_sees_the_other_accounts_and_it_cannot_change_them(serve
     def shared(call):
         return re.findall(r"type=bind,src=(\S+?),dst=(\S+)", call), re.findall(r" -e (\S+)=(\S+)", call)
 
+    def own(kind):                                               # The second folder holds results for the dashboard, and no key
+        return [(str(server.lib / NAMES[kind]), "/data"), (str(server.lib / "hyperliquid-crash-status"), "/status")]
+
+    told = ("CRASH_BUYER_STATUS_DIR", "/status")
     for kind in ("paper", "test"):
-        assert shared(server.install(kind, [""]).changed[-1]) == ([(str(server.lib / NAMES[kind]), "/data")], [])
+        assert shared(server.install(kind, [""]).changed[-1]) == (own(kind), [told])
     calls = [call for call in server.install("real", [""]).calls if call.startswith("run ")]
     assert [call.split()[-1] for call in calls] == ["real-check", "real-setup", "--real-orders"]
     for call in calls:
         assert shared(call) == (
-            [(str(server.lib / NAMES["real"]), "/data"), (str(server.lib / NAMES["paper"]), "/paper,readonly"),
+            [*own("real"), (str(server.lib / NAMES["paper"]), "/paper,readonly"),
              (str(server.lib / NAMES["test"]), "/test,readonly")],
-            [("CRASH_BUYER_PAPER_FILE", f"/paper/{server.account('paper').name}"),
+            [told, ("CRASH_BUYER_PAPER_FILE", f"/paper/{server.account('paper').name}"),
              ("CRASH_BUYER_TEST_FILE", f"/test/{server.account('test').name}")])
 
 

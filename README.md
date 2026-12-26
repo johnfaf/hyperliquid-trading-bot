@@ -127,6 +127,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── hyperliquid_account.py   # The account those orders go to: testnet.py (play money) or real_money.py
 │   │   ├── crash_lock.py            # When it may use real money
 │   │   ├── crash_alarm.py           # Sends an email, through Healthchecks.io, when the crash buyer stops
+│   │   ├── crash_report.py          # What the crash buyer tells the dashboard
 │   │   ├── polymarket_rewards.py    # Practice account that earns Polymarket's rewards
 │   │   ├── live_trader.py           # Live execution (agent-wallet signing)
 │   │   ├── maker_first_executor.py  # A6: maker-first execution policy (module-only)
