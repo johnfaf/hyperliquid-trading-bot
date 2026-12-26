@@ -19,6 +19,7 @@ from typing import Any, Dict, Optional
 
 import config
 from src.core.coin_names import exchange_coin
+from src.data import refusals
 from src.learning.policy_registry import CHAMPION_POLICY_ID
 
 logger = logging.getLogger(__name__)
@@ -1049,48 +1050,28 @@ def _is_executed_row(row: Dict[str, Any]) -> bool:
     return str(row.get("final_status") or "").strip().lower() in _EXECUTED_STATUSES
 
 
-def _summarize_decision_rows(rows: list, *, window_hours: float) -> Dict[str, Any]:
-    """Pure aggregation over decision_snapshots rows.
+def refusal_reason(row: Dict[str, Any]) -> str:
+    """Why this decision did not become a trade, or "" when it did or is still open."""
+    if _is_executed_row(row):
+        return ""
+    reason = str(row.get("rejection_reason") or row.get("firewall_decision") or "").strip()
+    return "" if reason.lower() in {"approved", "pending", "pass", "passed"} else reason
 
-    Answers, at a glance, *"why isn't the bot trading?"* — the question
-    that previously required hand-reading hours of Railway logs. Kept pure
-    (no DB) so it is unit-testable in isolation.
-    """
-    total = len(rows)
-    executed = 0
-    rejected = 0
-    other = 0
-    reasons: Counter[str] = Counter()
-    by_source: Counter[str] = Counter()
-    by_coin: Counter[str] = Counter()
-    for row in rows:
-        if _is_executed_row(row):
-            executed += 1
-            continue
-        reason = str(
-            row.get("rejection_reason")
-            or row.get("firewall_decision")
-            or ""
-        ).strip()
-        if reason and reason.lower() not in {"approved", "pending", "pass", "passed"}:
-            rejected += 1
-            # Collapse value-bearing detail so reasons aggregate, e.g.
-            # "Aggregate exposure 2570% would exceed..." -> stable prefix.
-            key = reason.split(":")[0].split("(")[0].strip()[:60] or reason[:60]
-            reasons[key] += 1
-            src = str(row.get("source") or "unknown").strip().lower()
-            by_source[src] += 1
-            coin = exchange_coin(row.get("coin") or "?")
-            by_coin[coin] += 1
-        else:
-            other += 1
+
+def _summarize_decision_rows(rows: list, *, window_hours: float) -> Dict[str, Any]:
+    """What became of the decisions, and which rules turned them down."""
+    executed = sum(_is_executed_row(row) for row in rows)
+    refused = [(refusals.name(reason), row) for row in rows if (reason := refusal_reason(row))]
+    reasons = Counter(rule for rule, _ in refused)
+    by_source = Counter(str(row.get("source") or "unknown").strip().lower() for _, row in refused)
+    by_coin = Counter(exchange_coin(row.get("coin") or "?") for _, row in refused)
     return {
         "available": True,
         "window_hours": window_hours,
-        "total": total,
+        "total": len(rows),
         "executed": executed,
-        "rejected": rejected,
-        "other": other,
+        "rejected": len(refused),
+        "other": len(rows) - executed - len(refused),
         "top_reasons": reasons.most_common(10),
         "by_source": by_source.most_common(8),
         "by_coin": by_coin.most_common(8),

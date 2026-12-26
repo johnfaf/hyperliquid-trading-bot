@@ -754,40 +754,6 @@ def test_http_readiness_uses_snapshot_only(monkeypatch, client):
     assert client.get("/api/health/strip").json()["label"] == "paper only"
 
 
-def test_why_not_trading_endpoint(monkeypatch, client):
-    from src.ui.v2.routers import health as health_router
-
-    monkeypatch.setattr(
-        health_router,
-        "_cached_why_not_trading",
-        lambda hours: {
-            "window_hours": hours,
-            "total": 20,
-            "executed": 3,
-            "rejected": 17,
-            "execution_rate": 0.15,
-            "top_reasons": [{"reason": "ev_below_threshold", "count": 2}],
-        },
-    )
-    r = client.get("/api/why_not_trading?hours=6")
-    assert r.status_code == 200
-    d = r.json()
-    assert d["total"] == 20 and d["executed"] == 3 and d["rejected"] == 17
-    assert d["top_reasons"][0]["reason"] == "ev_below_threshold"
-
-
-def test_why_not_trading_endpoint_degrades(monkeypatch, client):
-    from src.ui.v2.routers import health as health_router
-
-    def boom(hours):
-        raise RuntimeError("db down")
-
-    monkeypatch.setattr(health_router, "_cached_why_not_trading", boom)
-    r = client.get("/api/why_not_trading")
-    assert r.status_code == 503
-    assert "error" in r.json()
-
-
 def test_runtime_readiness_expires(monkeypatch, app):
     import time
     from src.core import readiness

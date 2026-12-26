@@ -195,7 +195,8 @@ def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
     bot.container = SimpleNamespace(polymarket=None, options_scanner=None)
 
     calls = []
-    monkeypatch.setattr(main.health_registry, "register", lambda name, affects_trading=False: calls.append((name, affects_trading)))
+    monkeypatch.setattr(main.health_registry, "register",
+                        lambda name, affects_trading=False, **_: calls.append((name, affects_trading)))
 
     bot._register_background_tasks()
 
@@ -203,6 +204,8 @@ def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
     assert registered[0][1] >= 15.0
     assert registered[0][2] == 5.0
     assert calls[0] == ("bg-heartbeat", False)
+    assert registered[-1][:2] == ("bg-refused-signals", 3600)
+    assert calls[-1] == ("bg-refused-signals", False)
 
 
 def test_register_background_tasks_staggers_heavy_scanners(monkeypatch):

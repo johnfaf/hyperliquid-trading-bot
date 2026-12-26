@@ -399,6 +399,14 @@ class HyperliquidResearchBot:
             except Exception as exc:
                 self.logger.warning("Polymarket reward offers not started: %s", exc)
 
+        from src.analysis import refused_signals
+
+        self.task_runner.register("bg-refused-signals", refused_signals.update,
+                                  interval_seconds=refused_signals.EVERY_S, initial_delay_seconds=300)
+        health_registry.register("bg-refused-signals", affects_trading=False,
+                                 expected_interval_s=float(refused_signals.EVERY_S))
+        self._startup_background_task_names.append("bg-refused-signals")
+
         if not self._deferred_background_task_names:
             self._deferred_background_tasks_started = True
 

@@ -5,9 +5,7 @@ Problem
 On boot (or after a calibration reset / quarantine clear), the in-memory
 calibration bins are empty for most ``(source_key, side, regime)``
 buckets.  The EV gate's bucketed confidence floor then defaults to a
-conservative prior that rejects most signals.  Combined with the
-calibration deadlock from src/signals/firewall_shadow.py, this can keep
-the firewall clamped for hours after a restart even when the underlying
+conservative prior that rejects most signals, even when the underlying
 strategies are healthy.
 
 This module replays clean closed paper_trades through the calibration

@@ -7,26 +7,15 @@ from __future__ import annotations
 
 import logging
 import os
-import math
 
 from fastapi import APIRouter
-from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from src.ui.v2.cache import get_ttl
 from src.core.readiness import latest_readiness, public_readiness
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-def _cache_ttl(name: str, default: float) -> float:
-    raw = os.environ.get(name, str(default))
-    try:
-        return max(0.0, float(raw))
-    except (TypeError, ValueError):
-        return default
 
 
 @router.get("/api/health")
@@ -121,30 +110,3 @@ async def health_strip() -> JSONResponse:
             "reasons": reasons[:5],
         }
     return JSONResponse(payload)
-
-
-@router.get("/api/why_not_trading")
-async def why_not_trading(hours: float = 6.0) -> JSONResponse:
-    """Decision-funnel breakdown for a quiet bot: how many candidate
-    decisions executed vs were rejected in the last ``hours``, and the top
-    rejection reasons -- the "Decision summary" log line, made queryable so
-    you can see *why* nothing is trading without grepping logs."""
-    if not math.isfinite(hours) or not 1 <= hours <= 168:
-        return JSONResponse({"error": "hours_out_of_range"}, status_code=422)
-    try:
-        result = await run_in_threadpool(_cached_why_not_trading, math.ceil(hours))
-    except Exception as exc:
-        logger.warning("why_not_trading failed: %s", exc)
-        return JSONResponse({"error": "decision_diagnostics_unavailable"}, status_code=503)
-    return JSONResponse(result)
-
-
-def _cached_why_not_trading(hours: float) -> dict:
-    from src.analysis.decision_diagnostics import summarize_recent_decisions
-
-    ttl = _cache_ttl("DASHBOARD_V2_WHY_NOT_TRADING_CACHE_SECONDS", 30.0)
-    return get_ttl(
-        f"why_not_trading:{hours}",
-        ttl,
-        lambda: summarize_recent_decisions(hours=hours),
-    )
