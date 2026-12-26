@@ -17,9 +17,9 @@ from eth_account.messages import encode_typed_data
 
 from scripts import crash_buyer as command
 from src.signals.crash_dips import Rule
-from src.trading import crash_alarm, testnet
-from src.trading.crash_buyer import CrashBuyer, status
-from src.trading.crash_orders import TestnetBuyer, drill
+from src.trading import crash_alarm, hyperliquid_account, testnet
+from src.trading.crash_buyer import CrashBuyer, path_for, status
+from src.trading.crash_orders import OrderBuyer, drill
 
 KEY = "0x" + "11" * 32
 AGENT = Account.from_key(KEY).address.lower()
@@ -36,29 +36,32 @@ class Clock:
 
 
 class Exchange:
-    """The test network as its documentation and its public order histories show it.
+    """Hyperliquid as its documentation and its public order histories show it.
 
     ``fault(kind)`` may break a request.  Its kind is "order", or the type of a question.
     """
 
-    def __init__(self, clock):
-        self.clock = clock
+    def __init__(self, clock, network="test"):
+        self.clock, self.network = clock, network
+        self.url, self.source = {"test": ("https://api.hyperliquid-testnet.xyz", "b"), "real": ("https://api.hyperliquid.xyz", "a")}[network]
         self.price = {"BTC": Decimal("49500"), "ETH": Decimal("1591.7"), "kPEPE": Decimal("0.003929"),
                       "SOL": Decimal("61.147"), "GONE": Decimal("1"), "ISO": Decimal("1")}
         self.decimals = {"BTC": 5, "ETH": 4, "kPEPE": 0, "SOL": 2, "GONE": 0, "ISO": 0}
         self.names, self.depth = list(self.price), Decimal("1e9")   # Dollars offered at the best price
         self.delisted = {"GONE"}
-        self.roles = {"test": {AGENT: {"role": "agent", "data": {"user": OWNER}}}, "real": {}}
+        self.roles = {"test": {}, "real": {}, network: {AGENT: {"role": "agent", "data": {"user": OWNER}}}}
+        self.mode, self.perps, self.spot, self.ends = "default", "1000", "0", None   # Money, and when the key ends
+        self.isolated = set()
         self.position, self.fills, self.orders, self.nonces = defaultdict(Decimal), [], {}, set()
         self.travelling, self.delay, self.fault = [], 8_000, lambda kind: None
         self.lag = 0, 0                         # How long the two parts of a trade are missing from the list of fills
         self.slip = Decimal(0)                  # How far prices move against an order while it is on its way
 
     def post(self, url, body):
-        if url == testnet.REAL_INFO:
+        if self.network == "test" and url == testnet.REAL_INFO:
             assert body["type"] == "userRole", "the real exchange may only be asked about a key"
             return self.roles["real"].get(body["user"], {"role": "missing"})
-        assert url in {"https://api.hyperliquid-testnet.xyz/info", "https://api.hyperliquid-testnet.xyz/exchange"}
+        assert url in {f"{self.url}/info", f"{self.url}/exchange"}
         self.deliver()
         if url.endswith("/info"):
             if self.fault(body["type"]):
@@ -87,7 +90,7 @@ class Exchange:
 
     def info(self, type, user=None, oid=None, coin=None, startTime=0):
         if type == "userRole":
-            return self.roles["test"].get(user, {"role": "missing"})
+            return self.roles[self.network].get(user, {"role": "missing"})
         if type == "allMids":
             return {c: str(p) for c, p in self.price.items()}
         if type in ("meta", "metaAndAssetCtxs"):
@@ -106,9 +109,18 @@ class Exchange:
         if type == "userFillsByTime":
             shown = [f for f in self.fills if f["time"] >= startTime and f["listed"] <= self.clock.ms]
             return shown + shown[-1:]                      # The same fill can be listed twice
+        if type == "userAbstraction":
+            return self.mode
+        if type == "spotClearinghouseState":
+            return {"balances": [{"coin": "HYPE", "total": "7"}, {"coin": "USDC", "total": self.spot, "hold": "0"}]}
+        if type == "activeAssetData":
+            return {"coin": coin, "leverage": {"type": "isolated" if coin in self.isolated else "cross", "value": 5}}
+        if type == "extraAgents":
+            return [{"name": "old", "address": "0x" + "c" * 40, "validUntil": 1}] + (
+                [{"name": "bot", "address": AGENT.upper().replace("0X", "0x"), "validUntil": self.ends}] if self.ends else [])
         assert type == "clearinghouseState"
         return {"assetPositions": [{"position": {"coin": c, "szi": str(q)}} for c, q in self.position.items() if q],
-                "time": self.clock.ms}
+                "marginSummary": {"accountValue": self.perps}, "time": self.clock.ms}
 
     def quotes(self, coin):
         return self.price[coin] * Decimal("0.999"), self.price[coin] * Decimal("1.001")
@@ -116,12 +128,12 @@ class Exchange:
     def exchange(self, body, arrived=None):
         now = arrived or self.clock.ms
         action, nonce, expires = body["action"], body["nonce"], body["expiresAfter"]
-        agent = {"source": "b", "connectionId": testnet.SandboxSigner._action_hash(action, None, nonce, expires)}
+        agent = {"source": self.source, "connectionId": testnet.SandboxSigner._action_hash(action, None, nonce, expires)}
         domain = {"chainId": 1337, "name": "Exchange", "verifyingContract": "0x" + "0" * 40, "version": "1"}
         types = {"Agent": [{"name": "source", "type": "string"}, {"name": "connectionId", "type": "bytes32"}]}
         signed = encode_typed_data(domain, types, agent)
         signer = Account.recover_message(signed, vrs=tuple(int(str(body["signature"][k]), 0) for k in "vrs")).lower()
-        if self.roles["test"].get(signer, {}).get("role") != "agent":
+        if self.roles[self.network].get(signer, {}).get("role") != "agent":
             return {"status": "err", "response": f"User or API Wallet {signer} does not exist."}
         assert nonce not in self.nonces and abs(nonce - now) < 86_400_000
         self.nonces.add(nonce)
@@ -195,7 +207,7 @@ def clock():
 @pytest.fixture
 def exchange(monkeypatch, clock):
     exchange = Exchange(clock)
-    monkeypatch.setattr(testnet, "post", exchange.post)
+    monkeypatch.setattr(hyperliquid_account, "post", exchange.post)
     return exchange
 
 
@@ -226,7 +238,7 @@ def running(venue, tmp_path, clock):
     market = RealMarket()
 
     def start():
-        return TestnetBuyer(tmp_path / "account.sqlite3", venue, rule=Rule(), feed=market)
+        return OrderBuyer(tmp_path / "account.sqlite3", venue, rule=Rule(), feed=market)
 
     def minutes(buyer, count):
         for _ in range(count):
@@ -284,7 +296,7 @@ def test_the_books_match_whatever_goes_wrong(venue, exchange, clock, tmp_path, s
     if drill(venue, tmp_path / "drill.sqlite3", 4, clock.wait, said.append):
         assert held(exchange) == {}
     exchange.fault = lambda kind: None
-    buyer = TestnetBuyer(tmp_path / "drill.sqlite3", venue, feed=RealMarket())
+    buyer = OrderBuyer(tmp_path / "drill.sqlite3", venue, feed=RealMarket())
     for _ in range(5):       # A few quiet minutes later everything is known
         clock.wait(60)
         buyer.tick(status(buyer.path)["seen_ms"] + MINUTE)
@@ -445,12 +457,12 @@ def test_dying_between_the_exchange_and_the_books(running, exchange, monkeypatch
 
     def die(*args):
         raise SystemExit("power cut")
-    monkeypatch.setattr(TestnetBuyer, moment, die)
+    monkeypatch.setattr(OrderBuyer, moment, die)
     market.fallen = moment == "_bought"
     with pytest.raises(SystemExit):
         minutes(buyer, 2)
     monkeypatch.undo()
-    monkeypatch.setattr(testnet, "post", exchange.post)
+    monkeypatch.setattr(hyperliquid_account, "post", exchange.post)
     exchange.clock.ms += MINUTE
     again = start()
     again.tick(exchange.clock.ms)
@@ -609,6 +621,9 @@ def test_only_a_key_that_cannot_touch_real_money_is_accepted(venue, exchange, mo
         venue.check_key()
     with pytest.raises(ValueError, match="does not know"):
         testnet.Testnet("0x" + "b" * 40, KEY).check_key()
+    with pytest.raises(ValueError, match="takes the address of your account here"):
+        testnet.Testnet(AGENT, KEY).check_key()
+    exchange.roles["test"][AGENT] = {"role": "user"}
     with pytest.raises(ValueError, match="key of the account itself"):
         testnet.Testnet(AGENT, KEY).check_key()
 
@@ -618,7 +633,7 @@ def test_setup_keeps_the_key_private(exchange, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt: OWNER)
     monkeypatch.setattr(command.getpass, "getpass", lambda prompt: KEY)
     assert command.main(["test-setup", "--key", str(path)]) == 0
-    assert path.stat().st_mode & 0o777 == 0o600 and testnet.load_key(path) == (OWNER, KEY)
+    assert path.stat().st_mode & 0o777 == 0o600 and hyperliquid_account.load_key(path) == (OWNER, KEY)
     assert KEY[2:] not in capsys.readouterr().out
     path.chmod(0o644)
     with pytest.raises(SystemExit, match="can be read by other users"):
@@ -628,15 +643,15 @@ def test_setup_keeps_the_key_private(exchange, monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit) as told:
         command.main(["test-setup", "--key", str(path)])
     assert "cannot be used" in str(told.value) and KEY[2:20] not in str(told.value) + capsys.readouterr().out
-    assert testnet.load_key(path) == (OWNER, KEY)           # The good one is kept
+    assert hyperliquid_account.load_key(path) == (OWNER, KEY)           # The good one is kept
     with pytest.raises(SystemExit, match="test-setup"):
         command.main(["run", "--test-orders", "--key", str(tmp_path / "none.json")])
 
 
 def test_orders_are_worthless_on_the_real_exchange(venue):
-    assert testnet.URL == "https://api.hyperliquid-testnet.xyz"
+    assert venue.url == "https://api.hyperliquid-testnet.xyz" and type(venue.signer) is testnet.SandboxSigner
     assert testnet.SandboxSigner.SOURCE == "b" and testnet.SandboxSigner.DOMAIN["chainId"] == 1337
-    code = "".join((Path(testnet.__file__).parent / name).read_text() for name in ("testnet.py", "crash_orders.py"))
+    code = "".join((Path(testnet.__file__).parent / name).read_text() for name in ("testnet.py", "crash_orders.py", "hyperliquid_account.py"))
     assert code.count("https://api.hyperliquid.xyz") == 1 and "api.hyperliquid.xyz/exchange" not in code
 
 
@@ -646,10 +661,12 @@ def test_paper_needs_no_signing_packages():
     assert ran.stdout.strip() == "False", ran.stderr
 
 
-def test_paper_and_test_orders_have_files_of_their_own(monkeypatch):
+def test_every_kind_of_money_has_files_of_its_own(monkeypatch):
     monkeypatch.setattr(command.config, "DB_PATH", "/data/bot.db")
-    files = [command.account_file(argparse.Namespace(file=None, test_orders=on)) for on in (False, True)]
-    assert files == [Path("/data/bot.crash_buyer.sqlite3"), Path("/data/bot.crash_test.sqlite3")]
+    kinds = [argparse.Namespace(file=None, key=None, kind=kind) for kind in ("paper", "test", "real")]
+    assert [command.account_file(k).name for k in kinds] == ["bot.crash_buyer.sqlite3", "bot.crash_test.sqlite3", "bot.crash_real.sqlite3"]
+    assert [command.key_file(k).name for k in kinds[1:]] == ["testnet_key.json", "real_key.json"]
+    assert command.account_file(kinds[0]) == path_for() and {command.account_file(k).parent for k in kinds} == {Path("/data")}
 
 
 def silent(exchange):
@@ -681,7 +698,7 @@ def test_the_alarm_tells_when_the_test_network_or_the_key_fails(running, exchang
         asked[body.get("type")] += 1
         return answer(url, body)
     monkeypatch.setattr(crash_alarm.requests, "post", signal)
-    monkeypatch.setattr(testnet, "post", post)
+    monkeypatch.setattr(hyperliquid_account, "post", post)
     buyer.alarm.file.write_text("https://hc-ping.com/an-address")
 
     minutes(buyer, 170)

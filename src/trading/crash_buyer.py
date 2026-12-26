@@ -351,6 +351,15 @@ class CrashBuyer:
         return trouble, ", ".join(t["coin"] for t in trades) or "nothing"
 
 
+def crash_days(trades: Sequence[Any]) -> int:
+    """How many crashes these trades were in.  Those less than a day apart count as one, also across midnight."""
+    days, began = 0, 0
+    for opened in sorted(t["opened_ms"] for t in trades):
+        if not days or opened >= began + DAY_MS:
+            days, began = days + 1, opened
+    return days
+
+
 def overdue(account: Any, trades: Sequence[Any], now: int) -> List[str]:
     """Coins that should have been sold some minutes ago."""
     return [t["coin"] for t in trades if not t["closed_ms"]
@@ -366,14 +375,16 @@ def status(path: Path) -> Dict[str, Any]:
         values = [row["value"] for row in db.execute("SELECT value FROM equity ORDER BY hour")]
         sends_orders = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'orders'").fetchone()
         orders = dict(db.execute("SELECT state, COUNT(*) FROM orders GROUP BY state").fetchall()) if sends_orders else None
+        waiting = sends_orders and db.execute("SELECT MIN(at_ms) FROM orders WHERE state = 'sent'").fetchone()[0]
         refused = sends_orders and db.execute("SELECT coin, note, at_ms FROM orders WHERE state = 'refused' ORDER BY rowid DESC").fetchone()
     closed = [t for t in trades if t["closed_ms"]]
     costs = [t["entry"] / t["entry_mid"] - 1 for t in trades] + [1 - t["exit"] / t["exit_mid"] for t in closed]
     return {
-        **account, "orders": orders, "refused": refused and dict(refused), "trades": trades, "open": len(trades) - len(closed), "closed": len(closed),
+        **account, "orders": orders, "refused": refused and dict(refused), "waiting_ms": waiting, "trades": trades,
+        "open": len(trades) - len(closed), "closed": len(closed),
         "lowest": min(account["start"], account["value"], *values),
         "won": sum(t["net"] > 0 for t in closed),
         "average": sum(t["net"] / (t["quantity"] * t["entry"]) for t in closed) / len(closed) if closed else None,
         "book_cost": sum(costs) / len(costs) if costs else None,
-        "crash_days": len({t["opened_ms"] // DAY_MS for t in trades}),
+        "crash_days": crash_days(trades),
     }

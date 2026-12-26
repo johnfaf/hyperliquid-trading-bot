@@ -1,8 +1,9 @@
 # Crash buyer
 
 Buys market-wide crashes and sells a day later. It is the only strategy in this repository
-that passes the [strategy check](strategy-check.md). **It cannot trade real money.** It runs on paper, or
-with [test orders](#test-orders) on Hyperliquid's test network, which uses play money.
+that passes the [strategy check](strategy-check.md). It runs on paper, or with [test orders](#test-orders) on
+Hyperliquid's test network, which uses play money. **[Real money](#real-money) is locked** until those two have
+shown enough.
 
 ## The rule
 
@@ -147,8 +148,9 @@ sudo docker exec -it hyperliquid-crash-buyer python -m scripts.crash_buyer alarm
 Paste the address there. Two emails should come: a test alarm, **DOWN**, at once, and **UP** within ten minutes,
 when the crash buyer reports that it is ready. From then on, `status` shows whether the alarm works.
 
-The crash buyer with [test orders](#test-orders) needs an address of its own: click "Add Check" for a second one,
-and run its installer again. With one address for both, each would hide that the other has stopped.
+Each crash buyer needs an address of its own, the ones with [test orders](#test-orders) and with
+[real money](#real-money) too: click "Add Check" for another one, and run that installer again. With one address for
+two, each would hide that the other has stopped.
 
 After that an email comes only when something is wrong. The reason stands at its top or under "Last Ping Body":
 
@@ -161,7 +163,11 @@ After that an email comes only when something is wrong. The reason stands at its
 | too little, or no new, price history | Hyperliquid sends prices but not the past ones it needs | Run the installer again |
 | too small for the exchange's smallest order | The account has lost so much that its buys would be under $10 | It can only sell what it holds. It buys again if the account recovers |
 | the test network does not answer | Only play money is affected | Wait for the UP email |
-| the key of its API wallet no longer works | It has run out, which happens after 180 days at most, or you removed it, or the test account is empty | Make [another key](#set-it-up). An empty account needs play money first |
+| Hyperliquid does not answer | It gets prices, but its account cannot be reached | Wait for the UP email. If it holds coins and none comes for hours, sell them [by hand](#while-it-runs) |
+| the key of its API wallet no longer works | It has run out, which happens after 180 days at most, or you removed it, or the account is empty | Make another key, for [play money](#set-it-up) or for [real money](#while-it-runs). An empty account needs money first |
+| the key of its API wallet ends within a week | It buys nothing more in the last two days | Make [another key](#while-it-runs) now |
+| buying is locked | Real money needs [more than there is now](#real-money). The email says what. It still sells what it holds | Look at the `status` of the other two crash buyers |
+| its account has too little money for a crash | There is less than a third of the amount it counts with | Put money back. If it is there but under Spot, transfer it to Perps |
 
 - Trouble that lasts less than half an hour causes no email, so a short outage or an update does not wake you.
 - When something else goes wrong while the alarm is on already, two emails come at once: UP, and DOWN with the new reason.
@@ -235,8 +241,8 @@ For another key (an API wallet expires after 180 days at most), make a new API w
 
 ### How it was checked
 
-- 300 random orders carried exactly the signature that Hyperliquid's own Python toolkit gives for the test
-  network. None of them was valid on the real exchange.
+- 400 random orders, half for the test network and half for the real exchange, carried exactly the signature that
+  Hyperliquid's own Python toolkit gives. None of them was valid on the other network.
 - The real test network read an order signed with a new key correctly: it answered that the wallet does not
   exist, and named its address.
 - The rule for booking what an order traded fits all 7,762 instant orders found in public order histories.
@@ -246,17 +252,118 @@ For another key (an API wallet expires after 180 days at most), make a new API w
 What only you can check is an order that really trades there, because that takes an account with play money.
 The drill does it.
 
-## Before using real money
+## Real money
 
-Wait for at least three crash days, then look at `status`:
+**This is locked.** The crash buyer can trade real money on Hyperliquid, but it buys nothing with it before the two
+practice accounts have shown what past prices cannot: what order books cost in a crash, and that ordering works in one.
 
-1. **Order books cost** on the paper account should be under 0.65% per side. The tests still made money at
-   that cost.
-2. Trades should appear on days when the whole market fell, and at no other time.
-3. The test orders should have bought and sold on the same days, with none left waiting for an answer.
+| It needs | |
+|---|---|
+| 3 crashes that the [paper account](#run-it) has bought and sold | Crashes less than a day apart count as one |
+| Order books that cost the paper account under 0.65% per buy or sale, on average | The tests still made money at that cost |
+| A paper account that has not stopped for good | It does so after losing 30% |
+| [Test orders](#test-orders) that have bought and sold in a crash | None may have been waiting for an answer for over an hour |
+| An [email alarm](#email-alarm) of its own | You must notice when it stops while it holds coins |
+| To install it, a server that nobody can log in to with a password | Whoever guesses one could trade with your money. See [a safer login](#a-safer-login) |
 
-A handful of trades cannot prove or disprove the edge itself; that evidence is the history above. The crash
-buyer has no real-money mode yet.
+All but the last are looked at again before every buy, so the lock can also shut again. It never stops a sale. Since
+2020, three crashes usually took one to three months, and about four at most.
+
+Three crashes cannot prove the rule. That evidence is the [history above](#evidence-25-december-2026), where 18% of
+the one-year accounts lost money before server costs. Hyperliquid itself can also fail or be hacked, and nobody
+insures money there. Use only money that you can lose.
+
+### Start it
+
+1. **Check that you may use Hyperliquid.** Its [terms](https://app.hyperliquid.xyz/terms) exclude people in the US, in
+   Ontario and in sanctioned countries, and forbid hiding where you are.
+2. **Give it an account of its own,** and never trade there by hand. It needs at least 600 USDC that can trade
+   perpetuals, and at least half of the amount that the crash buyer is to count with.
+3. **Make an API wallet** for it at <https://app.hyperliquid.xyz/API>, which can trade but not withdraw. Copy its private
+   key, click MAX beside "Days Valid", and authorize it.
+4. **Let your server accept only a key file,** if it still takes a password. See [a safer login](#a-safer-login).
+5. **On your server:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/johnfaf/hyperliquid-trading-bot/main/deploy/crash-buyer/install.sh | sudo bash -s -- real-orders
+```
+
+While the lock is shut, this says what is missing and starts nothing. Otherwise it asks for the address of your
+account, the key of the API wallet, and the amount. The key stays hidden while you paste it and is kept only on
+the server. Then it says what you risk, and goes on only if you type `REAL MONEY`.
+
+Its first trade is small: it buys about $11 of Bitcoin and sells it again, which costs a few cents. Only if the books then
+match the exchange does it start, in a third container. At the end it asks for the address of its email alarm, and
+it buys nothing before it has one.
+
+**As of December 2026, no order with real money has ever been sent.** The signatures were compared with Hyperliquid's
+own toolkit, and the rest was tried on a stand-in exchange: a thousand random runs, with lost answers and a lock that
+opened and shut. The books always matched it, and nothing was bought while the lock was shut. So that small trade is the
+first real test: read what it prints.
+
+### While it runs
+
+```bash
+sudo docker exec hyperliquid-crash-buyer-real python -m scripts.crash_buyer status --real-orders
+```
+
+Sell everything and stop for good:
+
+```bash
+sudo docker exec hyperliquid-crash-buyer-real python -m scripts.crash_buyer close --real-orders
+```
+
+- **Leave the other two crash buyers running.** The lock reads their files.
+- **The key ends after 180 days at most.** An email tells you a week before. Make a new API wallet, delete
+  `/var/lib/hyperliquid-crash-buyer-real/real_key.json` and run the installer again. This also works while the lock is shut.
+- **Take money out only while it holds nothing.** It goes on counting with the amount you gave it plus its results, but
+  it stops buying at 1.5 times the money that is really there.
+- **To begin again,** with another amount or after it has stopped for good, wait until it holds nothing. Then run
+  `sudo docker rm -f hyperliquid-crash-buyer-real`, move `/var/lib/hyperliquid-crash-buyer-real/bot.crash_real.sqlite3`
+  somewhere else, and run the installer again.
+- **If the server is gone while it holds coins,** nothing sells them. Do it by hand: open
+  <https://app.hyperliquid.xyz/trade> and close each line under "Positions" at the market price. Then remove the API
+  wallet at <https://app.hyperliquid.xyz/API>, so that nobody else can use it.
+
+### A safer login
+
+A password can be guessed, a key file cannot. Switching takes about ten minutes. Write the address of your server
+instead of `SERVER`.
+
+1. **On your own computer,** open PowerShell and make the key. Press Enter when it asks for a file, then choose a
+   passphrase. If it says that the file already exists, answer `n`: you have a key already.
+
+```powershell
+ssh-keygen -t ed25519
+```
+
+2. **Copy its public half to the server.** This still asks for the server's password:
+
+```powershell
+type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh ubuntu@SERVER "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
+```
+
+3. **Try it.** Now it may ask for the passphrase of the key, but no longer for the password of the server. If it still
+   asks for that password, stop here, or the next step locks you out.
+
+```powershell
+ssh ubuntu@SERVER
+```
+
+4. **Turn passwords off,** in that same window, which is now on the server. Leave it open afterwards:
+
+```bash
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-keys-only.conf && sudo sshd -t && sudo systemctl reload ssh
+```
+
+5. **Log in once more from a second window.** If that fails, undo step 4 in the first one:
+
+```bash
+sudo rm /etc/ssh/sshd_config.d/00-keys-only.conf && sudo systemctl reload ssh
+```
+
+Keep a copy of the files `id_ed25519` and `id_ed25519.pub`, for example on a USB stick. They are in the folder `.ssh`
+of your user on that computer. Without them, only your host's website lets you back in.
 
 ## Check the rule again
 

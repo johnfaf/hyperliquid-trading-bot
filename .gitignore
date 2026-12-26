@@ -13,9 +13,9 @@ data/*.db-journal
 data/*.db-wal
 data/*.db-shm
 
-# Crash buyer: accounts, test-network key, address of the email alarm
+# Crash buyer: accounts, keys, address of the email alarm
 data/*.sqlite3*
-data/testnet_key.json
+data/*_key.json
 data/*.alarm
 
 # Bulk imported / regeneratable data

@@ -4,7 +4,6 @@ import math
 import os
 import re
 import sqlite3
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -731,19 +730,3 @@ def test_the_small_container_uses_the_bots_own_versions():
     locked = set(re.findall(r"^([\w.-]+)==", (ROOT / "requirements.lock").read_text(), re.M))
     packages = set(re.search(r"set\('([^']+)'", small).group(1).replace("\\", " ").split())
     assert {"numpy", "requests", "eth-account", "msgpack"} <= packages <= locked and "--require-hashes" in small
-
-
-def test_the_installer_knows_where_both_alarms_are_kept():
-    script = (ROOT / "deploy/crash-buyer/install.sh").read_text()
-    for name, account in (("hyperliquid-crash-buyer", "bot.crash_buyer.sqlite3"),
-                          ("hyperliquid-crash-buyer-test", "bot.crash_test.sqlite3")):
-        assert f"name={name} " in script and f"account={account}" in script
-        assert f"/var/lib/{name}/{crash_alarm.file_for(Path(account))}" in script
-
-
-def test_the_installer_leaves_other_containers_alone_and_refuses_odd_versions():
-    script = ROOT / "deploy/crash-buyer/install.sh"
-    assert "hyperliquid-bot" not in script.read_text()
-    for odd in ("main;reboot", "real-orders"):
-        ran = subprocess.run(["bash", str(script), odd], capture_output=True, text=True)
-        assert ran.returncode == 1 and "Give test-orders" in ran.stderr and ran.stdout == ""

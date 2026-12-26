@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the crash buyer in a small Docker container of its own.  Never real money.
+# Run the crash buyer in a small Docker container of its own.
 # It does not touch the main bot, its data or its settings.  See docs/crash-buyer.md.
 #
 # On paper:
@@ -7,6 +7,9 @@
 #
 # With orders on Hyperliquid's test network, which uses play money, in a second container:
 #   curl -fsSL https://raw.githubusercontent.com/johnfaf/hyperliquid-trading-bot/main/deploy/crash-buyer/install.sh | sudo bash -s -- test-orders
+#
+# With REAL MONEY, in a third one.  While that is still locked, this says what is missing and starts nothing:
+#   curl -fsSL https://raw.githubusercontent.com/johnfaf/hyperliquid-trading-bot/main/deploy/crash-buyer/install.sh | sudo bash -s -- real-orders
 #
 # Run it again to update; the account is kept.  Add a full 40-character commit to pick a version.
 # At the end it offers to set up an email alarm, unless there is one already.
@@ -17,18 +20,29 @@ fail() {
     exit 1
 }
 
+# Can people log in to this server with a password?  Also yes when that cannot be found out.
+password_login() {
+    command -v sshd >/dev/null || return 1
+    [[ $(sshd -T 2>/dev/null | grep -cixE '(passwordauthentication|kbdinteractiveauthentication) no') != 2 ]]
+}
+
 # In a function, so a download that breaks off halfway runs nothing.
 main() {
     local version=main name=hyperliquid-crash-buyer flag="" money="on paper money" account=bot.crash_buyer.sqlite3
-    local state work commit started looked argument box alarm
+    local paper=/var/lib/hyperliquid-crash-buyer test=/var/lib/hyperliquid-crash-buyer-test real=/var/lib/hyperliquid-crash-buyer-real
+    local guide=https://github.com/johnfaf/hyperliquid-trading-bot/blob/main/docs/crash-buyer.md
+    local state work commit image started looked argument box alarm other shared locked=""
     for argument in "$@"; do
         if [[ "$argument" == test-orders ]]; then
             name=hyperliquid-crash-buyer-test flag=--test-orders account=bot.crash_test.sqlite3
             money="with test orders, on play money"
+        elif [[ "$argument" == real-orders ]]; then
+            name=hyperliquid-crash-buyer-real flag=--real-orders account=bot.crash_real.sqlite3
+            money="with REAL MONEY"
         elif [[ "$argument" =~ ^(main|[0-9a-f]{40})$ ]]; then
             version=$argument
         else
-            fail "Give test-orders, a full 40-character commit, or nothing."
+            fail "Give test-orders, real-orders, a full 40-character commit, or nothing."
         fi
     done
     state=/var/lib/$name alarm=/var/lib/$name/${account%.sqlite3}.alarm
@@ -47,30 +61,52 @@ main() {
     [[ -f "$work/source/deploy/crash-buyer/Dockerfile" ]] || fail "Version $version is from before this installer."
 
     echo "Building its container (about a minute the first time)..."
-    docker build -q -t "hyperliquid-crash-buyer:$commit" -f "$work/source/deploy/crash-buyer/Dockerfile" "$work/source" >/dev/null
+    image=hyperliquid-crash-buyer:$commit
+    docker build -q -t "$image" -f "$work/source/deploy/crash-buyer/Dockerfile" "$work/source" >/dev/null
 
     install -d -m 0700 -o 10001 -g 10001 "$state"
     box=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m --cpus 0.5 --pids-limit 64
         --tmpfs /tmp --mount "type=bind,src=$state,dst=/data")
-    docker stop -t 20 "$name" >/dev/null 2>&1 || true
-    docker rm -f "$name" >/dev/null 2>&1 || true
+    if [[ "$flag" == --real-orders ]]; then   # The other two show whether real money may be used.  It can only read them
+        install -d -m 0700 -o 10001 -g 10001 "$paper" "$test"
+        box+=(--mount "type=bind,src=$paper,dst=/paper,readonly" -e CRASH_BUYER_PAPER_FILE=/paper/bot.crash_buyer.sqlite3
+            --mount "type=bind,src=$test,dst=/test,readonly" -e CRASH_BUYER_TEST_FILE=/test/bot.crash_test.sqlite3)
+        # Only for a new account: one that holds something must be able to sell it, whatever happens
+        if [[ ! -s "$state/$account" ]]; then
+            printf '\n'
+            docker run --rm "${box[@]}" "$image" python -m scripts.crash_buyer real-check || locked=yes
+            if password_login; then
+                printf '\nPeople can log in to this server with a password, and whoever guesses it could trade with your money.\n'
+                printf 'Let it accept only your key file first: %s\n' "$guide#a-safer-login"
+                locked=yes
+            fi
+            [[ -z "$locked" ]] || fail $'\nNothing was started. About real money: '"$guide#real-money"
+        fi
+        if [[ ! -s "$state/$account" || ! -s "$state/real_key.json" ]]; then
+            printf '\nNow your account on Hyperliquid. The key is checked, and stays on this server.\n'
+            docker run --rm -it "${box[@]}" "$image" python -m scripts.crash_buyer real-setup </dev/tty \
+                || fail "Nothing was started."
+        fi
+    fi
 
-    if [[ -n "$flag" && ! -s "$state/testnet_key.json" ]]; then
+    if [[ "$flag" == --test-orders && ! -s "$state/testnet_key.json" ]]; then
         printf '\nNow your test-network account. The key is checked, and stays on this server.\n'
-        docker run --rm -it "${box[@]}" "hyperliquid-crash-buyer:$commit" python -m scripts.crash_buyer test-setup </dev/tty \
+        docker run --rm -it "${box[@]}" "$image" python -m scripts.crash_buyer test-setup </dev/tty \
             || fail "No key was saved, so nothing was started."
     fi
     # Only the first time: later it may hold something, and the drill needs an empty account.
-    if [[ -n "$flag" && ! -e "$state/$account" ]]; then
+    if [[ "$flag" == --test-orders && ! -s "$state/$account" ]]; then
         printf '\nTrying out orders with a made-up crash (up to three minutes)...\n'
-        docker run --rm "${box[@]}" "hyperliquid-crash-buyer:$commit" python -m scripts.crash_buyer test-drill \
+        docker run --rm "${box[@]}" "$image" python -m scripts.crash_buyer test-drill \
             || fail "The drill did not pass, so nothing was started. The reason is above."
     fi
 
+    docker stop -t 20 "$name" >/dev/null 2>&1 || true   # Not earlier: until here an older version goes on
+    docker rm -f "$name" >/dev/null 2>&1 || true
     started=$(date +%s)
     docker run -d --name "$name" --restart unless-stopped "${box[@]}" \
         --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
-        "hyperliquid-crash-buyer:$commit" python -m scripts.crash_buyer run $flag >/dev/null
+        "$image" python -m scripts.crash_buyer run $flag >/dev/null
 
     echo "Started. Waiting for its first price check (up to two minutes)..."
     for _ in {1..40}; do
@@ -85,7 +121,11 @@ main() {
 
             while { : </dev/tty; } 2>/dev/null; do   # Only when somebody is there to answer
                 [[ -e "$alarm" ]] || docker exec -it "$name" python -m scripts.crash_buyer alarm $flag </dev/tty || break
-                cmp -s /var/lib/hyperliquid-crash-buyer/bot.crash_buyer.alarm /var/lib/hyperliquid-crash-buyer-test/bot.crash_test.alarm || break
+                shared=""
+                for other in "$paper"/*.alarm "$test"/*.alarm "$real"/*.alarm; do
+                    [[ "$other" == "$alarm" ]] || ! cmp -s "$alarm" "$other" || shared=yes
+                done
+                [[ -n "$shared" ]] || break
                 rm "$alarm"
                 printf '\nBut your other crash buyer has this address too, and each would hide that the other has stopped.\n'
                 printf 'This one needs its own.\n\n'

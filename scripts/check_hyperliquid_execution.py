@@ -10,10 +10,11 @@ from time import sleep, time
 
 import requests
 
+from src.trading.hyperliquid_account import address, post
 from src.trading.hyperliquid_order_recovery import recover_submissions
 from src.trading.live_trader_signing import _hl_format_price, _hl_normalize_decimal
 from src.trading.order_journal import OrderJournal
-from src.trading.testnet import SandboxSigner, address, post
+from src.trading.testnet import SandboxSigner
 
 INFO = {"mainnet": "https://api.hyperliquid.xyz/info", "testnet": "https://api.hyperliquid-testnet.xyz/info"}
 COINS = ("BTC", "ETH", "SOL")
