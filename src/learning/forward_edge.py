@@ -82,13 +82,12 @@ def wallet_subbook_outcomes(db_path: str, wallet_address: str, coin: str,
                             lookback_days: float = 90.0):
     """``[(age_days, win)]`` for one wallet's (coin, side) SUB-BOOK from recent
     closed fills -- a wallet may be great at ETH longs and bad at alt shorts, so
-    copy should be gated per sub-book, not per wallet. Read-only; [] on error."""
+    copy should be gated per sub-book, not per wallet. Read-only; [] on error.
+
+    A fill with a profit or loss closes a position, so its own side is the opposite one."""
     cutoff = float(now_ms) - float(lookback_days) * 86_400_000.0
     side_n = str(side or "").strip().lower()
-    if side_n in ("buy",):
-        side_n = "long"
-    elif side_n in ("sell",):
-        side_n = "short"
+    closing = "buy" if side_n in ("short", "sell") else "sell"
     out = []
     try:
         import sqlite3
@@ -99,7 +98,7 @@ def wallet_subbook_outcomes(db_path: str, wallet_address: str, coin: str,
                 "WHERE LOWER(wallet_address) = LOWER(?) AND UPPER(coin) = UPPER(?) "
                 "AND LOWER(side) = ? AND time_ms >= ? "
                 "AND closed_pnl IS NOT NULL AND closed_pnl != 0",
-                (str(wallet_address), str(coin), side_n, cutoff),
+                (str(wallet_address), str(coin), closing, cutoff),
             )
             for t_ms, pnl in cur.fetchall():
                 try:
@@ -143,7 +142,7 @@ def subbook_edge_table(db_path: str, now_ms: float, *, lookback_days: float = 90
                     win = 1.0 if float(pnl) > 0 else 0.0
                 except (TypeError, ValueError):
                     continue
-                groups.setdefault((wallet, coin, side), []).append((age, win))
+                groups.setdefault((wallet, coin, "short" if side == "buy" else "long"), []).append((age, win))
         finally:
             conn.close()
     except Exception:

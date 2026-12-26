@@ -12,6 +12,8 @@ _DAY = 86_400_000.0
 
 
 def _mk(db, rows):
+    """``rows`` name the position's side.  The fill that closes it has the other one."""
+    rows = [(wallet, coin, {"long": "sell", "short": "buy"}[side], at, pnl) for wallet, coin, side, at, pnl in rows]
     c = sqlite3.connect(db)
     c.execute("CREATE TABLE wallet_fills (wallet_address TEXT, coin TEXT, side TEXT, "
               "time_ms REAL, closed_pnl REAL)")

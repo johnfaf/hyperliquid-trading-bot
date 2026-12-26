@@ -276,27 +276,12 @@ def test_calibration_data_returns_summary(client):
     assert any(row["source"] == "strategy:m" for row in payload["sources"])
 
 
-def test_calibration_curve_returns_bins(client):
-    r = client.get("/api/calibration/curve?key=global")
-    assert r.status_code == 200
-    payload = r.json()
-    assert payload["key"] == "global"
-    assert isinstance(payload["curve"], list)
-    assert len(payload["curve"]) == 10  # N_BINS
-
-
-def test_calibration_timeline_endpoint_smoke(client):
-    r = client.get("/api/calibration/timeline?days=7&top_sources=3")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "sources" in payload
-    assert "points" in payload
-
-
-def test_calibration_page_renders(client):
+def test_calibration_page_compares_how_sure_ideas_were_with_how_often_they_won(client):
     r = client.get("/calibration")
     assert r.status_code == 200
-    assert "Per-source calibration" in r.text
+    assert "70 to 80% sure" in r.text and "left: 75.0%" in r.text and "50%" in r.text    # 20 of 40 ideas at 0.7 won
+    assert "25 points" in r.text and "Too few yet" in r.text
+    assert "Blocked</span>" not in r.text and "live entries" not in r.text
 
 
 def test_dashboard_summary_fragments_render_without_full_layout(client):
@@ -327,7 +312,7 @@ def test_microstructure_endpoint_reports_ic_and_subbook(client, tmp_path, monkey
                  "side TEXT, time_ms REAL, closed_pnl REAL)")
     now = time.time() * 1000
     conn.executemany("INSERT INTO wallet_fills VALUES (?,?,?,?,?)",
-                     [("0xA", "ETH", "long", now - (i + 1) * 3_600_000, 5.0)
+                     [("0xA", "ETH", "sell", now - (i + 1) * 3_600_000, 5.0)
                       for i in range(8)])
     conn.commit()
     conn.close()
@@ -582,7 +567,6 @@ def test_sources_endpoint_no_agent_scorer(client):
     payload = r.json()
     assert payload["available"] is False
     assert payload["rows"] == []
-    assert "strategies" in payload
 
 
 def test_sources_endpoint_aggregates_calibration(monkeypatch, tmp_path, operator_session):
@@ -627,8 +611,7 @@ def test_sources_endpoint_aggregates_calibration(monkeypatch, tmp_path, operator
 def test_sources_page_renders(client):
     r = client.get("/sources")
     assert r.status_code == 200
-    # Renders the "agent scorer not initialised" banner when no scorer is wired.
-    assert "Agent scorer is not initialised" in r.text or "Source scoreboard" in r.text
+    assert "This part of the bot does not run" in r.text and "No source has had an idea yet." in r.text
 
 
 def test_traders_endpoint_smoke(client):

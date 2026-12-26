@@ -1,212 +1,68 @@
 {% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge %}
 {% block content %}
-{% if not available %}
-  <div class="bg-amber-900/30 border border-amber-700 rounded p-4 text-amber-200 text-sm">
-    Calibration tracker is not initialized in this process.
-  </div>
-{% else %}
-{% set g = data.global %}
-{% include "partials/calibration_summary.html" %}
-
-<section class="mb-6">
-  <div class="flex items-center justify-between mb-2">
-    <h2 class="text-sm font-semibold text-slate-300">ECE timeline</h2>
-    <div class="text-xs text-slate-500">rolling daily ECE by source, last 21 days</div>
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-4">
-    <div id="ece-timeline" class="min-h-64 text-xs text-slate-500">Loading...</div>
-  </div>
-</section>
-
-<section class="mb-6">
-  <div class="flex items-center justify-between mb-2">
-    <h2 class="text-sm font-semibold text-slate-300">Per-source calibration</h2>
-    <div class="text-xs text-slate-500">
-      half-life: {{ g.thresholds.half_life_days }}d ·
-      cold-start min: {{ g.thresholds.min_outcomes }} ·
-      isotonic at: {{ g.thresholds.isotonic_min_outcomes }}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("activity", 15) }} <a class="desk-table-link" href="/sources">Sources</a></div><h1>Confidence check</h1>
+      <p class="desk-muted">Every idea says how sure it is. The bot compares that with how often such ideas won, and corrects it</p></div>
+    <div class="desk-actions"><a href="/calibration" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
+  </header>
+  {% include "partials/calibration_summary.html" %}
+  {% if data %}
+  <section class="desk-panel" id="curve">
+    <div class="desk-panel-heading"><div><h2>All sources together</h2><p>The line marks where the bar should end</p></div></div>
+    {% if data.curve %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="All sources together">
+      <table class="desk-table"><thead><tr><th scope="col">Ideas that were</th><th scope="col" class="desk-wide">Won</th><th scope="col">Trades</th></tr></thead>
+        <tbody>{% for row in data.curve %}
+          <tr><th scope="row">{{ "{:.0f} to {:.0f}% sure".format(100 * row.bin_center - 5, 100 * row.bin_center + 5) }}</th>
+            <td><div class="desk-bar"><i style="width: {{ (100 * row.actual_win_rate)|round(1) }}%"></i><b style="left: {{ (100 * row.bin_center)|round(1) }}%"></b></div> {{ "{:.0%}".format(row.actual_win_rate) }}</td>
+            <td>{{ "{:.0f}".format(row.count) }}</td></tr>
+        {% endfor %}</tbody></table>
     </div>
-  </div>
-  <div class="overflow-x-auto bg-slate-900 border border-slate-800 rounded">
-    <table class="w-full text-xs">
-      <thead class="bg-slate-950/60 text-slate-400">
-        <tr>
-          <th class="text-left py-2 px-3 font-medium">Source</th>
-          <th class="text-left py-2 px-3 font-medium">Side</th>
-          <th class="text-left py-2 px-3 font-medium">Regime</th>
-          <th class="text-right py-2 px-3 font-medium">Samples</th>
-          <th class="text-right py-2 px-3 font-medium">ECE</th>
-          <th class="text-right py-2 px-3 font-medium">Brier</th>
-          <th class="text-left py-2 px-3 font-medium">Quality</th>
-          <th class="text-left py-2 px-3 font-medium">Status</th>
-        </tr>
-      </thead>
-      <tbody class="divide-y divide-slate-800">
-        {% for row in data.sources %}
-        <tr class="{% if row.quarantined %}bg-rose-950/30{% endif %} hover:bg-slate-800/40">
-          <td class="py-1.5 px-3 text-slate-200 font-mono">{{ row.source }}</td>
-          <td class="py-1.5 px-3 text-slate-400">{{ row.side }}</td>
-          <td class="py-1.5 px-3 text-slate-400">{{ row.regime }}</td>
-          <td class="py-1.5 px-3 text-right text-slate-300">{{ '%.0f'|format(row.samples) }}</td>
-          <td class="py-1.5 px-3 text-right
-            {% if row.ece is none %}text-slate-500
-            {% elif row.ece >= 0.25 %}text-rose-300
-            {% elif row.ece >= 0.15 %}text-amber-300
-            {% else %}text-emerald-300{% endif %}">
-            {% if row.ece is none %}—{% else %}{{ '%.3f'|format(row.ece) }}{% endif %}
-          </td>
-          <td class="py-1.5 px-3 text-right text-slate-400">
-            {% if row.brier is none %}—{% else %}{{ '%.3f'|format(row.brier) }}{% endif %}
-          </td>
-          <td class="py-1.5 px-3 text-slate-400">{{ row.quality }}</td>
-          <td class="py-1.5 px-3">
-            {% if row.quarantined %}
-              <span class="inline-block px-2 py-0.5 rounded bg-rose-900/60 text-rose-200 text-[10px]">QUARANTINED</span>
-            {% else %}
-              <span class="inline-block px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">ok</span>
-            {% endif %}
-          </td>
-        </tr>
-        {% else %}
-        <tr><td colspan="8" class="py-6 text-center text-slate-500">No calibration outcomes recorded yet.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
+    {% else %}<p class="desk-decision-empty">No finished paper trade to learn from yet.</p>{% endif %}
+  </section>
 
-<section>
-  <h2 class="text-sm font-semibold text-slate-300 mb-2">Global calibration curve</h2>
-  <div class="bg-slate-900 border border-slate-800 rounded p-4">
-    <div id="curve" class="text-xs"
-         hx-get="/api/calibration/curve?key=global"
-         hx-trigger="load, every 60s"
-         hx-swap="innerHTML"
-         hx-ext="json-enc">
-      <p class="text-slate-500">Loading…</p>
+  <section class="desk-panel" id="groups">
+    <div class="desk-panel-heading"><div><h2>By source, side and market phase</h2>
+      <p>With fewer than {{ data.global.thresholds.min_outcomes }} trades, no idea of a group counts as more than 50% sure</p></div></div>
+    {% if data.sources %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="By source, side and market phase">
+      <table class="desk-table desk-parts"><thead><tr><th scope="col">Source</th><th scope="col">Side</th><th scope="col">Market phase</th><th scope="col">Trades</th><th scope="col">Average error</th><th scope="col">State</th></tr></thead>
+        <tbody>{% for row in data.sources %}
+          <tr><th scope="row">{{ row.name }}{% if row.which %}<small>{{ row.which }}</small>{% endif %}</th>
+            <td>{{ "Both" if row.side == "_" else row.side|capitalize }}</td><td>{{ "Any" if row.regime == "any" else row.regime|replace("_", " ")|capitalize }}</td>
+            <td>{{ "{:.0f}".format(row.samples) }}</td><td>{{ "{:.0f} points".format(100 * row.ece) if row.ece is not none else "" }}</td>
+            <td>{% if row.quarantined %}{{ badge("Blocked", "bad") }}<small><button type="button" class="desk-link-button" data-forget="{{ row.key }}" data-name="{{ row.name }}, {{ row.side }}, {{ row.regime }}">Start over</button></small>
+              {% elif row.samples < data.global.thresholds.min_outcomes %}{{ badge("Too few yet") }}{% else %}{{ badge("Used", "good") }}{% endif %}</td></tr>
+        {% endfor %}</tbody></table>
     </div>
-  </div>
-  <p class="mt-2 text-[10px] text-slate-500">
-    Each bar shows the smoothed (Beta-prior + PAV-monotone) win rate for predictions
-    that fell into that confidence bin. A perfectly calibrated source matches the
-    diagonal: bin 0.5 wins ~50% of the time.
-  </p>
-</section>
+    {% else %}<p class="desk-decision-empty">No finished paper trade to learn from yet.</p>{% endif %}
+  </section>
 
-<script>
-  if (window.__calibrationWsHandler) window.removeEventListener('ws-event', window.__calibrationWsHandler);
-  if (window.__calibrationCurveSwapHandler) document.body.removeEventListener('htmx:afterSwap', window.__calibrationCurveSwapHandler);
-
-  async function renderEceTimeline() {
-    const el = document.getElementById('ece-timeline');
-    if (!el) return;
-    try {
-      const resp = await fetch('/api/calibration/timeline?days=21&top_sources=8');
-      if (!resp.ok) {
-        el.textContent = `Timeline unavailable (${resp.status})`;
-        return;
-      }
-      const payload = await resp.json();
-      const points = payload.points || [];
-      const sources = payload.sources || [];
-      if (!points.length || !sources.length) {
-        el.innerHTML = '<p class="text-slate-500">No labelled decision outcomes with confidence data yet.</p>';
-        return;
-      }
-      const dates = [...new Set(points.map(p => p.date))].sort();
-      const width = 760;
-      const height = 240;
-      const pad = {left: 42, right: 20, top: 14, bottom: 34};
-      const maxY = Math.max(0.30, ...points.map(p => p.ece || 0));
-      const colors = ['#34d399', '#f59e0b', '#60a5fa', '#fb7185', '#a78bfa', '#22d3ee', '#f97316', '#84cc16'];
-      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-      }[ch]));
-      const x = (date) => {
-        const i = dates.indexOf(date);
-        return pad.left + (dates.length <= 1 ? 0 : (i / (dates.length - 1)) * (width - pad.left - pad.right));
-      };
-      const y = (ece) => pad.top + (1 - Math.min(maxY, ece || 0) / maxY) * (height - pad.top - pad.bottom);
-      const lines = sources.map((source, idx) => {
-        const byDate = new Map(points.filter(p => p.source === source).map(p => [p.date, p]));
-        const coords = dates
-          .filter(d => byDate.has(d))
-          .map(d => `${x(d).toFixed(1)},${y(byDate.get(d).ece).toFixed(1)}`)
-          .join(' ');
-        if (!coords) return '';
-        return `<polyline points="${coords}" fill="none" stroke="${colors[idx % colors.length]}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />`;
-      }).join('');
-      const dots = points.map((p) => {
-        const idx = sources.indexOf(p.source);
-        return `<circle cx="${x(p.date).toFixed(1)}" cy="${y(p.ece).toFixed(1)}" r="3" fill="${colors[idx % colors.length]}">
-          <title>${esc(p.date)} ${esc(p.source)}: ECE=${p.ece.toFixed(3)} n=${p.samples}</title>
-        </circle>`;
-      }).join('');
-      const yTicks = [0, maxY / 2, maxY].map(v => `
-        <g>
-          <line x1="${pad.left}" x2="${width - pad.right}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="rgba(148,163,184,0.18)" />
-          <text x="8" y="${(y(v) + 4).toFixed(1)}" fill="#64748b">${v.toFixed(2)}</text>
-        </g>`).join('');
-      const legend = sources.map((s, idx) => `
-        <span class="inline-flex items-center gap-1 mr-3 mb-1">
-          <span class="inline-block w-2 h-2 rounded-full" style="background:${colors[idx % colors.length]}"></span>
-          <span class="text-slate-400">${esc(s)}</span>
-        </span>`).join('');
-      el.innerHTML = `
-        <svg viewBox="0 0 ${width} ${height}" class="w-full h-64" role="img" aria-label="ECE timeline">
-          ${yTicks}
-          <line x1="${pad.left}" x2="${width - pad.right}" y1="${height - pad.bottom}" y2="${height - pad.bottom}" stroke="rgba(148,163,184,0.35)" />
-          ${lines}
-          ${dots}
-          <text x="${pad.left}" y="${height - 8}" fill="#64748b">${dates[0]}</text>
-          <text x="${width - pad.right - 86}" y="${height - 8}" fill="#64748b">${dates[dates.length - 1]}</text>
-        </svg>
-        <div class="mt-3">${legend}</div>`;
-    } catch (e) {
-      el.textContent = 'Timeline failed to load.';
-    }
-  }
-  renderEceTimeline();
-  window.__calibrationWsHandler = (ev) => {
-    if (ev.detail && (ev.detail.kind === 'calibration' || ev.detail.kind === 'cycle')) {
-      renderEceTimeline();
-    }
-  };
-  window.addEventListener('ws-event', window.__calibrationWsHandler);
-
-  // Render the curve JSON into a tiny bar chart whenever HTMX swaps it in.
-  window.__calibrationCurveSwapHandler = (ev) => {
-    if (ev.target.id !== 'curve') return;
-    let payload;
-    try { payload = JSON.parse(ev.target.textContent); } catch { return; }
-    const bins = payload.curve || [];
-    if (!bins.length) {
-      ev.target.innerHTML = '<p class="text-slate-500">No data yet.</p>';
-      return;
-    }
-    const rows = bins.map((b) => {
-      const w = Math.round((b.smoothed_win_rate || 0) * 100);
-      const target = Math.round((b.bin_center || 0) * 100);
-      const delta = Math.abs(w - target);
-      const tone = delta >= 25 ? 'bg-rose-500' : delta >= 12 ? 'bg-amber-500' : 'bg-emerald-500';
-      return `
-        <div class="flex items-center gap-3 py-1">
-          <div class="w-12 text-slate-500">${b.bin_center.toFixed(2)}</div>
-          <div class="flex-1 h-3 bg-slate-800 rounded overflow-hidden relative">
-            <div class="bin-bar h-3 ${tone}" style="width: ${w}%"></div>
-            <div class="absolute inset-y-0" style="left: ${target}%; width: 1px; background: rgba(148,163,184,0.6);"></div>
-          </div>
-          <div class="w-16 text-right text-slate-300">${w}%</div>
-          <div class="w-16 text-right text-slate-500">n=${Math.round(b.count || 0)}</div>
-        </div>`;
-    }).join('');
-    ev.target.innerHTML = rows;
-  };
-  document.body.addEventListener('htmx:afterSwap', window.__calibrationCurveSwapHandler);
-  window.addEventListener('dashboard:before-page-swap', () => {
-    if (window.__calibrationWsHandler) window.removeEventListener('ws-event', window.__calibrationWsHandler);
-    if (window.__calibrationCurveSwapHandler) document.body.removeEventListener('htmx:afterSwap', window.__calibrationCurveSwapHandler);
-  }, {once: true});
-</script>
-{% endif %}
+  <dialog id="forget" class="desk-dialog"><form method="dialog">
+    <h2>Forget these trades?</h2>
+    <p class="desk-muted">The bot forgets how the ideas of <b></b> ended, unblocks them and learns anew. The trades themselves stay.</p>
+    <label>Why? <input name="reason" required minlength="4" autocomplete="off"></label>
+    <p class="tone-text-bad" role="alert"></p>
+    <div class="desk-actions"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="desk-danger">Forget them</button></div>
+  </form></dialog>
+  <script>
+    (() => {
+      const dialog = document.getElementById('forget'), form = dialog.querySelector('form'), error = dialog.querySelector('[role=alert]');
+      let key = '';
+      document.querySelectorAll('[data-forget]').forEach((button) => button.addEventListener('click', () => {
+        key = button.dataset.forget; dialog.querySelector('b').textContent = button.dataset.name; error.textContent = ''; form.reset(); dialog.showModal();
+      }));
+      form.addEventListener('submit', async (event) => {
+        if (event.submitter.value !== 'ok') return;
+        event.preventDefault();
+        const answer = await fetch('/api/sources/clear_quarantine', {method: 'POST', body: new URLSearchParams({key, audit_reason: form.reason.value})}).catch(() => null);
+        if (answer && answer.ok) location.reload();
+        else error.textContent = answer ? (await answer.json().catch(() => ({}))).message || 'That did not work.' : 'No connection.';
+      });
+    })();
+  </script>
+  {% endif %}
+</div>
 {% endblock %}

@@ -176,6 +176,20 @@ body.desk-body, html.theme-light body.desk-body {
 .desk-settings-list dd { margin: 0; font-weight: 650; text-align: end; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .crash-account .desk-kpis { margin: 0; border-block-end: 0; }
 .desk-command { margin: 0; padding: 12px 16px; border-top: 1px solid var(--desk-line); overflow-x: auto; font-size: 12px; }
+.desk-table .desk-wide { width: 60%; }
+.desk-bar { position: relative; display: inline-block; vertical-align: middle; width: min(360px, 65%); height: 10px; margin-inline-end: 8px; border-radius: 3px; background: var(--desk-raised); }
+.desk-bar i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--desk-stock); }
+.desk-bar b { position: absolute; inset-block: -3px; width: 2px; background: var(--desk-ink); }
+.desk-link-button { padding: 0; border: 0; background: none; color: var(--desk-good); font: inherit; cursor: pointer; }
+.desk-link-button:hover { text-decoration: underline; }
+.desk-dialog { width: min(430px, 92vw); padding: 18px; border: 1px solid var(--desk-line); border-radius: 8px; background: var(--desk-panel); color: var(--desk-ink); }
+.desk-dialog::backdrop { background: rgb(0 0 0 / .55); }
+.desk-dialog form { display: grid; gap: 12px; }
+.desk-dialog label { display: grid; gap: 4px; font-size: 13px; }
+.desk-dialog input { height: 38px; padding: 0 10px; border: 1px solid var(--desk-line); border-radius: 6px; color: var(--desk-ink); background: var(--desk-bg); }
+.desk-dialog .desk-actions { justify-content: flex-end; }
+.desk-dialog .desk-actions button { height: 36px; padding: 0 14px; border: 1px solid var(--desk-line); border-radius: 6px; background: var(--desk-raised); color: var(--desk-ink); cursor: pointer; }
+.desk-dialog .desk-actions .desk-danger { border-color: var(--desk-bad); background: var(--desk-bad-bg); color: var(--desk-bad); }
 .desk-login { min-height: 100vh; display: grid; place-items: center; padding: 18px; box-sizing: border-box; }
 .desk-login-form { box-sizing: border-box; width: min(100%, 385px); padding: 24px; border: 1px solid var(--desk-line); border-radius: 8px; background: var(--desk-panel); }
 .desk-login-form h1 { font-size: 25px; line-height: 1.2; margin: 20px 0 18px; }

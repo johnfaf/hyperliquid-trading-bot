@@ -87,8 +87,8 @@ def _mk_calib(db, rows):
 def test_source_ic_weight_predictive_scales_up(tmp_path):
     db = str(tmp_path / "c.db")
     # Monotone: higher predicted confidence -> higher realized pnl (IC ~ +1).
-    _mk_calib(db, [("funding_div", i / 12.0, float(i)) for i in range(12)])
-    w = source_ic_weight("funding_div", db, min_n=10)
+    _mk_calib(db, [(f"funding_div|{side}|trend", i / 12.0, float(i)) for i in range(6) for side in ("long", "short")])
+    w = source_ic_weight("funding_div", db, min_n=10)   # Records are kept by side and market phase, the check is not
     assert w > 1.0
 
 
