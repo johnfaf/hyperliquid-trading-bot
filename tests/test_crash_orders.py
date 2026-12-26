@@ -8,6 +8,7 @@ import sys
 from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -16,7 +17,7 @@ from eth_account.messages import encode_typed_data
 
 from scripts import crash_buyer as command
 from src.signals.crash_dips import Rule
-from src.trading import testnet
+from src.trading import crash_alarm, testnet
 from src.trading.crash_buyer import CrashBuyer, status
 from src.trading.crash_orders import TestnetBuyer, drill
 
@@ -649,6 +650,53 @@ def test_paper_and_test_orders_have_files_of_their_own(monkeypatch):
     monkeypatch.setattr(command.config, "DB_PATH", "/data/bot.db")
     files = [command.account_file(argparse.Namespace(file=None, test_orders=on)) for on in (False, True)]
     assert files == [Path("/data/bot.crash_buyer.sqlite3"), Path("/data/bot.crash_test.sqlite3")]
+
+
+def silent(exchange):
+    exchange.fault = lambda kind: "silent"
+
+
+def key_ran_out(exchange):
+    exchange.roles["test"] = {}
+
+
+def key_question_lost(exchange):
+    exchange.fault = lambda kind: kind == "userRole"
+
+
+@pytest.mark.parametrize("trouble, words", [
+    (silent, "the test network does not answer"),
+    (key_ran_out, "the key of its API wallet no longer works"),
+    (key_question_lost, None),
+])
+def test_the_alarm_tells_when_the_test_network_or_the_key_fails(running, exchange, monkeypatch, trouble, words):
+    buyer, _, minutes, _ = running
+    signals, asked, answer = [], Counter(), exchange.post
+
+    def signal(url, data, timeout):
+        signals.append((url.rsplit("/", 1)[1], " ".join(data.decode().split())))
+        return SimpleNamespace(status_code=200, text="OK")
+
+    def post(url, body):
+        asked[body.get("type")] += 1
+        return answer(url, body)
+    monkeypatch.setattr(crash_alarm.requests, "post", signal)
+    monkeypatch.setattr(testnet, "post", post)
+    buyer.alarm.file.write_text("https://hc-ping.com/an-address")
+
+    minutes(buyer, 170)
+    assert asked["userRole"] == 2 * 3                # Once an hour on each network, not every minute
+    healthy = exchange.fault, exchange.roles["test"]
+    trouble(exchange)
+    minutes(buyer, 20)                               # Not long enough for an email, though the key is looked at just then
+    exchange.fault, exchange.roles["test"] = healthy
+    minutes(buyer, 120)
+    assert "fail" not in {event for event, _ in signals} and "all is well" in signals[-1][1]
+
+    trouble(exchange)
+    minutes(buyer, 120)
+    said = {text.split(": ")[1] for event, text in signals if event == "fail"}
+    assert said == ({f"{words}. What to do about an alarm"} if words else set())
 
 
 def test_an_older_paper_account_still_opens(tmp_path, exchange):

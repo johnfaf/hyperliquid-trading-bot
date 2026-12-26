@@ -1,5 +1,7 @@
-"""The crash buyer buys only market-wide crashes, keeps honest books, and survives restarts and a silent exchange."""
+"""The crash buyer buys only market-wide crashes, keeps honest books, survives restarts, and calls for help when it cannot work."""
+import logging
 import math
+import os
 import re
 import sqlite3
 import subprocess
@@ -8,12 +10,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import requests
 
 import config
 from scripts import crash_buyer as command
 from scripts import strategy_check
 from src.backtest.simulator import DAY_MS, HOUR_MS
 from src.signals.crash_dips import Rule, dips, most_traded, normal_move, orders
+from src.trading import crash_alarm
 from src.trading.crash_buyer import CrashBuyer, path_for, status, take
 
 MINUTE = 60_000
@@ -337,6 +341,324 @@ def test_a_market_order_walks_the_book():
     assert take(asks, quantity=13) is None and take([], dollars=1) is None
 
 
+# --- the email alarm ----------------------------------------------------------------------
+
+ADDRESS = "https://hc-ping.com/a674d506-5a45-45b9-9e2a-45a130cbe035"
+
+
+class Service:
+    """Healthchecks.io with one new check, as its published source code works.  Nobody changed the check's settings."""
+    period, grace = DAY_MS, HOUR_MS
+
+    def __init__(self):
+        self.now, self.status, self.reported, self.started = NOON, "new", None, None
+        self.signals, self.emails, self.last, self.answer = [], [], "", None
+
+    def post(self, url, data, timeout):
+        assert max(timeout) <= 10, "a silent service must not hold up trading for long"
+        if self.answer:
+            return self.answer(url)
+        address, event = url[:len(ADDRESS)], url[len(ADDRESS):]
+        if address != ADDRESS:
+            return SimpleNamespace(status_code=200, text="OK (not found)")
+        assert event in {"", "/start", "/fail"}
+        self.signals.append((self.now, event))
+        lines = data.decode().splitlines()
+        assert max(len(line) for line in lines if line != crash_alarm.GUIDE) <= 45 and lines[-1] == crash_alarm.GUIDE
+        self.last = " ".join(" ".join(lines).split())
+        if event == "/start":
+            self.started = self.now
+        else:
+            self.reported, self.started = self.now, None
+            self.becomes("down" if event == "/fail" else "up", self.now)
+        return SimpleNamespace(status_code=200, text="OK\n")
+
+    def becomes(self, status, when):
+        if status != self.status and (self.status, status) != ("new", "up"):
+            self.emails.append((status.upper(), when, self.last))
+        self.status = status
+
+    def wait_until(self, now):
+        self.now = now
+        due = min(self.reported + self.period, self.started or math.inf) + self.grace if self.status == "up" else math.inf
+        if now >= due:
+            self.becomes("down", due)
+
+
+@pytest.fixture
+def service(monkeypatch):
+    fake = Service()
+    monkeypatch.setattr(crash_alarm.requests, "post", fake.post)
+    return fake
+
+
+@pytest.fixture
+def watched(open_account, service):
+    """A crash buyer with an alarm, the time that is now, and a way to let time pass for both it and the service."""
+    buyer, now = open_account()
+    buyer._checked_ms = now
+    crash_alarm.file_for(buyer.path).write_text(ADDRESS)
+
+    def live(now, minutes, buyer=buyer):
+        for t in range(now, now + minutes * MINUTE, MINUTE):
+            service.wait_until(t)
+            for second in range(3):
+                try:
+                    buyer.tick(t + second * 1_000)
+                except ArithmeticError:   # Raised by a test; the bot logs such things and goes on
+                    pass
+        return now + minutes * MINUTE
+    return buyer, now, live
+
+
+def test_an_email_comes_an_hour_after_it_goes_silent(watched, service, exchange):
+    buyer, now, live = watched
+    crash(exchange)
+    now = live(now, 3 * 60)
+    assert service.emails == [] and service.status == "up"
+    assert len(service.signals) == 2 * 3 * 12                       # Two every five minutes
+
+    last = service.signals[-1][0]                                   # The server is switched off
+    service.wait_until(last + HOUR_MS - 1)
+    assert service.emails == []
+    service.wait_until(last + HOUR_MS)
+    ((state, when, text),) = service.emails
+    assert (state, when) == ("DOWN", last + HOUR_MS)
+    assert "all is well, and it holds ETH, SOL. If the subject says DOWN, nothing was heard" in text and crash_alarm.utc(last) in text
+
+    live(last + 3 * HOUR_MS, 15, CrashBuyer(buyer.path, feed=exchange))
+    assert [e[0] for e in service.emails] == ["DOWN", "UP"]
+
+
+def test_a_short_pause_of_the_exchange_is_not_worth_an_email(watched, service, exchange):
+    buyer, now, live = watched
+    now = live(now, 10)
+    exchange.silent = {"mids"}
+    now = live(now, 30)
+    exchange.silent = set()
+    now = live(now, 60)
+    assert service.emails == []
+
+    exchange.silent = {"mids"}
+    since = now - MINUTE
+    now = live(now, 6 * 60)
+    ((state, when, text),) = service.emails                         # One, though the signals go on
+    assert state == "DOWN" and since + 30 * MINUTE <= when <= since + 36 * MINUTE
+    assert "running, but something has been wrong since" in text and "no price check has worked" in text
+    failures = [t for t, event in service.signals if event == "/fail"]
+    assert len(failures) > 60 and min(np.diff(failures)) == 5 * MINUTE
+
+    exchange.silent = set()
+    live(now, 15)
+    assert [e[0] for e in service.emails] == ["DOWN", "UP"] and "all is well" in service.emails[1][2]
+
+
+def test_a_restart_causes_no_email(watched, service, exchange):
+    buyer, now, live = watched
+    now = live(now, 10)
+    live(now, 60, CrashBuyer(buyer.path, feed=exchange))            # It has no price history at first
+    assert service.emails == [] and service.signals[-1][0] > now + 50 * MINUTE
+
+
+def goes_on(buyer, exchange, monkeypatch):
+    pass
+
+
+def cannot_sell(buyer, exchange, monkeypatch):
+    with sqlite3.connect(buyer.path) as db:
+        db.execute("UPDATE trades SET due_ms = opened_ms")
+    exchange.silent = {"book"}
+
+
+def loses_too_much(buyer, exchange, monkeypatch):
+    with sqlite3.connect(buyer.path) as db:
+        db.execute("UPDATE account SET cash = 1300")
+
+
+def loses_too_much_and_cannot_sell(buyer, exchange, monkeypatch):
+    loses_too_much(buyer, exchange, monkeypatch)
+    exchange.silent = {"book"}
+
+
+def buys_half_of_too_little(buyer, exchange, monkeypatch):
+    with sqlite3.connect(buyer.path) as db:
+        db.execute("UPDATE account SET start = 800, cash = 600")    # Down a quarter
+
+
+def forgets_its_history(buyer, exchange, monkeypatch):
+    buyer.moves, buyer._loading_day, exchange.silent = {}, -1, {"BTC"}
+
+
+def has_yesterdays_history(buyer, exchange, monkeypatch):
+    buyer._ranked_day -= 1
+    buyer._loading_day, exchange.silent = -1, {"contexts"}
+
+
+def gets_no_history(buyer, exchange, monkeypatch):
+    has_yesterdays_history(buyer, exchange, monkeypatch)
+    buyer._ranked_day -= 1
+
+
+def cannot_ask(buyer, exchange, monkeypatch):
+    monkeypatch.setattr(exchange, "get_all_mids", lambda: 1 / 0)
+
+
+def cannot_act(buyer, exchange, monkeypatch):
+    monkeypatch.setattr(buyer, "_act", lambda *_: 1 / 0)
+
+
+@pytest.mark.parametrize("trouble, words", [
+    (goes_on, None),
+    (cannot_sell, "it could not sell ETH, SOL in time"),
+    (loses_too_much, "it has stopped for good"),
+    (loses_too_much_and_cannot_sell, "it could not sell ETH, SOL in time"),
+    (buys_half_of_too_little, "too small for the exchange's smallest order, $10"),
+    (forgets_its_history, "too little price history"),
+    (has_yesterdays_history, None),
+    (gets_no_history, "no new price history"),
+    (cannot_ask, "no price check has worked"),
+    (cannot_act, "no price check has worked"),
+])
+def test_an_email_says_what_is_wrong(watched, service, exchange, monkeypatch, trouble, words):
+    buyer, now, live = watched
+    crash(exchange)
+    now = live(now, 10)
+    trouble(buyer, exchange, monkeypatch)
+    live(now, 2 * 60)
+    if words is None:
+        assert service.emails == []
+    else:
+        ((state, when, text),) = service.emails
+        assert state == "DOWN" and words in text and when < now + 100 * MINUTE
+
+
+@pytest.mark.parametrize("answer", [
+    lambda url: (_ for _ in ()).throw(requests.ConnectionError(f"no route to {url}")),
+    lambda url: (_ for _ in ()).throw(OSError(f"{url} is broken")),
+    lambda url: SimpleNamespace(status_code=200, text="OK (rate limited)"),
+    lambda url: SimpleNamespace(status_code=200, text="OK (not found)"),
+    lambda url: SimpleNamespace(status_code=503, text="OK"),
+    lambda url: SimpleNamespace(status_code=200, text=f"Blocked: {url}"),
+])
+def test_a_broken_alarm_does_not_disturb_trading(watched, service, exchange, answer, caplog):
+    buyer, now, live = watched
+    crash(exchange, sol=1.0)
+    service.answer = answer
+    with caplog.at_level(logging.WARNING):
+        now = live(now, 10)
+    assert [t["coin"] for t in trades(buyer)] == ["ETH"]
+    said = [r for r in caplog.records if "the email alarm" in r.getMessage()]
+    assert len(said) == 10 and not any(r.exc_info for r in said)    # Tried once a minute, and one line each time
+    assert ADDRESS[-36:] not in caplog.text                         # Whoever knows it can silence the alarm
+    service.answer = None                                           # It recovers by itself
+    live(now, 1)
+    assert [event for _, event in service.signals] == ["", "/start"]
+
+
+def test_a_fault_in_the_alarm_itself_does_not_disturb_trading(watched, exchange, monkeypatch, caplog):
+    buyer, now, live = watched
+    crash(exchange, sol=1.0)
+    monkeypatch.setattr(buyer, "_report", lambda now: {}[now])
+    live(now, 10)
+    assert [t["coin"] for t in trades(buyer)] == ["ETH"] and "the email alarm failed" in caplog.text
+
+
+def test_without_an_alarm_nothing_is_sent(watched, service, exchange):
+    buyer, now, live = watched
+    now = live(now, 10)
+    crash_alarm.file_for(buyer.path).unlink()
+    service.signals.clear()
+    now = live(now, 30)
+    exchange.silent = {"mids"}
+    now = live(now, 90)
+    assert service.signals == []
+    crash_alarm.file_for(buyer.path).write_text(ADDRESS)            # Set up in the middle of some trouble
+    now = live(now, 25)
+    assert service.signals == []                                    # It only counts from now on
+    live(now, 10)
+    assert service.signals[0][1] == "/fail"
+
+
+def test_setting_up_the_alarm(watched, service, exchange, monkeypatch, capsys):
+    buyer, now, live = watched
+    file = crash_alarm.file_for(buyer.path)
+    file.unlink()
+    service.wait_until(now)
+
+    def set_up(*typed):
+        answers = iter(typed)
+        monkeypatch.setattr("builtins.input", lambda _: next(answers))
+        assert command.main(["alarm", "--file", str(buyer.path)]) == 0
+        return capsys.readouterr().out
+
+    assert "Nothing was changed" in set_up("") and not file.exists()
+    unknown = ADDRESS.replace("a674", "0000")
+    said = set_up("someone@example.org", unknown, "")
+    assert "36 letters" in said and "does not know this address" in said and not file.exists() and service.emails == []
+
+    page = f"  https://healthchecks.io/checks/{ADDRESS[-36:].upper()}/details/ "   # Copied from the browser instead
+    assert "The alarm is set" in set_up(page)
+    assert file.read_text() == ADDRESS and file.stat().st_mode & 0o777 == 0o600
+    ((state, _, text),) = service.emails
+    assert state == "DOWN" and "only a test" in text
+    now = live(now, 2)
+    assert [e[0] for e in service.emails] == ["DOWN", "UP"]         # The running crash buyer has found the address
+
+    set_up(unknown, "")                                             # A mistake keeps the old one
+    assert file.read_text() == ADDRESS
+    set_up(ADDRESS)                                                 # Setting it up again tests it again,
+    set_up(ADDRESS)                                                 # also when the alarm is still on
+    assert [e[0] for e in service.emails] == ["DOWN", "UP", "DOWN", "UP", "DOWN"]
+    monkeypatch.setattr("builtins.input", lambda _: (_ for _ in ()).throw(EOFError))
+    assert command.main(["alarm", "--file", str(buyer.path)]) == 0 and "docker exec -it" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="no account"):
+        command.main(["alarm", "--file", str(buyer.path) + ".missing"])
+
+
+def test_status_says_whether_the_alarm_works(watched, service, exchange, monkeypatch, capsys):
+    buyer, now, live = watched
+    file, touch = crash_alarm.file_for(buyer.path), os.utime
+
+    def shown(at):
+        monkeypatch.setattr(command.time, "time", lambda: at / 1000)
+        command.main(["status", "--file", str(buyer.path)])
+        return capsys.readouterr().out
+
+    # Files get the real time, so move it to the made-up one
+    monkeypatch.setattr(crash_alarm.os, "utime", lambda path: touch(path, (service.now / 1000, service.now / 1000)))
+    now = live(now, 12)
+    assert "Email alarm: on" in shown(now)
+    service.answer = lambda url: SimpleNamespace(status_code=200, text="OK (not found)")
+    broken = now
+    now = live(now, 20)
+    assert "Email alarm: NOT WORKING since" in shown(now) and command._day(broken)[:15] in shown(now)
+    late = shown(now + HOUR_MS)                                     # It does not run at all: then the email is on its way
+    assert "NOT RUNNING" in late and "Email alarm: on" in late
+    file.unlink()
+    assert f"Email alarm: off. How to set it up: {crash_alarm.GUIDE}" in shown(now)
+
+
+def test_status_tells_of_late_sales_and_missing_history(open_account, exchange, monkeypatch, capsys):
+    buyer, now = open_account()
+    crash(exchange)
+    run(buyer, now, 1)
+    with sqlite3.connect(buyer.path) as db:
+        db.execute("UPDATE trades SET due_ms = opened_ms")
+        db.execute("UPDATE account SET btc_dip = NULL")
+    monkeypatch.setattr(command.time, "time", lambda: now / 1000 + 600)
+    command.main(["status", "--file", str(buyer.path)])
+    printed = capsys.readouterr().out
+    assert "LATE: it could not sell ETH, SOL in time" in printed and "Not ready to buy" in printed
+
+
+def test_the_link_in_the_emails_leads_to_the_guide():
+    def headings(file):
+        return {h.lower().replace(" ", "-") for h in re.findall(r"^#+ (.+)$", (ROOT / file).read_text(), re.M)}
+
+    assert crash_alarm.GUIDE.split("#")[1] in headings("README.md") and len(crash_alarm.GUIDE) < 65
+    assert "(docs/crash-buyer.md#email-alarm)" in (ROOT / "README.md").read_text() and "email-alarm" in headings("docs/crash-buyer.md")
+
+
 # --- running it ---------------------------------------------------------------------------
 
 def test_status_command(open_account, exchange, capsys):
@@ -349,7 +671,7 @@ def test_status_command(open_account, exchange, capsys):
     run(buyer, now, 24 * 60 + 2)
     assert command.main(["status", "--file", str(buyer.path)]) == 0
     printed = capsys.readouterr().out
-    assert "1 finished trades on 1 crash days, 0 open" in printed
+    assert "1 finished trades on 1 crash days, 0 open" in printed and "LATE" not in printed
     assert "NOT RUNNING" in printed and "buying starts at -1.00%" in printed
 
 
@@ -378,6 +700,14 @@ def test_the_small_container_uses_the_bots_own_versions():
     locked = set(re.findall(r"^([\w.-]+)==", (ROOT / "requirements.lock").read_text(), re.M))
     packages = set(re.search(r"set\('([^']+)'", small).group(1).replace("\\", " ").split())
     assert {"numpy", "requests", "eth-account", "msgpack"} <= packages <= locked and "--require-hashes" in small
+
+
+def test_the_installer_knows_where_both_alarms_are_kept():
+    script = (ROOT / "deploy/crash-buyer/install.sh").read_text()
+    for name, account in (("hyperliquid-crash-buyer", "bot.crash_buyer.sqlite3"),
+                          ("hyperliquid-crash-buyer-test", "bot.crash_test.sqlite3")):
+        assert f"name={name} " in script and f"account={account}" in script
+        assert f"/var/lib/{name}/{crash_alarm.file_for(Path(account))}" in script
 
 
 def test_the_installer_leaves_other_containers_alone_and_refuses_odd_versions():

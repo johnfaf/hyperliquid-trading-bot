@@ -99,8 +99,8 @@ or on any other. It holds no keys, uses about 80 MB of memory and does not touch
 curl -fsSL https://raw.githubusercontent.com/johnfaf/hyperliquid-trading-bot/main/deploy/crash-buyer/install.sh | sudo bash
 ```
 
-It needs about six minutes to load prices, and starts again by itself after a crash or reboot. Run the
-command again to update. See how it is doing:
+It needs about six minutes to load prices, and starts again by itself after a crash or reboot. At the end it
+offers to set up an [email alarm](#email-alarm). Run the command again to update. See how it is doing:
 
 ```bash
 sudo docker exec hyperliquid-crash-buyer python -m scripts.crash_buyer status
@@ -129,6 +129,49 @@ Sell everything and stop for good:
 ```bash
 sudo docker exec hyperliquid-crash-buyer python -m scripts.crash_buyer close
 ```
+
+## Email alarm
+
+The crash buyer cannot tell you that its own server is down. [Healthchecks.io](https://healthchecks.io) can: it
+gets a signal every five minutes, and sends you an email when none has come for an hour. The free plan is enough.
+
+1. **Sign up** there with your email address and open the link it sends you. Leave its settings as they are.
+2. **Copy the address** beside "My First Check". It starts with `https://hc-ping.com/`. Keep it to yourself:
+   whoever has it can silence the alarm.
+3. **On your server,** run the installer again, or only this:
+
+```bash
+sudo docker exec -it hyperliquid-crash-buyer python -m scripts.crash_buyer alarm
+```
+
+Paste the address there. Two emails should come: a test alarm, **DOWN**, at once, and **UP** within ten minutes,
+when the crash buyer reports that it is ready. From then on, `status` shows whether the alarm works.
+
+The crash buyer with [test orders](#test-orders) needs an address of its own: click "Add Check" for a second one,
+and run its installer again. With one address for both, each would hide that the other has stopped.
+
+After that an email comes only when something is wrong. The reason stands at its top or under "Last Ping Body":
+
+| The email says | What happened | What to do |
+|---|---|---|
+| success signal did not arrive on time | Nothing was heard for an hour. The server, the container or its network is down | Run the installer again, which starts it afresh and keeps the account. If you cannot log in to the server, restart it on your host's website |
+| no price check has worked | It runs, but got no prices for half an hour. Mostly Hyperliquid is down then | Wait for the UP email. If Hyperliquid's website works, run the installer again |
+| it could not sell … in time | Nobody is bidding, or the order book is missing | It tries again every minute. Look at `sudo docker logs --tail 50 hyperliquid-crash-buyer` |
+| it has stopped for good | It lost 30%, or you used `close` | Look at its results with `status`, then [remove it](#run-it) and pause the check |
+| too little, or no new, price history | Hyperliquid sends prices but not the past ones it needs | Run the installer again |
+| too small for the exchange's smallest order | The account has lost so much that its buys would be under $10 | It can only sell what it holds. It buys again if the account recovers |
+| the test network does not answer | Only play money is affected | Wait for the UP email |
+| the key of its API wallet no longer works | Such a key works for half a year at most | Make a new one, as under [Test orders](#test-orders) |
+
+- Trouble that lasts less than half an hour causes no email, so a short outage or an update does not wake you.
+- If you remove the crash buyer on purpose, pause the check there afterwards. Not before: the next signal would
+  start it again.
+- If `status` says that the alarm is not working, Healthchecks.io cannot be reached or no longer knows the address.
+  If it stays so for an hour, do steps 2 and 3 again.
+- Healthchecks.io deletes an account that nobody has logged in to for a year, and the alarm with it. It writes to
+  you a month before. Log in then.
+- A signal says which coins are held and what is wrong. It holds no amounts, wallet addresses or keys.
+- The alarm also works for the crash buyer inside the main bot: use step 3 with the name of that container.
 
 ## Test orders
 
@@ -174,7 +217,7 @@ sudo docker exec hyperliquid-crash-buyer-test python -m scripts.crash_buyer test
 ```
 
 Stopping for good and removing it work as above, with this container's name and `--test-orders` after `close`.
-For another key (an API wallet expires after some months), delete
+For another key (an API wallet expires after half a year at most), delete
 `/var/lib/hyperliquid-crash-buyer-test/testnet_key.json` and run the installer again.
 
 ### When something goes wrong

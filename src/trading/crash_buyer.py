@@ -21,6 +21,7 @@ from src.backtest.simulator import DAY_MS, HOUR_MS
 from src.core import clock_provider
 from src.data import hyperliquid_client
 from src.signals import crash_dips
+from src.trading.crash_alarm import Alarm
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,7 @@ CANDIDATES = 40        # Coins measured each day to find the 20 most traded over
 MAX_TRIES = 5          # Requests for one coin's history before going on without it today
 HALVE_AT = 0.15        # Down this much from the start: half-size buys, until half of it is won back
 STOP_AT = 0.30         # Down this much from the start: sell everything and stop for good
+SLOW_MS = 3 * MINUTE_MS   # What happens every minute is overdue after this
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS account (
     id INTEGER PRIMARY KEY CHECK (id = 1), started_ms INTEGER NOT NULL, start REAL NOT NULL, cash REAL NOT NULL,
@@ -81,7 +83,8 @@ class CrashBuyer:
         self._hourly: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
         self._filled_at: Dict[str, int] = {}
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        now = clock_provider.unix_ms()
+        now = self._checked_ms = clock_provider.unix_ms()   # When a price check last worked
+        self.alarm = Alarm(self.path)
         with closing(self._connect()) as db, db:
             db.executescript(_SCHEMA)
             db.execute("INSERT OR IGNORE INTO account (id, started_ms, start, cash, value, funded_hour) "
@@ -95,8 +98,14 @@ class CrashBuyer:
     # ── Every few seconds ─────────────────────────────────────────
 
     def tick(self, now: Optional[int] = None) -> None:
-        """Act on the first call of each minute; load history, one request at a time, on the others."""
         now = clock_provider.unix_ms() if now is None else now
+        try:
+            self._check(now)
+        finally:
+            self.alarm.beat(now, self._report)   # Also when the check failed: that is what an alarm is for
+
+    def _check(self, now: int) -> None:
+        """Act on the first call of each minute; load history, one request at a time, on the others."""
         minute = now // MINUTE_MS
         if minute == self._minute:
             self._load_history(now)
@@ -112,6 +121,7 @@ class CrashBuyer:
             for old in [m for m in seen if m <= minute - 60]:
                 del seen[old]
         self._act(now, prices)
+        self._checked_ms = now
 
     # ── History ───────────────────────────────────────────────────
 
@@ -318,6 +328,33 @@ class CrashBuyer:
             if result <= -STOP_AT and not account["stopped_ms"]:
                 db.execute("UPDATE account SET stopped_ms = ?", (now,))
                 logger.critical("Crash buyer: down %.0f%% from the start. Selling everything and stopping.", -100 * result)
+
+    # ── For the email alarm ───────────────────────────────────────
+
+    def _report(self, now: int) -> Tuple[str, str]:
+        """(What keeps it from buying the next crash or from selling in time, or ""; what it holds)."""
+        with closing(self._connect()) as db:
+            account, trades = db.execute("SELECT * FROM account").fetchone(), self._open(db)
+        late, trouble = overdue(account, trades, now), ""
+        if now > self._checked_ms + SLOW_MS:
+            trouble = "no price check has worked"
+        elif late:
+            trouble = f"it could not sell {', '.join(late)} in time"
+        elif account["stopped_ms"]:
+            trouble = "it has stopped for good, by the loss limit or the close command"
+        elif account["btc_dip"] is None or account["btc_needs"] is None:
+            trouble = "it has too little price history to see a crash"
+        elif self._ranked_day < now // DAY_MS - 1:
+            trouble = "it gets no new price history, so its list of coins is out of date"
+        elif account["value"] * self.rule.fraction * account["size"] < MIN_ORDER:
+            trouble = f"the account is too small for the exchange's smallest order, ${MIN_ORDER:.0f}"
+        return trouble, ", ".join(t["coin"] for t in trades) or "nothing"
+
+
+def overdue(account: Any, trades: Sequence[Any], now: int) -> List[str]:
+    """Coins that should have been sold some minutes ago."""
+    return [t["coin"] for t in trades if not t["closed_ms"]
+            and now > min(t["due_ms"], account["stopped_ms"] or t["due_ms"]) + SLOW_MS]
 
 
 def status(path: Path) -> Dict[str, Any]:

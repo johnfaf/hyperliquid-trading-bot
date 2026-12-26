@@ -30,6 +30,13 @@ The bot runs a 3-tier scheduling loop:
 
 The signal pipeline is deliberately aggressive: of the ~900 strategies generated per cycle, only 1-3 make it through to execution. Each signal passes through schema validation, confidence checks, exposure limits, regime alignment, conflict detection, cooldown enforcement, funding rate risk, and predictive de-risking before it can trade.
 
+## Crash Buyer
+
+The one strategy here that passes the [strategy check](docs/strategy-check.md): it buys market-wide crashes and sells a day later. It trades on paper, or with play money on Hyperliquid's test network, and runs alone in a small container.
+
+- [How it works, how it was tested, and how to run it](docs/crash-buyer.md)
+- [Its email alarm](docs/crash-buyer.md#email-alarm): how to set it up, and **what to do when you get one**
+
 ## Project Structure
 
 ```
@@ -110,6 +117,7 @@ The signal pipeline is deliberately aggressive: of the ~900 strategies generated
 │   │   ├── copy_trader.py           # Copy trading engine
 │   │   ├── crash_buyer.py           # Paper account that buys market-wide crashes
 │   │   ├── crash_orders.py          # The same with orders on Hyperliquid's test network (play money)
+│   │   ├── crash_alarm.py           # Sends an email, through Healthchecks.io, when the crash buyer stops
 │   │   ├── live_trader.py           # Live execution (agent-wallet signing)
 │   │   ├── maker_first_executor.py  # A6: maker-first execution policy (module-only)
 │   │   ├── scaling_tiers.py         # T0-T4 live scaling ladder
@@ -180,6 +188,7 @@ python -m scripts.strategy_check recorded    # What copy, options and Polymarket
 # The one strategy that passes the check, on paper. Runs inside the bot, or alone on a small server. See docs/crash-buyer.md
 python -m scripts.crash_buyer status
 python -m scripts.crash_buyer run
+python -m scripts.crash_buyer alarm                # Get an email when it stops
 python -m scripts.crash_buyer run --test-orders    # Real orders with play money, after test-setup and test-drill
 
 # Diagnostic tools
