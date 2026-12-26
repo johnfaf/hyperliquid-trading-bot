@@ -383,6 +383,22 @@ class HyperliquidResearchBot:
             except Exception as exc:
                 self.logger.warning("Crash buyer not started: %s", exc)
 
+        if config.POLYMARKET_REWARDS_ENABLED:
+            try:
+                from src.trading import polymarket_rewards
+
+                self.task_runner.register(
+                    "bg-polymarket-rewards",
+                    polymarket_rewards.PolymarketRewards(
+                        polymarket_rewards.path_for(), config.POLYMARKET_REWARDS_BALANCE).tick,
+                    interval_seconds=5,
+                    max_retries=10,
+                )
+                health_registry.register("bg-polymarket-rewards", affects_trading=False)
+                self._startup_background_task_names.append("bg-polymarket-rewards")
+            except Exception as exc:
+                self.logger.warning("Polymarket reward offers not started: %s", exc)
+
         if not self._deferred_background_task_names:
             self._deferred_background_tasks_started = True
 

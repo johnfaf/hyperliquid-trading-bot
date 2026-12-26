@@ -584,6 +584,9 @@ SIGNAL_LOG_MIN_FREE_MB = _safe_env_float("SIGNAL_LOG_MIN_FREE_MB", 1024.0, lo=0.
 # Buys market-wide crashes in a paper account of its own.  See docs/crash-buyer.md.
 CRASH_BUYER_ENABLED = _safe_env_bool("CRASH_BUYER_ENABLED", True)
 CRASH_BUYER_BALANCE = _safe_env_float("CRASH_BUYER_BALANCE", 2_000.0, lo=1_200.0, hi=10_000_000.0)
+# Earns Polymarket's daily rewards for resting offers, with practice money.  See docs/polymarket-rewards.md.
+POLYMARKET_REWARDS_ENABLED = _safe_env_bool("POLYMARKET_REWARDS_ENABLED", True)
+POLYMARKET_REWARDS_BALANCE = _safe_env_float("POLYMARKET_REWARDS_BALANCE", 2_000.0, lo=500.0, hi=10_000_000.0)
 PAPER_FUNDING_LEDGER_ENABLED = _safe_env_bool("PAPER_FUNDING_LEDGER_ENABLED", False)
 PAPER_DAILY_EQUITY_LOSS_PCT = _safe_env_float("PAPER_DAILY_EQUITY_LOSS_PCT", .03, lo=.001, hi=.25)
 PAPER_MAX_EQUITY_DRAWDOWN_PCT = _safe_env_float("PAPER_MAX_EQUITY_DRAWDOWN_PCT", .10, lo=.001, hi=.50)

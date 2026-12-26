@@ -5,6 +5,9 @@ spinning up uvicorn so tests stay fast and deterministic.
 """
 from __future__ import annotations
 
+import sqlite3
+import time
+from contextlib import closing
 
 import pytest
 
@@ -91,6 +94,41 @@ def test_trade_quality_stays_private_and_renders_missing_sources(app, monkeypatc
         assert "Paper ledger unavailable." in response.text
         assert "Unmeasured" in response.text
     assert not (tmp_path / "missing.db").exists()
+
+
+def test_reward_offers_page_is_private_and_shows_the_practice_account(app, monkeypatch, operator_session, tmp_path):
+    import config
+    from src.trading import polymarket_rewards
+    from src.ui.v2.cache import invalidate
+
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "bot.db"))
+    monkeypatch.setenv("DASHBOARD_PUBLIC_READ", "true")
+    monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-private")
+    path = polymarket_rewards.path_for()
+    with TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"}) as browser:
+        assert browser.get("/reward-offers", follow_redirects=False).headers["location"] == "/login"
+        operator_session(browser)
+        assert "No account to show" in browser.get("/reward-offers").text and not path.exists()
+
+        polymarket_rewards.PolymarketRewards(path, 2_000.0, feed=object())
+        with closing(sqlite3.connect(path)) as db, db:
+            now = int(time.time() * 1000)
+            db.execute("UPDATE account SET cash = 1955, value = 2001.5, seen_ms = ?, chosen_ms = ?", (now, now))
+            db.execute("INSERT INTO questions VALUES ('0xa', 'Will <it> happen?', 'will-it', '1', 100, 0.05, 50, 900, 0, 0.2, "
+                       "'[]', 100, 5.5, 2.25, 0.75, 0)")
+            db.execute("INSERT INTO trades (condition, opened_ms, shares, entry, held, price, gross) "
+                       "VALUES ('0xa', ?, 100, 0.45, 100, 0.465, 0)", (now,))
+            db.executemany("INSERT INTO offers VALUES ('0xa', ?, ?, 100, 0, ?, NULL)", ((True, 0.47, now), (False, 0.53, now)))
+            db.execute("INSERT INTO days VALUES (20000, 0.4, 90, 0)")
+        invalidate()
+        text = browser.get("/reward-offers").text
+        for shown in ("Running", "$2,001.50", "+0.1% since", "+$1.50", "$94.00", "Will &lt;it&gt; happen?", "+$2.25", "0.470",
+                      "Bought 100 at 0.450", "100 left", "2024-10-04", "1.5 hours",
+                      'href="https://polymarket.com/event/will-it"'):
+            assert shown in text, shown
+        path.write_text("not a database")
+        invalidate()
+        assert "No account to show" in browser.get("/reward-offers").text
 
 
 def test_trade_quality_renders_populated_funnels(client, monkeypatch, tmp_path):

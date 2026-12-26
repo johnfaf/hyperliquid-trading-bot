@@ -19,7 +19,10 @@ logger = logging.getLogger(__name__)
 
 CLOB_API = "https://clob.polymarket.com"
 GAMMA_API = "https://gamma-api.polymarket.com"
-DATA_API = "https://data-api.polymarket.com"
+DATA_API = "https://data-api.polymarket.com/v2"   # The first version was switched off in December 2026.
+# What this version calls the fields of a trade, and what the rest of this file and the stored trades call them.
+_TRADE_NAMES = {"proxy_wallet": "proxyWallet", "token_id": "asset", "condition_id": "conditionId",
+                "transaction_hash": "transactionHash"}
 
 
 def _now_ms() -> int:
@@ -809,7 +812,7 @@ class PolymarketHistoricalDownloader:
         for trade in raw_rows:
             if not isinstance(trade, dict):
                 continue
-            record = dict(trade)
+            record = {_TRADE_NAMES.get(name, name): value for name, value in trade.items()}
             record["market_id"] = market_id or str(record.get("market_id") or condition_id or "").strip()
             if condition_id:
                 record.setdefault("conditionId", condition_id)
@@ -839,17 +842,16 @@ class PolymarketHistoricalDownloader:
                 if status not in {401, 403}:
                     raise
                 logger.info(
-                    "Polymarket CLOB trade backfill requires auth for %s; falling back to public data-api /trades",
+                    "Polymarket CLOB trade backfill requires auth for %s; falling back to the public data API",
                     condition_id,
                 )
 
         payload = self._fetch_json(
             f"{DATA_API}/trades",
             params={
-                "market": condition_id,
-                "limit": int(limit),
-                "offset": 0,
-                "takerOnly": str(self.trade_taker_only).lower(),
+                "condition": condition_id,
+                "limit": max(1, min(int(limit), 1000)),
+                "taker_only": str(self.trade_taker_only).lower(),
             },
         )
         return self._normalize_trade_rows(

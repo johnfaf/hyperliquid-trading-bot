@@ -63,6 +63,7 @@ SQLITE_ONLY_MODULE_TABLES = {
     "trading/stock_evidence.py": {"stock_cycles", "stock_cycle_attempts", "stock_daily_signal_inputs"},  # stock-only journal
     "trading/crash_buyer.py": {"account", "trades", "equity"},  # sibling .crash_buyer.sqlite3
     "trading/crash_orders.py": {"orders", "outside_sales"},
+    "trading/polymarket_rewards.py": {"account", "questions", "offers", "trades", "days", "equity"},  # sibling .polymarket_rewards.sqlite3
     "trading/stock_intraday_pilot.py": {"stock_orb_plans"},  # separate paper-only protection plans
     "trading/equity_risk.py": {"account_equity_samples"},  # account-scoped SQLite risk sidecar
     "trading/paper_funding.py": {"paper_oracle_samples", "paper_funding_rates"},  # public settlement sidecar

@@ -37,6 +37,12 @@ The one strategy here that passes the [strategy check](docs/strategy-check.md): 
 - [How it works, how it was tested, and how to run it](docs/crash-buyer.md)
 - [Its email alarm](docs/crash-buyer.md#email-alarm): how to set it up, and **what to do when you get one**
 
+## Reward Offers on Polymarket
+
+Polymarket pays every day for offers that just stand there. The main bot earns such rewards with practice money, from real order books, trades and reward pools. No account or key is needed, and there is no code that could send an order.
+
+- [How it works, what is known about it, and how to follow it](docs/polymarket-rewards.md)
+
 ## Project Structure
 
 ```
@@ -79,6 +85,7 @@ The one strategy here that passes the [strategy check](docs/strategy-check.md): 
 │   │   ├── hyperliquid_client.py    # Hyperliquid API wrapper (V3)
 │   │   ├── cryptocom_client.py      # Crypto.com adapter
 │   │   ├── options_flow.py          # Deribit/Binance options flow
+│   │   ├── polymarket_public.py     # Polymarket's order books, trades and reward pools, no key needed
 │   │   ├── polymarket_scanner.py    # Polymarket prediction markets
 │   │   └── exchange_aggregator.py   # Multi-exchange data
 │   ├── discovery/
@@ -109,6 +116,7 @@ The one strategy here that passes the [strategy check](docs/strategy-check.md): 
 │   │   ├── llm_filter.py            # LLM-based signal filtering
 │   │   ├── bandit_allocator.py      # A2: Thompson-sampling source allocator (module-only)
 │   │   ├── crash_dips.py            # When to buy a market-wide crash
+│   │   ├── polymarket_offers.py     # Where to rest offers that earn Polymarket's rewards
 │   │   ├── funding_carry.py         # A4: HL ↔ CEX funding-carry math (module-only)
 │   │   ├── multiplier_trace.py      # A3: runtime size/confidence multiplier trace
 │   │   └── alpha_arena.py           # Strategy tournament
@@ -118,6 +126,7 @@ The one strategy here that passes the [strategy check](docs/strategy-check.md): 
 │   │   ├── crash_buyer.py           # Paper account that buys market-wide crashes
 │   │   ├── crash_orders.py          # The same with orders on Hyperliquid's test network (play money)
 │   │   ├── crash_alarm.py           # Sends an email, through Healthchecks.io, when the crash buyer stops
+│   │   ├── polymarket_rewards.py    # Practice account that earns Polymarket's rewards
 │   │   ├── live_trader.py           # Live execution (agent-wallet signing)
 │   │   ├── maker_first_executor.py  # A6: maker-first execution policy (module-only)
 │   │   ├── scaling_tiers.py         # T0-T4 live scaling ladder
@@ -190,6 +199,10 @@ python -m scripts.crash_buyer status
 python -m scripts.crash_buyer run
 python -m scripts.crash_buyer alarm                # Get an email when it stops
 python -m scripts.crash_buyer run --test-orders    # Real orders with play money, after test-setup and test-drill
+
+# Polymarket's rewards for resting offers, with practice money. Runs inside the bot. See docs/polymarket-rewards.md
+python -m scripts.polymarket_rewards status
+python -m scripts.polymarket_rewards close         # Pull all offers, sell everything and stop for good
 
 # Diagnostic tools
 python scripts/seed_and_replay.py              # Seed sample data + backtest
@@ -436,6 +449,8 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `SIGNAL_LOG_MIN_FREE_MB` | `1024` | Stop recording signals below this much free disk |
 | `CRASH_BUYER_ENABLED` | `true` | Buy market-wide crashes in a paper account of its own. See [docs/crash-buyer.md](docs/crash-buyer.md) |
 | `CRASH_BUYER_BALANCE` | `2000` | Starting balance of that account |
+| `POLYMARKET_REWARDS_ENABLED` | `true` | Earn Polymarket's rewards for resting offers with practice money. See [docs/polymarket-rewards.md](docs/polymarket-rewards.md) |
+| `POLYMARKET_REWARDS_BALANCE` | `2000` | Practice money of that account |
 | `DASHBOARD_AUTH_TOKEN` | _(none)_ | Required for dashboard write actions and public dashboard deployments |
 | `DASHBOARD_MAX_REQUEST_BODY_BYTES` | `65536` | Max dashboard POST body size before `413 Payload Too Large` |
 | `DASHBOARD_ALLOWED_ORIGINS` | localhost | Optional comma-separated CORS allowlist; wildcard origins are ignored |

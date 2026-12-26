@@ -95,7 +95,8 @@ def test_backfill_recent_trades_uses_public_data_api_and_preserves_internal_mark
     inserted = downloader.backfill_recent_trades(["2023505"], per_market=5, max_markets=1)
 
     assert inserted == 2
-    assert calls[0][1]["market"] == "0x791412c365a0543d318a503db67cb6310218c691d835a0cf108caeb863a6c7fe"
+    assert calls[0][1] == {"condition": "0x791412c365a0543d318a503db67cb6310218c691d835a0cf108caeb863a6c7fe",
+                           "limit": 5, "taker_only": "false"}
 
     rows = conn.execute(
         "SELECT trade_id, market_id, token_id FROM polymarket_trades ORDER BY token_id"
