@@ -468,11 +468,6 @@ class LiveTrader:
         self._default_leverage_is_cross = os.environ.get(
             "LIVE_LEVERAGE_IS_CROSS", "true"
         ).strip().lower() in {"1", "true", "yes"}
-        if getattr(config, "LIVE_SCHEDULE_CANCEL_ENABLED", False):
-            logger.warning(
-                "LIVE_SCHEDULE_CANCEL_ENABLED is ignored: a venue-wide cancel timer removes protection"
-            )
-        self._last_schedule_cancel_deadline_ms = 0
 
         # Price sanity state (instance-level; class-level cache leaks across traders).
         self._price_history: Dict[str, float] = {}  # coin -> last known good mid
@@ -1645,10 +1640,6 @@ class LiveTrader:
         # Both are empty/failed
         return perps_value  # 0.0 or None
 
-    def get_wallet_balance(self) -> Optional[float]:
-        """Backward-compatible alias for callers expecting wallet balance API."""
-        return self.get_account_value()
-
     @staticmethod
     def _extract_free_margin_from_state(state: Dict[str, Any]) -> Optional[float]:
         return _helpers_extract_free_margin(state)
@@ -1874,10 +1865,6 @@ class LiveTrader:
                     self._recent_order_hashes.pop(h, None)
 
         return self._last_balance_snapshot
-
-    def get_balance_snapshot(self) -> Dict[str, Optional[float]]:
-        """Return the most recent balance snapshot (cached, no API call)."""
-        return dict(self._last_balance_snapshot)
 
     @staticmethod
     def _coerce_float(value: Any, default: float = 0.0) -> float:
@@ -4999,17 +4986,6 @@ class LiveTrader:
             "isCross": margin_is_cross,
             "raw_result": result,
         }
-
-    def schedule_dead_man_cancel(self, timeout_s: Optional[float] = None, *, reason: str = "order") -> Dict[str, Any]:
-        """Reject account-wide cancellation: an entry timeout must not remove exit orders."""
-        return {"status": "rejected", "reason": "account_wide_cancel_would_remove_protection"}
-
-    def clear_dead_man_cancel(self) -> Dict[str, Any]:
-        """Remove a pending Hyperliquid scheduleCancel deadline."""
-        result = self._post_order({"type": "scheduleCancel"})
-        if self._is_order_result_success(result):
-            self._last_schedule_cancel_deadline_ms = 0
-        return result
 
     def place_market_order(self, coin: str, side: str, size: float,
                            leverage: float = 1, reduce_only: bool = False) -> Dict:

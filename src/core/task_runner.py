@@ -184,12 +184,6 @@ class SupervisedTaskRunner:
                 task.state = "stopped"
         logger.info("All supervised tasks stopped")
 
-    def restart(self, name: str) -> None:
-        """Stop then start a task."""
-        self.stop(name)
-        time.sleep(0.1)
-        self.start(name)
-
     def mark_failed(self, name: str, reason: str) -> bool:
         """Externally mark a task as failed.
 
@@ -224,35 +218,6 @@ class SupervisedTaskRunner:
         with self._lock:
             task = self._tasks.get(name)
             return task is not None and task.state == "running"
-
-    def get_status(self, name: str) -> Optional[dict]:
-        with self._lock:
-            task = self._tasks.get(name)
-            if task is None:
-                return None
-            return self._task_to_dict(task)
-
-    def get_all_status(self) -> Dict[str, dict]:
-        with self._lock:
-            return {
-                name: self._task_to_dict(task)
-                for name, task in self._tasks.items()
-            }
-
-    @staticmethod
-    def _task_to_dict(task: SupervisedTask) -> dict:
-        return {
-            "name": task.name,
-            "state": task.state,
-            "interval_seconds": task.interval_seconds,
-            "initial_delay_seconds": task.initial_delay_seconds,
-            "retry_count": task.retry_count,
-            "max_retries": task.max_retries,
-            "auto_recover_cooldown_s": task.auto_recover_cooldown_s,
-            "consecutive_failures": task.consecutive_failures,
-            "last_success_ts": task.last_success_ts,
-            "last_error": task.last_error,
-        }
 
     # ── Internal loop ─────────────────────────────────────────────
 

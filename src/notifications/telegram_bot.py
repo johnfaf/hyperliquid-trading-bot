@@ -331,7 +331,6 @@ def notify_runtime_incident(snapshot: Dict, resolved: bool = False):
     _send_message(text)
 
 
-
 def notify_live_margin_blocked(
     *,
     free_margin: float,
@@ -362,21 +361,6 @@ def notify_live_margin_blocked(
         text += "\nNew live entries will be skipped until free margin is available.\n"
 
     text += f"\n⏰ {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}"
-    _send_message(text)
-
-def notify_manual_close_detected(trade: Dict, exit_price: float):
-    """Alert when reconcile finds an exchange position disappeared unexpectedly."""
-    text = (
-        f"\u26A0\uFE0F <b>MANUAL / EXTERNAL CLOSE DETECTED</b>\n"
-        f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
-        f"<b>Coin:</b> {trade.get('coin', '?')}\n"
-        f"<b>Side:</b> {str(trade.get('side', '?')).upper()}\n"
-        f"<b>Entry:</b> ${float(trade.get('entry_price', 0) or 0):,.4f}\n"
-        f"<b>Exchange Exit:</b> ${float(exit_price or 0):,.4f}\n"
-        f"<b>Paper Trade ID:</b> {trade.get('id', trade.get('trade_id', '?'))}\n"
-        f"<b>Reason:</b> exchange position missing during reconcile\n"
-        f"\n\u23F0 {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}"
-    )
     _send_message(text)
 
 
@@ -509,16 +493,6 @@ def notify_strong_signal(coin: str, side: str, reasons: List[str], confidence: f
 
     text += f"\n⏰ {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}"
 
-    _send_message(text)
-
-
-def notify_trailing_stop_update(coin: str, side: str, old_sl: float, new_sl: float):
-    """Notify when a trailing stop is updated."""
-    text = (
-        f"📈 <b>TRAILING STOP UPDATED</b>\n"
-        f"<b>{coin}</b> {side.upper()}\n"
-        f"SL: ${old_sl:,.4f} → ${new_sl:,.4f}\n"
-    )
     _send_message(text)
 
 

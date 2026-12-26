@@ -2401,10 +2401,6 @@ def test_rescale_size_for_live_blocks_when_paper_balance_missing(monkeypatch):
         def get_account_value(self):
             return 2500.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account", lambda: {"balance": 0})
     monkeypatch.setattr("src.core.live_execution.db.get_open_paper_trades", lambda: [])
 
@@ -2424,10 +2420,6 @@ def test_rescale_size_for_live_enforces_max_order_usd_cap(monkeypatch):
         def get_account_value(self):
             return 10_000.0  # equal to paper — scale = 1.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account", lambda: {"balance": 10_000.0})
     monkeypatch.setattr("src.core.live_execution.db.get_open_paper_trades", lambda: [])
     monkeypatch.setattr("src.core.live_execution.get_all_mids", lambda: {"ETH": 2000.0})
@@ -2459,10 +2451,6 @@ def test_rescale_size_for_live_uses_free_margin_for_scale(monkeypatch):
         def get_free_margin(self):
             return 50.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account", lambda: {"balance": 1_000.0})
     monkeypatch.setattr("src.core.live_execution.db.get_open_paper_trades", lambda: [])
     monkeypatch.setattr("src.core.live_execution.get_all_mids", lambda: {"ETH": 100.0})
@@ -2503,10 +2491,6 @@ def test_rescale_size_for_live_deducts_paper_open_margin(monkeypatch):
         def get_free_margin(self):
             return 9_000.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account",
                         lambda: {"balance": 10_000.0})
     monkeypatch.setattr(
@@ -2554,10 +2538,6 @@ def test_rescale_size_for_live_skips_when_paper_fully_levered(monkeypatch):
         def get_free_margin(self):
             return 1_000.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account",
                         lambda: {"balance": 1_000.0})
     # Single paper trade locks up the entire balance as margin:
@@ -3617,14 +3597,13 @@ def test_place_market_order_uses_wire_format_price_and_size(monkeypatch):
     assert "." not in order["s"] or not order["s"].endswith("0")
 
 
-def test_legacy_cancel_timer_never_arms_from_market_order(monkeypatch):
+def test_a_market_order_sends_only_the_leverage_and_the_order(monkeypatch):
     captured_actions = []
 
     class FakeFirewall:
         def validate(self, signal, **kwargs):
             return True, "ok"
 
-    monkeypatch.setattr(config, "LIVE_SCHEDULE_CANCEL_ENABLED", True, raising=False)
     monkeypatch.setattr(LiveTrader, "_load_credentials", _fake_live_credentials)
     monkeypatch.setattr(LiveTrader, "_load_asset_index_map", lambda self: None)
     monkeypatch.setattr(LiveTrader, "reconcile_positions", lambda self: None)
@@ -3643,7 +3622,6 @@ def test_legacy_cancel_timer_never_arms_from_market_order(monkeypatch):
     result = trader.place_market_order("BTC", "buy", 0.01)
 
     assert result.get("status") == "ok"
-    assert trader.schedule_dead_man_cancel()["status"] == "rejected"
     assert [a["type"] for a in captured_actions] == ["updateLeverage", "order"]
 
 

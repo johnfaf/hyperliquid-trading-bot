@@ -284,13 +284,6 @@ class ReplayHarness:
             t += step_ms
             index += 1
 
-    def advance_to(self, ts_ms: int) -> None:
-        """Set the clock to an exact timestamp. Useful for jumping to a
-        specific event boundary rather than iterating."""
-        if not self._engaged:
-            raise RuntimeError("Harness not engaged")
-        self.clock.set(int(ts_ms))
-
     # ---- reporting ----------------------------------------------------
 
     def build_report(self, tick_count: int, step_ms: int) -> ReplayReport:

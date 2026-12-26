@@ -177,24 +177,6 @@ def classify_close(
 # ── Convenience for the wiring layer ────────────────────────────────
 
 
-def should_feed_bandit(
-    cls: CloseClass,
-    *,
-    skip_noise_stops: bool = True,
-    skip_reconciled: bool = True,
-) -> bool:
-    """Decision helper: given a classification, should we update the bandit?
-
-    Default policy: skip NOISE_STOP and RECONCILED. Real wins/losses
-    AND time-outs still feed the posterior.
-    """
-    if skip_noise_stops and cls == CloseClass.NOISE_STOP:
-        return False
-    if skip_reconciled and cls == CloseClass.RECONCILED:
-        return False
-    return True
-
-
 def bandit_outcome(cls: CloseClass, pnl: float) -> Optional[bool]:
     """Map a classification + P&L into the bandit's binary input.
 

@@ -43,7 +43,7 @@ import os
 import time
 import urllib.parse
 import urllib.request
-from typing import Dict, Optional, List
+from typing import Dict, Optional
 from enum import Enum
 
 logger = logging.getLogger(__name__)
@@ -570,33 +570,6 @@ class CrossVenueHedger:
             sleep_ms = self.rate_limit_ms - elapsed_ms
             time.sleep(sleep_ms / 1000.0)
         self._last_api_call_ts = time.time()
-
-    def get_active_hedges(self) -> Dict[str, List[Dict]]:
-        """
-        Get list of currently active hedges.
-
-        Returns:
-            Dict with venue keys, each mapping to list of active hedges:
-            {
-                "binance": [
-                    {"coin": "BTC", "side": "SELL", "size": 0.5, "opened_ts": 1234567.0},
-                    ...
-                ],
-                "bybit": [...],
-            }
-        """
-        result = {}
-        for venue, hedges in self._active_hedges.items():
-            hedges_list = []
-            for coin, data in hedges.items():
-                hedges_list.append({
-                    "coin": coin,
-                    "side": data.get("side", ""),
-                    "size": data.get("size", 0.0),
-                    "opened_ts": data.get("ts", 0.0),
-                })
-            result[venue] = hedges_list
-        return result
 
     def get_stats(self) -> Dict:
         """

@@ -13,7 +13,6 @@ Public API is unchanged — callers keep using ``get_connection()``,
 import json
 import os
 import re
-import shutil
 import logging
 import sqlite3
 import threading
@@ -26,7 +25,6 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
 from src.core.coin_names import PER_THOUSAND, strategy_coins
-from src.core.env_utils import safe_env_float
 
 logger = logging.getLogger(__name__)
 _TRADER_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
@@ -46,10 +44,6 @@ _FIXTURE_STRATEGY_MARKERS = (
     "demo",
     "fixture",
 )
-_LEARNING_SEED_TABLES = frozenset({
-    "continuous_learning_policies",
-    "source_inventory",
-})
 _SYNTHETIC_STRATEGY_MIN_TRADES = 1000
 _SYNTHETIC_STRATEGY_MIN_WIN_RATE = 0.995
 _SYNTHETIC_STRATEGY_SCORE = 0.7955
@@ -58,7 +52,6 @@ _SYNTHETIC_STRATEGY_SCORE_TOLERANCE = 0.0005
 # Resolved once at import — config.py already tested writability
 _DB_PATH = config.DB_PATH
 os.makedirs(os.path.dirname(os.path.abspath(_DB_PATH)), exist_ok=True)
-_DB_MIN_FREE_MB = safe_env_float("DB_MIN_FREE_MB", 100.0, lo=1.0, hi=100_000.0)
 
 # Import the router — it handles backend selection internally.
 from src.data.db.router import (                       # noqa: E402
@@ -212,10 +205,6 @@ def strategy_quarantine_reason(strategy: dict) -> Optional[str]:
     return None
 
 
-def is_strategy_live_eligible(strategy: dict) -> bool:
-    return strategy_quarantine_reason(strategy) is None
-
-
 def _merge_quarantine_metadata(metadata, *, reason: str) -> dict:
     if isinstance(metadata, str):
         try:
@@ -227,18 +216,6 @@ def _merge_quarantine_metadata(metadata, *, reason: str) -> dict:
     metadata["invalid_address_reason"] = str(reason or "malformed_eth_address")
     metadata["invalid_address_quarantined_at"] = datetime.now(timezone.utc).isoformat()
     return metadata
-
-
-def _assert_db_disk_space() -> None:
-    """Guard DB writes against low-disk conditions."""
-    db_dir = os.path.dirname(os.path.abspath(_DB_PATH))
-    usage = shutil.disk_usage(db_dir)
-    free_mb = usage.free / (1024 * 1024)
-    if free_mb < _DB_MIN_FREE_MB:
-        raise RuntimeError(
-            f"Insufficient disk space for DB operations: {free_mb:.1f}MB free "
-            f"(minimum {_DB_MIN_FREE_MB:.1f}MB)"
-        )
 
 
 @contextmanager
@@ -275,11 +252,7 @@ def table_exists(name: str) -> bool:
         return row is not None
 
 
-def _postgres_learning_seed_schema_ready() -> bool:
-    """Return True when Postgres has the tables needed by startup seeding."""
-    if config.DB_BACKEND not in ("postgres", "dualwrite"):
-        return True
-
+def _postgres_has_table(name: str) -> bool:
     conn = None
     try:
         from src.data.db.postgres import (
@@ -290,27 +263,14 @@ def _postgres_learning_seed_schema_ready() -> bool:
 
         config_error = get_postgres_config_error(config.DB_BACKEND, config.POSTGRES_DSN)
         if config_error:
-            logger.debug("Continuous-learning Postgres schema check skipped: %s", config_error)
+            logger.debug("Postgres table check skipped: %s", config_error)
             return False
-
-        table_names = tuple(sorted(_LEARNING_SEED_TABLES))
-        placeholders = ", ".join(["%s"] * len(table_names))
         conn = get_pg_connection()
         cur = conn.cursor()
-        cur.execute(
-            "SELECT table_name FROM information_schema.tables "
-            "WHERE table_schema = 'public' "
-            f"AND table_name IN ({placeholders})",
-            table_names,
-        )
-        rows = cur.fetchall()
-        existing = {
-            (row.get("table_name") if hasattr(row, "get") else row[0])
-            for row in rows
-        }
-        return _LEARNING_SEED_TABLES.issubset(existing)
+        cur.execute("SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = %s", (name,))
+        return cur.fetchone() is not None
     except Exception as exc:
-        logger.debug("Continuous-learning Postgres schema check failed: %s", exc)
+        logger.debug("Postgres table check failed: %s", exc)
         return False
     finally:
         if conn is not None:
@@ -320,32 +280,19 @@ def _postgres_learning_seed_schema_ready() -> bool:
                 pass
 
 
-def _seed_continuous_learning_defaults() -> None:
-    """Seed Phase 0 policy and source inventory without blocking startup."""
+def _store_source_inventory() -> None:
+    """Store which market data the bot needs and how fresh it must be.  It never stops the start."""
     try:
-        from src.learning.policy_registry import ensure_champion_policy
         from src.learning.source_inventory import seed_source_inventory
 
-        mirror_to_postgres = True
-        if config.DB_BACKEND in ("postgres", "dualwrite"):
-            schema_ready = _postgres_learning_seed_schema_ready()
-            if config.DB_BACKEND == "postgres" and not schema_ready:
-                logger.warning(
-                    "Continuous-learning default seed skipped: Postgres learning "
-                    "schema is missing. Check pending migrations before trading."
-                )
+        mirror = config.DB_BACKEND not in ("postgres", "dualwrite") or _postgres_has_table("source_inventory")
+        if not mirror:
+            logger.warning("Postgres has no table for the data sources. Check for migrations that did not run")
+            if config.DB_BACKEND == "postgres":
                 return
-            if config.DB_BACKEND == "dualwrite" and not schema_ready:
-                mirror_to_postgres = False
-                logger.warning(
-                    "Continuous-learning Postgres schema unavailable; seeding "
-                    "SQLite only until migrations succeed."
-                )
-
-        ensure_champion_policy(mirror_to_postgres=mirror_to_postgres)
-        seed_source_inventory(mirror_to_postgres=mirror_to_postgres)
+        seed_source_inventory(mirror_to_postgres=mirror)
     except Exception as exc:
-        logger.debug("Continuous-learning default seed skipped: %s", exc)
+        logger.debug("Source inventory not stored: %s", exc)
 
 
 def init_db():
@@ -360,7 +307,7 @@ def init_db():
         init_postgres_schema()
 
     if _is_pg():
-        _seed_continuous_learning_defaults()
+        _store_source_inventory()
         quarantine_contaminated_runtime_data()
         _restore_coin_spelling()
         return
@@ -547,9 +494,9 @@ def init_db():
 
             ensure_sqlite_schema(conn)
         except Exception as exc:
-            logger.debug("Continuous-learning SQLite schema skipped: %s", exc)
+            logger.debug("Tables for market data and decisions skipped: %s", exc)
 
-    _seed_continuous_learning_defaults()
+    _store_source_inventory()
     quarantine_contaminated_runtime_data()
     _restore_coin_spelling()
 
@@ -1039,16 +986,6 @@ def save_position_snapshot(trader_address, coin, side, size, entry_price,
               leverage, unrealized_pnl, margin_used, json.dumps(metadata or {})))
 
 
-def get_trader_position_history(trader_address, limit=100):
-    with get_connection() as conn:
-        rows = conn.execute("""
-            SELECT * FROM position_snapshots
-            WHERE trader_address = ?
-            ORDER BY timestamp DESC LIMIT ?
-        """, (trader_address, limit)).fetchall()
-    return [dict(r) for r in rows]
-
-
 # ─── Strategy CRUD ─────────────────────────────────────────────
 
 def save_strategy(name, description, strategy_type, parameters=None,
@@ -1080,14 +1017,6 @@ def save_strategies_batch(strategies_data):
                   now, s.get("total_pnl", 0), s.get("trade_count", 0),
                   s.get("win_rate", 0), s.get("sharpe_ratio", 0))))
     return saved_ids
-
-
-def update_strategy_score(strategy_id, score):
-    now = datetime.now(timezone.utc).isoformat()
-    with get_connection() as conn:
-        conn.execute("""
-            UPDATE strategies SET current_score = ?, last_scored = ? WHERE id = ?
-        """, (score, now, strategy_id))
 
 
 def get_active_strategies(validated_only: bool = True):
@@ -1225,19 +1154,6 @@ def get_strategy(strategy_id):
 
 
 # ─── Strategy Scores ──────────────────────────────────────────
-
-def save_strategy_score(strategy_id, score, pnl_score=0, win_rate_score=0,
-                        sharpe_score=0, consistency_score=0, risk_adj_score=0, notes=""):
-    now = datetime.now(timezone.utc).isoformat()
-    _ensure_postgres_strategy_parent(strategy_id)
-    with get_connection() as conn:
-        conn.execute("""
-            INSERT INTO strategy_scores
-            (strategy_id, timestamp, score, pnl_score, win_rate_score,
-             sharpe_score, consistency_score, risk_adj_score, notes)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (strategy_id, now, score, pnl_score, win_rate_score,
-              sharpe_score, consistency_score, risk_adj_score, notes))
 
 
 def get_strategy_score_history(strategy_id, limit=30):
@@ -1656,34 +1572,6 @@ def update_paper_trade_metadata(
         )
 
 
-def close_paper_trade(trade_id, exit_price, pnl) -> bool:
-    """Close a paper trade.  Returns True on success, False if trade_id not found.
-
-    CRIT-FIX CRIT-5: check rowcount — if the UPDATE matches 0 rows the trade was
-    already closed or the ID is wrong.  The caller MUST check the return value and
-    skip the account PnL credit to prevent phantom double-credit.
-
-    NOTE: Prefer :func:`close_paper_trade_and_credit_account` for the common
-    close+credit pattern — it performs both operations in a single transaction,
-    eliminating the race window where a crash between close and credit would
-    desync the account balance from the trades table.
-    """
-    now = _trade_event_now_iso()
-    with get_connection() as conn:
-        cursor = conn.execute("""
-            UPDATE paper_trades SET closed_at = ?, exit_price = ?, pnl = ?, status = 'closed'
-            WHERE id = ? AND status = 'open'
-        """, (now, exit_price, pnl, trade_id))
-        if cursor.rowcount == 0:
-            logger.error(
-                "close_paper_trade: trade_id=%s matched 0 open rows -- "
-                "possible double-close or missing record. PnL NOT credited.",
-                trade_id,
-            )
-            return False
-    return True
-
-
 def close_paper_trade_and_credit_account(trade_id, exit_price, pnl, *, metadata_updates=None, event_at=None) -> bool:
     """Atomically close a paper trade AND credit the paper_account balance.
 
@@ -1694,11 +1582,6 @@ def close_paper_trade_and_credit_account(trade_id, exit_price, pnl, *, metadata_
 
     Returns True if both updates succeeded, False if the trade was already
     closed / not found (in which case nothing was credited).
-
-    CRIT-FIX C2: replaces the prior two-statement pattern
-    ``close_paper_trade() -> update_paper_account()`` which was non-atomic —
-    a crash between the two calls could leave the account stale or, on retry
-    of the caller, double-credit the PnL.
     """
     now = event_at.isoformat() if event_at is not None else _trade_event_now_iso()
     with get_connection() as conn:

@@ -7,13 +7,9 @@ from src.signals.funding_carry import (
     DEFAULT_BASIS_STOPOUT_SIGMA,
     DEFAULT_MAX_HOLD_HOURS,
     DEFAULT_MIN_EDGE_BPS,
-    CarryOpportunity,
     FundingSnapshot,
     annualise_funding,
-    best_actionable,
     evaluate_carry,
-    per_hour_funding_bps,
-    scan_for_carry_opportunities,
 )
 
 
@@ -29,11 +25,6 @@ def test_annualise_funding_known_values():
 
 def test_annualise_zero_interval_safe():
     assert annualise_funding(0.001, 0.0) == 0.0
-
-
-def test_per_hour_bps_calculation():
-    # 0.0001 per 8h = 0.0000125 per hour = 0.125 bps/hour
-    assert per_hour_funding_bps(0.0001, 8.0) == pytest.approx(0.125, rel=1e-3)
 
 
 # ── evaluate_carry ───────────────────────────────────────────────
@@ -126,71 +117,6 @@ def test_round_trip_cost_subtracted():
     assert op_cheap.expected_carry_bps_for_hold == pytest.approx(
         op_pricey.expected_carry_bps_for_hold, rel=1e-6
     )
-
-
-# ── scan_for_carry_opportunities ─────────────────────────────────
-
-
-def test_scan_pairs_by_symbol():
-    hl_snaps = [
-        _snap("hl", "BTC", -0.00005, 1.0),
-        _snap("hl", "ETH", 0.00005, 1.0),
-        _snap("hl", "SOL", -0.00001, 1.0),
-    ]
-    cex_snaps = [
-        _snap("binance", "BTC", 0.0001, 8.0),
-        _snap("binance", "ETH", -0.00005, 8.0),
-        # SOL missing → should not be paired
-    ]
-    ops = scan_for_carry_opportunities(hl_snaps, cex_snaps,
-                                       hold_hours=4.0, round_trip_cost_bps=8.0)
-    assert len(ops) == 2
-    symbols = {op.symbol for op in ops}
-    assert symbols == {"BTC", "ETH"}
-
-
-def test_scan_handles_empty_inputs():
-    assert scan_for_carry_opportunities([], []) == []
-    assert scan_for_carry_opportunities([_snap("hl", "BTC", 0.0, 1.0)], []) == []
-
-
-def test_best_actionable_picks_max_edge():
-    op_small = CarryOpportunity(
-        symbol="BTC", long_venue="hl", short_venue="binance",
-        long_rate_annualised=0.0, short_rate_annualised=0.1,
-        expected_carry_bps_per_hour=1.0, expected_carry_bps_for_hold=20.0,
-        hold_hours=4.0, round_trip_cost_bps=8.0, net_edge_bps=12.0,
-        is_actionable=True, veto_reason="",
-    )
-    op_big = CarryOpportunity(
-        symbol="ETH", long_venue="hl", short_venue="binance",
-        long_rate_annualised=0.0, short_rate_annualised=0.2,
-        expected_carry_bps_per_hour=2.0, expected_carry_bps_for_hold=80.0,
-        hold_hours=4.0, round_trip_cost_bps=8.0, net_edge_bps=72.0,
-        is_actionable=True, veto_reason="",
-    )
-    op_vetoed = CarryOpportunity(
-        symbol="SOL", long_venue="", short_venue="",
-        long_rate_annualised=0.0, short_rate_annualised=0.0,
-        expected_carry_bps_per_hour=0.0, expected_carry_bps_for_hold=0.0,
-        hold_hours=4.0, round_trip_cost_bps=8.0, net_edge_bps=0.0,
-        is_actionable=False, veto_reason="no_funding_spread",
-    )
-    best = best_actionable([op_small, op_big, op_vetoed])
-    assert best is not None
-    assert best.symbol == "ETH"
-
-
-def test_best_actionable_none_when_all_vetoed():
-    op = CarryOpportunity(
-        symbol="BTC", long_venue="", short_venue="",
-        long_rate_annualised=0.0, short_rate_annualised=0.0,
-        expected_carry_bps_per_hour=0.0, expected_carry_bps_for_hold=0.0,
-        hold_hours=4.0, round_trip_cost_bps=8.0, net_edge_bps=-8.0,
-        is_actionable=False, veto_reason="no_funding_spread",
-    )
-    assert best_actionable([op]) is None
-    assert best_actionable([]) is None
 
 
 def test_defaults_reasonable():

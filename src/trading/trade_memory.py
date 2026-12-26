@@ -29,34 +29,6 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass
-class TradeRecord:
-    """A complete record of a past trade with context."""
-    trade_id: str
-    coin: str
-    side: str
-    strategy_type: str
-    entry_price: float
-    exit_price: float
-    pnl: float
-    return_pct: float
-    win: bool
-    opened_at: str
-    closed_at: str
-
-    # Feature context at time of trade
-    features: Dict  # The market features when we entered
-
-    # Decision context
-    confidence: float
-    source: str
-    regime: str
-    setup_type: str  # e.g. "full_confluence", "funding_extreme"
-
-    def to_dict(self) -> Dict:
-        return asdict(self)
-
-
-@dataclass
 class SimilarityResult:
     """Result of a similarity search."""
     similar_trades: List[Dict]

@@ -118,9 +118,6 @@ class RuntimeConfigManager:
             logger.info("Runtime config overrides cleared; reverted to base values")
         return True
 
-    def current_overrides(self) -> Dict[str, Any]:
-        return dict(self._last_applied_overrides)
-
     def _load_overrides(self) -> Dict[str, Any]:
         if not self.path or not os.path.exists(self.path):
             return {}

@@ -10,7 +10,6 @@ import pytest
 
 from src.core.account_basis import (
     AccountBasis,
-    is_basis_mismatch,
     resolve_account_basis,
 )
 
@@ -53,7 +52,6 @@ def test_resolver_is_behaviorally_identical_to_legacy(live_active, live_value, p
 def test_live_basis_takes_precedence_when_funded():
     b = resolve_account_basis(live_active=True, live_value=102.0, paper_value=10000.0)
     assert b == AccountBasis(usd=102.0, source="live")
-    assert b.is_known
 
 
 def test_unfunded_live_falls_back_to_paper():
@@ -66,7 +64,6 @@ def test_no_basis_is_unknown_zero():
     b = resolve_account_basis(live_active=True, live_value=None, paper_value=None)
     assert b.source == "unknown"
     assert b.usd == 0.0
-    assert not b.is_known
 
 
 def test_nan_and_garbage_coerce_safely():
@@ -75,11 +72,3 @@ def test_nan_and_garbage_coerce_safely():
     )
     assert b.source == "unknown"
     assert b.usd == 0.0
-
-
-def test_bug_class_invariant():
-    """A genuinely-live execution sizing against the paper basis is the
-    exact condition that produced the $2,629/$102 = 2570% rejections."""
-    assert is_basis_mismatch(executing_live=True, basis_source="paper") is True
-    assert is_basis_mismatch(executing_live=True, basis_source="live") is False
-    assert is_basis_mismatch(executing_live=False, basis_source="paper") is False

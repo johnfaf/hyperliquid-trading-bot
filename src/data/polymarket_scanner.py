@@ -85,36 +85,6 @@ class OddsMovement:
     smart_money_score: float  # 0-1, higher = more likely smart money
 
 
-@dataclass
-class PolymarketSignal:
-    """Signal for the bot's decision engine."""
-    source: str = "polymarket"
-    coin: str = ""
-    side: str = ""  # "long" or "short"
-    confidence: float = 0.0
-    reason: str = ""
-    polymarket_market: str = ""
-    polymarket_probability: float = 0.0
-    polymarket_volume_24h: float = 0.0
-    correlation_with_hl: str = ""  # Description of correlation
-    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-
-    def to_dict(self) -> Dict:
-        """Convert to dict for pipeline compatibility."""
-        return {
-            "source": self.source,
-            "coin": self.coin,
-            "side": self.side,
-            "confidence": self.confidence,
-            "reason": self.reason,
-            "polymarket_market": self.polymarket_market,
-            "polymarket_probability": self.polymarket_probability,
-            "polymarket_volume_24h": self.polymarket_volume_24h,
-            "correlation_with_hl": self.correlation_with_hl,
-            "timestamp": self.timestamp,
-        }
-
-
 class PolymarketScanner:
     """
     Scans Polymarket for crypto-relevant prediction markets and generates
@@ -251,10 +221,6 @@ class PolymarketScanner:
 
         logger.info(f"PolymarketScanner initialized with cache TTL={self.cache_ttl_minutes}min, "
                    f"rate_limit={self.rate_limit_delay}s")
-
-    def set_replay_time(self, as_of_ms: Optional[int]) -> None:
-        """Switch provider-backed scans to a point-in-time replay timestamp."""
-        self.replay_as_of_ms = int(as_of_ms) if as_of_ms is not None else None
 
     def _rate_limit(self, url: str):
         """Enforce per-host rate limiting for Polymarket endpoints."""

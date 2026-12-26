@@ -201,10 +201,6 @@ class StubWhaleScanner(_StubBase):
     def __init__(self):
         super().__init__("whale_scanner")
 
-    def get_pending(self) -> List[Any]:
-        self._record("get_pending")
-        return []
-
     def scan(self) -> List[Any]:
         self._record("scan")
         return []
@@ -222,10 +218,6 @@ class StubCrossVenueHedger(_StubBase):
     def evaluate(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
         self._record("evaluate")
         return {"stubbed": True, "action": "noop"}
-
-    def get_state(self) -> Dict[str, Any]:
-        self._record("get_state")
-        return {"stubbed": True, "open_hedges": []}
 
 
 def all_stubs() -> Dict[str, _StubBase]:

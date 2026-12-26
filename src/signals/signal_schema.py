@@ -285,21 +285,6 @@ class TradeSignal:
         return True
 
 
-def signal_from_strategy(strategy: Dict, coin: str, side: str,
-                          entry_price: float, confidence: float = 0.5) -> TradeSignal:
-    """Helper: create a TradeSignal from a strategy dict."""
-    return TradeSignal(
-        coin=coin,
-        side=SignalSide(side),
-        confidence=confidence,
-        source=SignalSource.STRATEGY,
-        reason=f"Strategy: {strategy.get('name', 'unknown')} ({strategy.get('strategy_type', '')})",
-        strategy_id=strategy.get("id"),
-        strategy_type=strategy.get("strategy_type", ""),
-        entry_price=entry_price,
-    )
-
-
 def signal_from_copy_trade(trader_address: str, coin: str, side: str,
                              entry_price: float, confidence: float = 0.6) -> TradeSignal:
     """Helper: create a TradeSignal from a copy trade detection."""

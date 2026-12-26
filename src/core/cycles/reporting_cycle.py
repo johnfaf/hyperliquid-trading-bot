@@ -512,7 +512,6 @@ def _fmt_multi(stats):
         f"{stats['venue_count']} venues ({', '.join(stats['venues'])}), "
         f"{stats.get('health_check_count', 0)} health checks, "
         f"{stats.get('funding_scan_count', 0)} funding scans, "
-        f"{stats['scan_count']} discovery scans, {stats['cached_traders']} cached, "
         f"lighter_injected={stats.get('lighter_injected_strategy_count', 0)} "
         f"(injection={injection_state})"
     )

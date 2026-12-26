@@ -194,27 +194,6 @@ def snapshot_live_derivatives_history(
     }
 
 
-def get_funding_history(coin: str, limit: int = 100, source: Optional[str] = None) -> List[Dict[str, Any]]:
-    from src.data import database as db
-
-    params: List[Any] = [str(coin or "").upper()]
-    source_clause = ""
-    if source:
-        source_clause = "AND source = ?"
-        params.append(source)
-    params.append(int(limit))
-    with db.get_connection(for_read=True) as conn:
-        rows = conn.execute(
-            f"""
-            SELECT * FROM funding_history
-            WHERE coin = ? {source_clause}
-            ORDER BY timestamp_ms DESC LIMIT ?
-            """,
-            tuple(params),
-        ).fetchall()
-    return _rows_as_dicts(rows)
-
-
 def get_open_interest_history(coin: str, limit: int = 100, source: Optional[str] = None) -> List[Dict[str, Any]]:
     from src.data import database as db
 
@@ -234,23 +213,3 @@ def get_open_interest_history(coin: str, limit: int = 100, source: Optional[str]
             tuple(params),
         ).fetchall()
     return _rows_as_dicts(rows)
-
-
-def get_latest_options_summary(coin: str, source: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    from src.data import database as db
-
-    params: List[Any] = [str(coin or "").upper()]
-    source_clause = ""
-    if source:
-        source_clause = "AND source = ?"
-        params.append(source)
-    with db.get_connection(for_read=True) as conn:
-        row = conn.execute(
-            f"""
-            SELECT * FROM options_summary_history
-            WHERE coin = ? {source_clause}
-            ORDER BY timestamp_ms DESC LIMIT 1
-            """,
-            tuple(params),
-        ).fetchone()
-    return dict(row) if row else None

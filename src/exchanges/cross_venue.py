@@ -500,41 +500,6 @@ class CrossVenueConfirmation:
 
     # ─── Trader Overlap Detection ──────────────────────────
 
-    def check_trader_overlap(
-        self,
-        addresses: List[str],
-        coin: Optional[str] = None,
-    ) -> Dict[str, List[str]]:
-        """
-        Check which addresses are active on multiple venues.
-
-        Returns: {address: [list of venues where active]}
-        """
-        overlap: Dict[str, List[str]] = {}
-
-        for addr in addresses:
-            active_venues = []
-            for venue_name, adapter in self.adapters.items():
-                try:
-                    positions = adapter.get_trader_positions(addr)
-                    if positions:
-                        if coin:
-                            # Check if they have a position in the specific coin
-                            if any(p.coin == coin for p in positions):
-                                active_venues.append(venue_name)
-                        else:
-                            active_venues.append(venue_name)
-                except Exception:
-                    continue
-
-            if len(active_venues) > 1:
-                overlap[addr] = active_venues
-
-        if overlap:
-            logger.info(f"CrossVenue: {len(overlap)}/{len(addresses)} traders active on multiple venues")
-
-        return overlap
-
     # ─── Stats ─────────────────────────────────────────────
 
     def get_stats(self) -> Dict:

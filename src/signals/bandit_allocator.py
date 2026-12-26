@@ -1,43 +1,9 @@
-"""A2: Thompson-sampling allocator over copy-trade sources.
+"""Rate each signal source by its wins and losses (off by default).
 
-The existing AgentScorer is a static-ish weighted_accuracy × recent_pnl
-heuristic. With small N per source (~handful of trades / day) and the
-arrival of new candidates, that scheme has two failure modes:
-
-1. **Lock-on-early-winner.** A source that wins its first 2 trades gets
-   high weight and dominates allocation; a strictly-better source
-   discovered later struggles to overcome.
-
-2. **Exploration drought.** No mechanism explicitly samples new or
-   borderline-marginal sources. Promising candidates die from neglect.
-
-Thompson sampling (Beta–Bernoulli) solves both: each source carries a
-Beta(α, β) posterior over its win probability, and on every cycle we
-*sample* from each posterior and rank by sample. High-uncertainty
-sources get a free shot at the top occasionally — that's exploration.
-High-mean low-uncertainty sources dominate when their evidence is
-strong — that's exploitation. The math is well-studied for portfolio
-allocation (Zhu & Zheng 2019, arxiv:1911.05309) and especially
-appropriate for the small-N regime crypto copy-trading lives in.
-
-The allocator does NOT replace AgentScorer. It sits alongside as an
-alternative weighting strategy that downstream code (e.g.
-decision_engine) can opt into via flag. Default OFF.
-
-Key invariants
---------------
-- Beta priors default to (1, 1) — uniform, no opinion. New sources
-  get a fair sample.
-- A half-life decay on α and β makes the posterior react to regime
-  change without forgetting everything.
-- A Wilson lower-bound check caps allocation to sources with <
-  `min_evidence_trades` closed trades — bandits will happily allocate
-  to an arm with 1 win and 0 losses, which is fine for a slot machine
-  but dangerous for real capital.
-
-This file is self-contained. Persistence (writing α, β to the
-agent_scores DB row) is left to the wiring layer; the allocator works
-fine in pure in-memory mode for backtests and tests.
+Every source has a Beta distribution for its chance to win.  A sample from it
+is mixed into the weight of the source, so that a source with little history
+still gets its turn, and one with a long good history leads.  Old results fade
+with a half-life.  The state is kept in memory only.
 """
 from __future__ import annotations
 
@@ -45,8 +11,8 @@ import math
 import random
 import time
 from dataclasses import dataclass, field
-from threading import RLock
-from typing import Dict, List, Optional
+from threading import Lock
+from typing import Dict, Optional
 
 
 # Default Beta prior. (1, 1) is the uniform distribution on [0, 1] — the
@@ -60,16 +26,8 @@ DEFAULT_PRIOR_BETA = 1.0
 # great in October should not retain full posterior weight in January.
 DEFAULT_DECAY_HALF_LIFE_DAYS = 30.0
 
-# Wilson interval z for 95% lower bound. The allocator falls back to
-# the prior mean for sources below `min_evidence_trades` *and* uses the
-# Wilson lower bound (not the point estimate) to cap their sample weight.
+# For the 95% lower bound of the Wilson interval, which the snapshot shows.
 WILSON_Z_95 = 1.96
-
-# Below this many closed trades, the allocator treats the source as
-# "exploration-only" and caps its allocation share at
-# `min_evidence_share_cap`.
-DEFAULT_MIN_EVIDENCE_TRADES = 5
-DEFAULT_MIN_EVIDENCE_SHARE_CAP = 0.10
 
 
 @dataclass
@@ -142,12 +100,7 @@ class ArmState:
 
 
 class ThompsonAllocator:
-    """Bayesian bandit allocator over named signal sources.
-
-    Thread-safe. Backing state is in-memory by default; callers wiring
-    this into production should snapshot ``arms_snapshot()`` to the
-    agent_scores DB row and rehydrate on boot via ``load_state()``.
-    """
+    """One Beta distribution per source.  Thread-safe."""
 
     def __init__(
         self,
@@ -155,19 +108,14 @@ class ThompsonAllocator:
         prior_alpha: float = DEFAULT_PRIOR_ALPHA,
         prior_beta: float = DEFAULT_PRIOR_BETA,
         half_life_days: float = DEFAULT_DECAY_HALF_LIFE_DAYS,
-        min_evidence_trades: int = DEFAULT_MIN_EVIDENCE_TRADES,
-        min_evidence_share_cap: float = DEFAULT_MIN_EVIDENCE_SHARE_CAP,
         rng: Optional[random.Random] = None,
     ) -> None:
         self._arms: Dict[str, ArmState] = {}
         self._prior_alpha = float(prior_alpha)
         self._prior_beta = float(prior_beta)
         self._half_life_days = float(half_life_days)
-        self._min_evidence_trades = int(min_evidence_trades)
-        self._min_evidence_share_cap = float(min_evidence_share_cap)
         self._rng = rng if rng is not None else random.Random()
-        # RLock so arms_snapshot() can call arm_snapshot() without deadlock.
-        self._lock = RLock()
+        self._lock = Lock()
 
     # ── State management ──────────────────────────────────────────────
 
@@ -187,16 +135,6 @@ class ThompsonAllocator:
         with self._lock:
             self._arm(source).update(won, now_ts=now_ts)
 
-    def update_pnl(self, source: str, pnl: float, fee_floor: float = 0.0,
-                   now_ts: Optional[float] = None) -> None:
-        """Convenience: convert a PnL number into a binary win/loss.
-
-        A trade is a 'win' if PnL exceeds the expected round-trip fee
-        cost (default 0 → just sign-of-PnL). This keeps the bandit
-        focused on net economic outcomes, not raw signed PnL.
-        """
-        self.update(source, won=(pnl > fee_floor), now_ts=now_ts)
-
     # ── Sampling ──────────────────────────────────────────────────────
 
     def sample(self, source: str, now_ts: Optional[float] = None) -> float:
@@ -209,58 +147,6 @@ class ThompsonAllocator:
             arm = self._arm(source)
             arm._decay_to(now_ts if now_ts is not None else time.time())
             return self._rng.betavariate(arm.alpha, arm.beta)
-
-    def sample_weights(
-        self,
-        sources: List[str],
-        *,
-        now_ts: Optional[float] = None,
-    ) -> Dict[str, float]:
-        """Return Thompson-sampled, sum-to-1 weights over the given sources.
-
-        Per-source raw samples are taken from each Beta posterior.
-        Sources below ``min_evidence_trades`` are capped at
-        ``min_evidence_share_cap`` of the total so a 1-win-0-loss arm
-        cannot dominate allocation. Remaining mass is renormalised over
-        the well-evidenced arms.
-        """
-        if not sources:
-            return {}
-
-        now = now_ts if now_ts is not None else time.time()
-        raw: Dict[str, float] = {}
-        with self._lock:
-            for s in sources:
-                arm = self._arm(s)
-                arm._decay_to(now)
-                raw[s] = self._rng.betavariate(arm.alpha, arm.beta)
-
-            # Determine which arms are well-evidenced vs. exploratory
-            well_evidenced = [
-                s for s in sources
-                if self._arms[s].n_observed >= self._min_evidence_trades
-            ]
-            exploratory = [s for s in sources if s not in well_evidenced]
-
-        # Normalise within group; cap the exploratory group's total share
-        if not well_evidenced:
-            # No source has enough evidence — fall back to uniform-ish
-            total = sum(raw[s] for s in sources) or 1.0
-            return {s: raw[s] / total for s in sources}
-
-        if exploratory:
-            cap = max(0.0, min(1.0, self._min_evidence_share_cap))
-            exploratory_raw = sum(raw[s] for s in exploratory) or 1.0
-            well_raw = sum(raw[s] for s in well_evidenced) or 1.0
-            weights: Dict[str, float] = {}
-            for s in exploratory:
-                weights[s] = (raw[s] / exploratory_raw) * cap
-            for s in well_evidenced:
-                weights[s] = (raw[s] / well_raw) * (1.0 - cap)
-            return weights
-
-        total = sum(raw[s] for s in well_evidenced) or 1.0
-        return {s: raw[s] / total for s in well_evidenced}
 
     # ── Introspection / persistence ───────────────────────────────────
 
@@ -278,28 +164,3 @@ class ThompsonAllocator:
                 "posterior_mean": a.posterior_mean(),
                 "wilson_lower_95": a.wilson_lower_95(),
             }
-
-    def arms_snapshot(self) -> Dict[str, Dict]:
-        """Snapshot all arms — intended for persistence to agent_scores."""
-        with self._lock:
-            return {s: self.arm_snapshot(s) or {} for s in self._arms}
-
-    def load_state(self, snapshot: Dict[str, Dict]) -> None:
-        """Rehydrate allocator state from a previous ``arms_snapshot()``.
-
-        Tolerant of partial / missing fields — defaults to the prior on
-        anything malformed so a bad row doesn't crash boot.
-        """
-        with self._lock:
-            for source, data in (snapshot or {}).items():
-                try:
-                    self._arms[source] = ArmState(
-                        source=str(source),
-                        alpha=float(data.get("alpha", self._prior_alpha)),
-                        beta=float(data.get("beta", self._prior_beta)),
-                        n_observed=int(data.get("n_observed", 0)),
-                        last_update_ts=float(data.get("last_update_ts", time.time())),
-                        half_life_days=self._half_life_days,
-                    )
-                except Exception:
-                    continue

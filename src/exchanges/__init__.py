@@ -1,11 +1,9 @@
 """
-Multi-exchange adapter layer.
-Each exchange implements BaseExchangeAdapter for uniform trader discovery.
+The exchanges behind one interface (BaseExchangeAdapter).
 """
 from .base_adapter import (
     BaseExchangeAdapter,
     NormalizedTrader,
-    NormalizedFill,
     NormalizedPosition,
     NormalizedMarketData,
 )
@@ -21,7 +19,6 @@ from .scanner import MultiExchangeScanner
 __all__ = [
     "BaseExchangeAdapter",
     "NormalizedTrader",
-    "NormalizedFill",
     "NormalizedPosition",
     "NormalizedMarketData",
     "HyperliquidAdapter",

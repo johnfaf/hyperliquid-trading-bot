@@ -6,7 +6,6 @@ from src.data import database as db
 from src.data import decision_journal
 from src.data.feature_store import compute_features
 from src.data.polymarket_history import PolymarketHistoricalProvider, store_markets
-from src.learning.policy_registry import CHAMPION_POLICY_ID, ensure_champion_policy
 from src.learning.schema import ensure_sqlite_schema
 from src.learning.source_inventory import seed_source_inventory
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal
@@ -26,26 +25,14 @@ def _memory_db(monkeypatch):
     return conn
 
 
-def test_phase0_seeds_champion_policy_and_source_inventory(monkeypatch):
+def test_the_needed_data_sources_are_stored(monkeypatch):
     conn = _memory_db(monkeypatch)
-
-    assert ensure_champion_policy() == CHAMPION_POLICY_ID
     assert seed_source_inventory() >= 5
-
-    policy = conn.execute(
-        "SELECT * FROM continuous_learning_policies WHERE policy_id = ?",
-        (CHAMPION_POLICY_ID,),
-    ).fetchone()
-    assert policy is not None
-    assert policy["status"] == "champion"
-    assert "max_live_order_usd" in policy["non_trainable_limits"]
-
-    sources = conn.execute("SELECT source_name FROM source_inventory").fetchall()
-    source_names = {row["source_name"] for row in sources}
-    assert {"polymarket", "feature_store", "decision_journal"}.issubset(source_names)
+    names = {row["source_name"] for row in conn.execute("SELECT source_name FROM source_inventory").fetchall()}
+    assert {"polymarket", "feature_store", "decision_journal"} <= names
 
 
-def test_learning_seed_uses_sqlite_only_when_dualwrite_schema_missing(monkeypatch, caplog):
+def test_a_mirror_without_the_table_gets_no_data_sources(monkeypatch, caplog):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     ensure_sqlite_schema(conn)
@@ -58,16 +45,15 @@ def test_learning_seed_uses_sqlite_only_when_dualwrite_schema_missing(monkeypatc
         conn.commit()
 
     monkeypatch.setattr(db.config, "DB_BACKEND", "dualwrite")
-    monkeypatch.setattr(db, "_postgres_learning_seed_schema_ready", lambda: False)
+    monkeypatch.setattr(db, "_postgres_has_table", lambda name: False)
     monkeypatch.setattr(db, "get_connection", _ctx)
 
     with caplog.at_level(logging.WARNING):
-        db._seed_continuous_learning_defaults()
+        db._store_source_inventory()
 
-    assert for_read_calls
-    assert all(for_read_calls)
-    assert "seeding SQLite only" in caplog.text
-    assert conn.execute("SELECT COUNT(*) FROM continuous_learning_policies").fetchone()[0] == 1
+    # A connection for reading writes to SQLite alone.
+    assert for_read_calls and all(for_read_calls)
+    assert "Check for migrations that did not run" in caplog.text
     assert conn.execute("SELECT COUNT(*) FROM source_inventory").fetchone()[0] >= 5
 
 

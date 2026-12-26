@@ -269,72 +269,7 @@ class OptionsFlowScanner:
             )
         return None
 
-    def _binance_options_get(self, endpoint: str, params: dict = None) -> Optional[dict]:
-        """Call Binance Options API."""
-        max_retries = 3
-        for attempt in range(max_retries):
-            self._throttle_venue("binance_options")
-            try:
-                url = f"{BINANCE_OPTIONS_BASE}{endpoint}"
-                resp = self.session.get(url, params=params or {}, timeout=10)
-                if resp.status_code == 200:
-                    return resp.json()
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    backoff = min(10, 2 ** attempt)
-                    logger.warning(
-                        "Binance Options %s returned %d (attempt %d/%d); retrying in %.1fs",
-                        endpoint, resp.status_code, attempt + 1, max_retries, backoff,
-                    )
-                    time.sleep(backoff)
-                    continue
-                logger.debug(f"Binance Options {endpoint} returned {resp.status_code}")
-                return None
-            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
-                backoff = min(10, 2 ** attempt)
-                logger.warning(
-                    "Binance Options %s network error (attempt %d/%d): %s; retrying in %.1fs",
-                    endpoint, attempt + 1, max_retries, e, backoff,
-                )
-                time.sleep(backoff)
-            except Exception as e:
-                logger.debug(f"Binance Options error: {e}")
-                return None
-        return None
-
     # ─── Instrument Discovery ─────────────────────────────────
-
-    def get_instruments(self, currency: str) -> List[Dict]:
-        """Get all active options instruments for a currency. Cached 5 min."""
-        now = time.time()
-        cached = self._instruments_cache.get(currency)
-        if cached and (now - cached["ts"]) < INSTRUMENTS_CACHE_TTL:
-            return cached["instruments"]
-
-        instruments = []
-
-        # Deribit
-        data = self._deribit_get("public/get_instruments", {
-            "currency": currency, "kind": "option", "expired": "false"
-        })
-        if data and isinstance(data, list):
-            for inst in data:
-                instruments.append({
-                    "name": inst.get("instrument_name", ""),
-                    "underlying": currency,
-                    "strike": inst.get("strike", 0),
-                    "option_type": inst.get("option_type", ""),  # call/put
-                    "expiry": inst.get("expiration_timestamp", 0),
-                    "expiry_date": datetime.fromtimestamp(
-                        inst.get("expiration_timestamp", 0) / 1000
-                    ).strftime("%Y-%m-%d") if inst.get("expiration_timestamp") else "",
-                    "tick_size": inst.get("tick_size", 0),
-                    "min_trade_amount": inst.get("min_trade_amount", 0),
-                    "source": "deribit",
-                })
-            logger.info(f"Deribit: {len(instruments)} active {currency} options")
-
-        self._instruments_cache[currency] = {"instruments": instruments, "ts": now}
-        return instruments
 
     # ─── Spot Prices ──────────────────────────────────────────
 

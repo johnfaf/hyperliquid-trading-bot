@@ -93,41 +93,6 @@ class AlphaPrediction:
     eligible: bool
     model_version: str
 
-    def to_signal_dict(self) -> Dict:
-        source = "ml_alpha"
-        confidence = max(0.0, min(self.confidence, 0.99))
-        return {
-            "id": None,
-            "name": f"{source}_{self.coin}_{self.horizon}_{self.predicted_side}",
-            "strategy_type": f"{source}_{self.horizon}",
-            "trader_address": source,
-            "current_score": confidence,
-            "confidence": confidence,
-            "direction": self.predicted_side,
-            "side": self.predicted_side,
-            "source": source,
-            "parameters": {
-                "coins": [self.coin],
-                "timeframe": self.timeframe,
-                "horizon": self.horizon,
-                "feature_timestamp_ms": self.feature_timestamp_ms,
-                "raw_probability_up": round(self.raw_probability_up, 6),
-                "calibrated_probability_up": round(self.calibrated_probability_up, 6),
-            },
-            "metrics": {
-                "expected_return_bps": round(self.expected_return_bps, 4),
-                "significance_pvalue": round(self.significance_pvalue, 6),
-            },
-            "metadata": {
-                "model_version": self.model_version,
-                "expected_return_bps": round(self.expected_return_bps, 4),
-                "significance_pvalue": round(self.significance_pvalue, 6),
-                "alpha_horizon": self.horizon,
-                "confidence_source": "learned_calibration",
-                "eligible": self.eligible,
-            },
-        }
-
 
 class FeatureStoreAlphaPipeline:
     """Walk-forward XGBoost alpha model backed by the Postgres feature store."""

@@ -13,7 +13,6 @@ import pytest
 import config
 from src.core.cycles import trading_cycle as cycle
 from src.data import database as db
-from src.learning import promotion_gate
 from src.signals.decision_firewall import DecisionFirewall
 from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource
 from src.trading.equity_risk import EquityRiskLedger, PAPER_ACCOUNT, paper_ledger
@@ -49,28 +48,6 @@ def test_funding_context_is_normalized_to_eight_hours(monkeypatch):
     manager = SimpleNamespace(post=lambda **k: [{"universe": [{"name": "BTC"}]}, [{"funding": ".0005"}]])
     monkeypatch.setattr("src.core.api_manager.get_manager", lambda: manager)
     assert DecisionFirewall()._get_funding_rate("BTC") == .004
-
-
-@pytest.mark.parametrize("namespace", ["arena_champion", "options_flow", "strategy"])
-def test_promotion_never_borrows_another_source_cohort(monkeypatch, namespace):
-    seen = []
-    def score(key, **kwargs):
-        seen.append(key)
-        return key == "strategy:scalping", "test_cohort"
-    monkeypatch.setattr(promotion_gate, "_agent_score_promotion_ok", score)
-    monkeypatch.setattr(promotion_gate, "_maybe_bootstrap_tier", lambda *a, **k: (False, "insufficient_evidence"))
-    passed, _ = promotion_gate.is_live_promotable({"metadata": {
-        "source": namespace, "strategy_type": "scalping", "source_key": f"{namespace}:scalping",
-    }})
-    assert seen == [f"{namespace}:scalping"]
-    assert passed is (namespace == "strategy")
-
-
-def test_promotion_rejects_conflicting_identity_before_database_lookup(monkeypatch):
-    monkeypatch.setattr(db, "get_strategy", lambda _: pytest.fail("wrong strategy must not be queried"))
-    assert promotion_gate.is_live_promotable({"strategy_id": 5, "metadata": {
-        "source": "arena_champion", "strategy_type": "scalping", "source_key": "strategy:scalping",
-    }}) == (False, "source_key_mismatch")
 
 
 @pytest.mark.parametrize("route", ["options_flow", "arena"])
@@ -206,7 +183,7 @@ def test_equity_stop_does_not_break_idempotent_replay(guarded_book):
     assert candidate(key="once") == trade
     with pytest.raises(ValueError, match="daily_equity_loss"):
         candidate("ETH")
-    db.close_paper_trade(trade, 99., -.9)  # risk pause never prevents exits
+    assert db.close_paper_trade_and_credit_account(trade, 99., -.9)  # risk pause never prevents exits
     assert not db.get_open_paper_trades()
 
 
@@ -298,12 +275,10 @@ def test_execution_mode_probe_is_fast_and_reports_actual_binding(monkeypatch):
         set_components(live_trader=previous)
 
 
-def test_live_missing_data_never_uses_paper_capital_or_an_empty_book(monkeypatch):
+def test_live_missing_data_is_never_an_empty_book(monkeypatch):
     from src.core import live_execution
-    container = SimpleNamespace(live_trader=SimpleNamespace(get_account_value=lambda: None, get_positions=lambda **k: None))
+    container = SimpleNamespace(live_trader=SimpleNamespace(get_positions=lambda **k: None))
     monkeypatch.setattr(live_execution, "is_live_trading_active", lambda _: True)
-    monkeypatch.setattr(live_execution.db, "get_paper_account", lambda: pytest.fail("live must not read paper capital"))
-    assert live_execution.get_execution_account_balance(container) is None
     with pytest.raises(RuntimeError, match="snapshot unavailable"):
         live_execution.get_execution_open_positions(container)
 
@@ -314,13 +289,6 @@ def test_direct_admission_uses_the_selected_execution_wallet(monkeypatch):
     container = SimpleNamespace(live_trader=SimpleNamespace(get_account_value=lambda: 9999.),
                                 lighter_live_trader=SimpleNamespace(get_account_value=lambda: 20.))
     assert cycle._direct_account_balance(container) == 20.
-
-
-def test_strategy_id_cannot_borrow_a_different_strategy_type(monkeypatch):
-    monkeypatch.setattr(db, "get_strategy", lambda _: {"strategy_type": "momentum_short", "trade_count": 100})
-    assert promotion_gate.is_live_promotable({"strategy_id": 4, "metadata": {
-        "source": "strategy", "strategy_type": "momentum_long", "source_key": "strategy:momentum_long",
-    }}) == (False, "strategy_source_key_mismatch")
 
 
 def test_public_collector_probe_requires_both_recent_coins_and_is_read_only(tmp_path):

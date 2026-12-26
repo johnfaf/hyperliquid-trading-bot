@@ -18,7 +18,6 @@ from src.signals.loss_attribution import (
     ClassifyInputs,
     bandit_outcome,
     classify_close,
-    should_feed_bandit,
 )
 
 
@@ -106,7 +105,7 @@ def test_stop_loss_short_side_classified_correctly():
     assert classify_close(ci) == CloseClass.NOISE_STOP
 
 
-# ── bandit_outcome / should_feed_bandit ───────────────────────────
+# ── bandit_outcome ───────────────────────────
 
 
 def test_bandit_outcome_skips_noise_and_reconciled():
@@ -128,14 +127,6 @@ def test_bandit_outcome_signal_loss_is_always_loss():
 def test_bandit_outcome_timeout_uses_pnl_sign():
     assert bandit_outcome(CloseClass.TIME_OUT, 5.0) is True
     assert bandit_outcome(CloseClass.TIME_OUT, -5.0) is False
-
-
-def test_should_feed_bandit_respects_flags():
-    assert should_feed_bandit(CloseClass.NOISE_STOP) is False
-    assert should_feed_bandit(CloseClass.RECONCILED) is False
-    assert should_feed_bandit(CloseClass.NOISE_STOP, skip_noise_stops=False) is True
-    assert should_feed_bandit(CloseClass.SIGNAL_LOSS) is True
-    assert should_feed_bandit(CloseClass.TAKE_PROFIT) is True
 
 
 # ── AgentScorer.record_outcome wiring ─────────────────────────────

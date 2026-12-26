@@ -1907,7 +1907,3 @@ class CopyTrader:
         events = list(self._closed_events)
         self._closed_events.clear()
         return events
-
-    @property
-    def total_copy_trades(self) -> int:
-        return self._copy_count

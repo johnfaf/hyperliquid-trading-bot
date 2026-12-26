@@ -376,7 +376,7 @@ class _NullWebSocket:
     """Mirrors HyperliquidWebSocket's surface enough to not crash callers."""
     def is_connected(self) -> bool: return False
     def mids_are_fresh(self, max_age_s: float = 2.0) -> bool: return False
-    def get_mid(self, coin: str): return None
+
     def get_all_mids(self) -> Dict[str, float]: return {}
     def subscribe_coin(self, coin: str) -> None: return None
     def start(self) -> None: return None

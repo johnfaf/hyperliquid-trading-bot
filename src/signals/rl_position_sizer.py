@@ -310,12 +310,6 @@ class SizingEnvironment:
             min(len(recent) / 100.0, 1.0),
         ], dtype=np.float32)
 
-    def set_confidence(self, confidence: float) -> None:
-        """Allow the training loop to vary confidence across episodes/steps.
-        Without this call, defaults to 0.6 for backward compatibility.
-        """
-        self._confidence = float(max(0.0, min(1.0, confidence)))
-
     def step(self, action: int) -> Tuple[np.ndarray, float, bool]:
         """
         Execute one trade with the chosen sizing multiplier.

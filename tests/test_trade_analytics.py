@@ -1,5 +1,4 @@
 from src.analysis.trade_analytics import (
-    compute_live_paper_drift,
     compute_trade_analytics,
     evaluate_short_side_policy,
     evaluate_side_source_policy,
@@ -386,33 +385,3 @@ def test_evaluate_side_source_policy_blocks_bad_exact_copy_short_only():
     assert bad_source_short["status"] == "blocked"
     assert bad_source_short["metrics"]["count"] == 3
     assert good_source_short["status"] == "healthy"
-
-
-def test_compute_live_paper_drift_combines_paper_audit_and_live_counts():
-    drift = compute_live_paper_drift(
-        closed_trades=[
-            {"side": "short", "pnl": -12.0, "metadata": {"source_key": "copy_trade:0xabc"}},
-            {"side": "long", "pnl": 4.5, "metadata": {"source_key": "strategy:mean_reversion"}},
-        ],
-        open_trades=[
-            {"side": "long", "metadata": {"source": "strategy"}},
-            {"side": "short", "metadata": {"source": "copy_trade", "is_copy_trade": True}},
-        ],
-        audit_rows=[
-            {"action": "signal_approved", "source": "copy_trade", "side": "short", "details": {}},
-            {"action": "signal_rejected", "source": "options_flow", "side": "short", "details": {"reason": "Cooldown"}},
-        ],
-        live_source_orders_today={"copy_trade:0xabc": 1, "strategy:mean_reversion": 2},
-        source_limit=5,
-    )
-
-    assert drift["summary"]["paper_open_positions"] == 2
-    assert drift["summary"]["paper_closed_trades"] == 2
-    assert drift["summary"]["live_entries_today"] == 3
-    assert drift["summary"]["approval_gap"] == -2
-    copy_row = next(row for row in drift["by_source"] if row["label"] == "copy_trade")
-    assert copy_row["paper_open"] == 1
-    assert copy_row["paper_closed"] == 1
-    assert copy_row["live_entries_today"] == 1
-    options_row = next(row for row in drift["by_source"] if row["label"] == "options_flow")
-    assert options_row["top_reject_reason"] == "Cooldown"

@@ -495,7 +495,3 @@ class DecisionEngine:
                              max(self.stats["total_decisions"], 1)),
             "recent_decisions": list(self._decision_history)[-10:],
         }
-
-    def get_decision_history(self, limit: int = 20) -> List[Dict]:
-        """Return recent decision history for dashboard."""
-        return list(self._decision_history)[-limit:]

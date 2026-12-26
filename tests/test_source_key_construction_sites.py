@@ -120,7 +120,6 @@ def test_known_legacy_sites_documented_for_migration():
     expected_files = {
         "src/analysis/trade_analytics.py",
         "src/core/cycles/trading_cycle.py",
-        "src/learning/promotion_gate.py",
         "src/trading/copy_trader.py",
     }
     found_files = {p for p, _, _ in offenders}

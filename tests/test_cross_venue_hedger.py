@@ -56,10 +56,9 @@ def test_kraken_dry_run_records_active_hedge():
 
     assert result["action"] == "hedged"
     assert result["hedges_placed"] == 1
-    active = hedger.get_active_hedges()
+    active = hedger._active_hedges
     assert active[HedgeVenue.KRAKEN.value], "Kraken active hedge should be tracked"
-    assert active[HedgeVenue.KRAKEN.value][0]["coin"] == "BTC"
-    assert active[HedgeVenue.KRAKEN.value][0]["side"] == "SELL"
+    assert active[HedgeVenue.KRAKEN.value]["BTC"]["side"] == "SELL"
 
 
 def test_kraken_symbol_maps_btc_to_xbt_and_uses_template():

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -106,13 +105,6 @@ class DbRepairReport:
                 action.to_dict() for action in self.actions if str(action.status).lower() == "failed"
             ],
         }
-
-
-def severity_at_or_above(severity: str, floor: str) -> bool:
-    return SEVERITY_ORDER.get(str(severity or "").lower(), 0) >= SEVERITY_ORDER.get(
-        str(floor or "high").lower(),
-        SEVERITY_ORDER["high"],
-    )
 
 
 def _row_get(row: Any, key: str, idx: int = 0, default: Any = None) -> Any:
@@ -282,7 +274,6 @@ def _schema_checks(conn: Any, findings: list[DbAuditFinding], checks: dict[str, 
         "bot_state",
     ]
     learning_tables = [
-        "continuous_learning_policies",
         "source_inventory",
         "data_source_health_history",
         "decision_snapshots",
@@ -2601,13 +2592,3 @@ def format_db_repair_report(report: DbRepairReport, *, block_severity: str = "hi
 
 def audit_exit_code(report: DbAuditReport, *, block_severity: str = "high") -> int:
     return 2 if report.findings_at_or_above(block_severity) else 0
-
-
-def run_periodic_audit_snapshot(interval_s: float = 300.0) -> dict[str, Any]:
-    """Small helper for future background jobs without creating another cache."""
-    report = run_db_audit()
-    payload = report.to_dict(
-        block_severity=str(getattr(config, "READINESS_DB_AUDIT_BLOCK_SEVERITY", "high"))
-    )
-    payload["next_run_after_epoch_s"] = time.time() + float(interval_s)
-    return payload

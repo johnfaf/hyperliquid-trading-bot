@@ -114,7 +114,6 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── crash_dips.py            # When to buy a market-wide crash
 │   │   ├── polymarket_offers.py     # Where to rest offers that earn Polymarket's rewards
 │   │   ├── funding_carry.py         # A4: HL ↔ CEX funding-carry math (module-only)
-│   │   ├── multiplier_trace.py      # A3: runtime size/confidence multiplier trace
 │   │   └── alpha_arena.py           # Strategy tournament
 │   ├── trading/
 │   │   ├── paper_trader.py          # Paper trading (firewall + slippage)
@@ -148,8 +147,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── replay/                  # Deterministic full-pipeline replay harness
 │   │   └── monte_carlo.py           # Monte Carlo stress testing
 │   ├── learning/
-│   │   ├── promotion_gate.py        # Paper→live walk-forward promotion gate
-│   │   └── promotion_stats.py       # A5: deflated Sharpe + paired SPRT (module-only)
+│   │   └── promotion_stats.py       # Deflated Sharpe Ratio for the investor report
 │   ├── notifications/
 │   │   ├── telegram_alerts.py       # Telegram alerts
 │   │   ├── telegram_bot.py          # Telegram command handler
@@ -210,53 +208,7 @@ python scripts/prune_low_evidence_traders.py --apply --i-understand-the-risks  #
 python scripts/replay_decision_cycle.py        # Replay recent approve/reject outcomes
 python scripts/run_crash_monte_carlo.py        # Crash stress test
 python scripts/run_rotation_shadow_mode.py     # 7-day rotation shadow mode
-python scripts/run_auto_backtest_loop.py --once # One offline auto-learning/backtest cycle
 ```
-
-## Automated Backtest Improvement Loop
-
-The bot can run an opt-in offline loop that repeatedly:
-
-- builds a labelled decision dataset from `decision_snapshots` / `decision_outcomes`
-- runs the continuous-learning improvement pipeline
-- creates promotion/shadow packages for operator review
-- runs replay validation against production audit rows when a readable SQLite live DB is available
-- runs cross-coin candle research over cached historical candles
-- writes JSON reports under `reports/auto_backtest`
-
-It does **not** mutate live trading config, SL/TP, leverage, sizing, or kill-switch state.
-
-Run once:
-
-```bash
-python scripts/run_auto_backtest_loop.py --once
-```
-
-Run continuously as a standalone process:
-
-```bash
-python scripts/run_auto_backtest_loop.py --interval-seconds 21600
-```
-
-Run inside `main.py` as a supervised background task:
-
-```bash
-AUTO_BACKTEST_LOOP_ENABLED=true
-AUTO_BACKTEST_INTERVAL_SECONDS=21600
-AUTO_BACKTEST_STARTUP_DELAY_SECONDS=300
-```
-
-Useful optional env vars:
-
-- `AUTO_BACKTEST_DATASET_LIMIT=5000`
-- `AUTO_BACKTEST_COINS=BTC,ETH,SOL,HYPE,XRP,DOGE,BNB,ADA,AVAX,LINK`
-- `AUTO_BACKTEST_CANDLE_FETCH_MISSING=false`
-- `AUTO_BACKTEST_RUN_REPLAY_VALIDATION=true`
-- `AUTO_BACKTEST_LIVE_DB=data/bot.db`
-- `AUTO_BACKTEST_REPORTS_DIR=reports/auto_backtest`
-
-The v2 Backtest dashboard shows whether the loop is enabled, the active phase, and the latest cycle report.
-
 
 ## Live Safety And Scaling
 
@@ -310,7 +262,6 @@ The bot answers "what is it doing and why isn't it trading?" without log archaeo
 - **Why-not-trading rollup:** every trading cycle logs `Decision summary (6h): N candidates -> X executed, Y rejected | top blocks: …` and `GET /api/audit/summary?hours=6` returns the same rollup as JSON (counts by `final_status`, top rejection reasons, by source/coin). Best-effort — a journal hiccup never affects trading.
 - **Per-source realized PnL:** `GET /api/audit/source-pnl?days=7` rolls up `decision_outcomes` by source (trades / acted / wins / losses / realized PnL / win-rate) so "which source actually makes money?" is provable, not inferred.
 - **Prometheus (A7):** `GET /metrics` exposes decision/rejection counters and SLOs. Graceful no-op if `prometheus_client` is absent; disable with `METRICS_ENABLED=false`.
-- **Multiplier-cascade trace (A3):** a zero-cost runtime trace records every size/confidence multiplier applied to a signal; a CI linter flags un-traced cascades.
 
 ### Alpha & Robustness Lanes (A1–A7)
 
@@ -319,10 +270,10 @@ Shipped as isolated, tested modules so each can be backtested/shadow-tested befo
 | Lane | Capability | Status |
 |------|-----------|--------|
 | A1 | ATR-aware stop-loss floor | Flag-gated (`ATR_STOP_FLOOR_ENABLED=false`) |
-| A3 | Multiplier-cascade linter + runtime trace | **Runtime-active** (zero-cost trace; linter in CI) |
+| A3 | Multiplier-cascade linter | In CI |
 | A7 | Prometheus telemetry + decision SLOs | **Runtime-active** (`/metrics`) |
 | A2 | Thompson-sampling source allocator (`bandit_allocator`) | Module-only (shadow before wiring) |
-| A5 | Deflated Sharpe + paired SPRT (`promotion_stats`) | Module-only (wire behind promotion gate) |
+| A5 | Deflated Sharpe (`promotion_stats`) | In the investor report |
 | A4 | HL ↔ CEX funding-carry math (`funding_carry`) | Module-only (shadow vs live funding) |
 | A6 | Maker-first execution policy (`maker_first_executor`) | Module-only (backtest vs orderbook) |
 

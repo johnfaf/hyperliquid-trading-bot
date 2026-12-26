@@ -8,7 +8,7 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import config
 from src.core.live_execution import is_live_trading_active
@@ -16,21 +16,6 @@ from src.core.readiness import evaluate_readiness
 from src.analysis.trade_analytics import compute_trade_analytics
 
 logger = logging.getLogger(__name__)
-
-# Persistent across cycles - accumulates errors and warnings
-_error_buffer: List[Dict] = []
-_MAX_ERRORS = 50
-
-
-def record_error(message: str, source: str = "unknown"):
-    """Call from anywhere to record an error for the health report."""
-    _error_buffer.append({
-        "ts": datetime.now(timezone.utc).isoformat(),
-        "source": source,
-        "message": str(message)[:500],
-    })
-    if len(_error_buffer) > _MAX_ERRORS:
-        _error_buffer.pop(0)
 
 
 def _account_report(container, live_active: bool) -> Dict[str, Any]:
@@ -366,7 +351,6 @@ def write_health_report(
     except Exception as exc:
         _record_collection_failure("trade_analytics", exc)
 
-    report["errors"] = list(_error_buffer[-20:])
     if collection_failures:
         report["collection_failures"] = {
             "count": len(collection_failures),

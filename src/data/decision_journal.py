@@ -20,7 +20,6 @@ from typing import Any, Dict, Optional
 import config
 from src.core.coin_names import exchange_coin
 from src.data import refusals
-from src.learning.policy_registry import CHAMPION_POLICY_ID
 
 logger = logging.getLogger(__name__)
 _SCHEMA_LOCK = threading.Lock()
@@ -436,7 +435,7 @@ def record_decision_snapshot(
     final_status: str = "candidate",
     firewall_decision: Optional[str] = "pending",
     rejection_reason: Optional[str] = None,
-    policy_id: str = CHAMPION_POLICY_ID,
+    policy_id: str = "champion_policy_v1",
     model_version: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:

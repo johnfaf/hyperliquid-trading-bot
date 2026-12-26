@@ -125,21 +125,6 @@ def _binance_ticker(symbol: str) -> Optional[Dict]:
     return None
 
 
-def _binance_futures_oi(symbol: str) -> Optional[Dict]:
-    """Get open interest from Binance Futures."""
-    data = _safe_get(
-        "https://fapi.binance.com/fapi/v1/openInterest",
-        {"symbol": symbol},
-        exchange="binance",
-    )
-    if data:
-        return {
-            "open_interest": float(data.get("openInterest", 0)),
-            "open_interest_usd": float(data.get("openInterest", 0)) * float(data.get("price", 1)),
-        }
-    return None
-
-
 def _binance_long_short_ratio(symbol: str) -> Optional[Dict]:
     """Get top trader long/short ratio from Binance Futures."""
     data = _safe_get(

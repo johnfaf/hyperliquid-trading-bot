@@ -8,7 +8,7 @@ state; they convert cached candles into JSON-ready reports that answer:
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from itertools import product
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
@@ -268,7 +268,3 @@ def run_walk_forward_parameter_optimization(
         "stable_params": len(selected_counts) <= max(1, len(folds) // 2) if folds else False,
     }
     return WalkForwardReport(strategy, coin, folds, selected_counts, aggregate)
-
-
-def report_to_dict(report: StrategySweepReport | WalkForwardReport) -> Dict[str, Any]:
-    return asdict(report)

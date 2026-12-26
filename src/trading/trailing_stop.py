@@ -82,10 +82,6 @@ def _update_water_mark(coin: str, side: str, current_price: float) -> float:
     return new
 
 
-def _reset_water_mark(coin: str, side: str) -> None:
-    _water_marks.pop((coin.upper(), side.lower()), None)
-
-
 def _compute_trailing_sl(side: str, water_mark: float, offset_pct: float) -> float:
     """Compute the trailing SL price.
 

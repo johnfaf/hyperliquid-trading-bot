@@ -159,28 +159,9 @@ def _json(value: Dict[str, Any]) -> str:
     return json.dumps(value or {}, sort_keys=True, separators=(",", ":"))
 
 
-def _read_json(value: Any, default: Optional[dict] = None) -> dict:
-    if isinstance(value, dict):
-        return dict(value)
-    if value in (None, ""):
-        return dict(default or {})
-    try:
-        loaded = json.loads(value)
-        return loaded if isinstance(loaded, dict) else dict(default or {})
-    except Exception:
-        return dict(default or {})
-
-
 def _normalize_state(value: Any) -> str:
     state = str(value or "UNKNOWN").strip().upper() or "UNKNOWN"
     return state if state in _STATE_SEVERITY else "UNKNOWN"
-
-
-def _best_state(*states: str) -> str:
-    normalized = [_normalize_state(state) for state in states if str(state or "").strip()]
-    if not normalized:
-        return "UNKNOWN"
-    return max(normalized, key=lambda item: _STATE_SEVERITY.get(item, 0))
 
 
 def _snapshot_row(

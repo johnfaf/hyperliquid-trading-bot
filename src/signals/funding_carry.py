@@ -1,45 +1,15 @@
-"""A4: Funding-rate carry HL ↔ CEX — delta-neutral second alpha lane.
+"""Would it pay to hold a coin on two exchanges at once, for the difference in funding?
 
-The copy-trade lane was showing 30% WR / -$27.93 net over 7 days
-when this work began. A single-strategy bot is a single-source-of-
-failure bot, and the existing infrastructure already supports the
-opposite side of a delta-neutral trade: ``src/trading/cross_venue_
-hedger.py`` and the Binance/Bybit/Crypto.com adapters.
-
-This module identifies the *carry* opportunity: symbols where Hyperliquid funding diverges from CEX funding by enough to
-cover round-trip fees, slippage, and basis volatility for the hold
-window, then proposes a delta-neutral leg pair (long the
-underfunded venue, short the overfunded one).
-
-The module is pure: it consumes funding snapshots and venue cost
-parameters, returns ``CarryOpportunity`` dataclasses. It does NOT
-place orders. Wiring into ``cross_venue_hedger`` and the execution
-layer is a separate follow-up; this commit is the math + tests so
-the strategy can soak in shadow mode against live funding data
-before any capital is allocated.
-
-Key design choices
-------------------
-- **Hard 4h max hold.** Hyperliquid pays funding hourly; CEX
-  (Binance/Bybit) pays every 8h. The carry edge dominates on a
-  *short* hold so basis blowouts have less time to bite. Initial
-  ceiling: 4 hours. Tunable via ``FUNDING_CARRY_MAX_HOLD_HOURS``.
-- **2σ basis stop-out.** If the spread moves against the position
-  by more than 2× the recent basis standard deviation, close. The
-  exit dominates the entry on this lane.
-- **Round-trip cost guard.** ``expected_carry_bps`` MUST exceed
-  ``min_edge_bps`` (default 8 bps) for a trade to be actionable.
-  HL maker is 1.5 bps, taker is 4.5 bps; CEX makers 1-2 bps; total
-  round-trip ~7-9 bps on majors. The default keeps us above noise.
-- **Default OFF.** Wiring will be flag-gated via
-  ``FUNDING_CARRY_ENABLED`` so no real money flows until backtest
-  shows positive expectation across the funding-event population.
+It compares the funding rate of Hyperliquid with the one of a central exchange,
+takes off the costs of both sides, and says whether the rest is worth it.  It
+places no orders: the scan of the exchanges writes the result to the log when
+``FUNDING_CARRY_SHADOW_ENABLED`` is on.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Optional
 
 
 # ── Constants (defaults; can be overridden by config wiring) ───────
@@ -112,13 +82,6 @@ def annualise_funding(rate_native: float, interval_hours: float) -> float:
         return 0.0
     intervals_per_year = 8760.0 / interval_hours
     return float(rate_native) * intervals_per_year
-
-
-def per_hour_funding_bps(rate_native: float, interval_hours: float) -> float:
-    """Express a funding rate as bps-per-hour for hold-window arithmetic."""
-    if interval_hours <= 0:
-        return 0.0
-    return float(rate_native) * 10000.0 / interval_hours
 
 
 # ── Core ──────────────────────────────────────────────────────────
@@ -248,26 +211,3 @@ def evaluate_carry(
         is_actionable=is_actionable,
         veto_reason=veto_reason,
     )
-
-
-def scan_for_carry_opportunities(
-    hl_snapshots: List[FundingSnapshot],
-    cex_snapshots: List[FundingSnapshot],
-    **kwargs: Any,
-) -> List[CarryOpportunity]:
-    """Pair HL and CEX snapshots by symbol and evaluate each."""
-    by_symbol_hl: Dict[str, FundingSnapshot] = {s.symbol: s for s in hl_snapshots}
-    by_symbol_cex: Dict[str, FundingSnapshot] = {s.symbol: s for s in cex_snapshots}
-    common = sorted(set(by_symbol_hl) & set(by_symbol_cex))
-    return [
-        evaluate_carry(by_symbol_hl[sym], by_symbol_cex[sym], **kwargs)
-        for sym in common
-    ]
-
-
-def best_actionable(opportunities: List[CarryOpportunity]) -> Optional[CarryOpportunity]:
-    """Return the highest-net-edge actionable opportunity, or None."""
-    actionable = [o for o in opportunities if o.is_actionable]
-    if not actionable:
-        return None
-    return max(actionable, key=lambda o: o.net_edge_bps)

@@ -586,22 +586,6 @@ class CryptoComClient:
             logger.error(f"Error computing volatility for {coin}: {e}")
             return None
 
-    def get_instruments(self) -> Optional[List[str]]:
-        """
-        Get list of all available trading instruments.
-
-        Returns:
-            List of instrument names (e.g., ["BTC_USD", "ETH_USD", ...])
-        """
-        data = self._get("get-instruments")
-        if not data:
-            return None
-        # Handle both nested and direct array formats
-        instruments = data.get("data", data) if isinstance(data, dict) else data
-        if isinstance(instruments, list):
-            return instruments
-        return None
-
 
 # ─── Module-level convenience functions (for compatibility) ───────
 

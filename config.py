@@ -698,9 +698,6 @@ LIVE_MAKER_ENTRY_TIMEOUT_S = _safe_env_float(
 LIVE_MAKER_ENTRY_FALLBACK_TO_MARKET = _safe_env_bool(
     "LIVE_MAKER_ENTRY_FALLBACK_TO_MARKET", True,
 )
-LIVE_SCHEDULE_CANCEL_ENABLED = _safe_env_bool(
-    "LIVE_SCHEDULE_CANCEL_ENABLED", False,
-)
 
 # ── A1: ATR-aware stop-loss floor ────────────────────────────────────────
 # Why this exists: with the default 4% ROE stop and high leverage (e.g. 25x)
@@ -1239,80 +1236,6 @@ COLDSTART_CALIBRATION_MIN_SAMPLES = int(
     os.environ.get("COLDSTART_CALIBRATION_MIN_SAMPLES", 30) or 30
 )
 
-# ─── Live promotion gate ──────────────────────────────────────
-# Walk-forward gate that blocks paper -> live mirror until a strategy /
-# source has accumulated enough out-of-sample evidence. Layered on top
-# of synthetic-strategy quarantine -- quarantine catches broken rows,
-# this catches well-formed but unproven sources.
-LIVE_PROMOTION_GATE_ENABLED = os.environ.get(
-    "LIVE_PROMOTION_GATE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-LIVE_PROMOTION_MIN_TRADES = int(
-    os.environ.get("LIVE_PROMOTION_MIN_TRADES", 30)
-)
-LIVE_PROMOTION_MIN_WIN_RATE = _safe_env_float(
-    "LIVE_PROMOTION_MIN_WIN_RATE", 0.45, lo=0.0, hi=1.0
-)
-LIVE_PROMOTION_MIN_SCORE = _safe_env_float(
-    "LIVE_PROMOTION_MIN_SCORE", 0.20, lo=0.0, hi=1.0
-)
-
-# Promotion bootstrap tier (DEFAULT OFF).
-# ────────────────────────────────────────────────────────────────
-# The standard promotion gate requires 30 paper trades + 45% win rate to
-# qualify a source for live mirror. In a defensive posture where the
-# firewall blocks ~95% of candidates, sources accumulate paper trades
-# slowly enough that nothing ever reaches live (~weeks per source).
-# The bootstrap tier provides an alternative path: a smaller sample
-# (default 5 trades) at a HIGHER accuracy bar (default 60%) earns a
-# fractional-size live mirror (default 0.25× standard size). The source
-# can graduate to the full tier later by accumulating 30 trades.
-#
-# Off by default because mirroring live with less evidence is a real
-# risk trade-off — operator must opt in by setting
-# PROMOTION_BOOTSTRAP_TIER_ENABLED=true.
-PROMOTION_BOOTSTRAP_TIER_ENABLED = _safe_env_bool(
-    "PROMOTION_BOOTSTRAP_TIER_ENABLED", False,
-)
-PROMOTION_BOOTSTRAP_MIN_TRADES = int(
-    os.environ.get("PROMOTION_BOOTSTRAP_MIN_TRADES", 5)
-)
-PROMOTION_BOOTSTRAP_MIN_WIN_RATE = _safe_env_float(
-    "PROMOTION_BOOTSTRAP_MIN_WIN_RATE", 0.60, lo=0.0, hi=1.0
-)
-PROMOTION_BOOTSTRAP_SIZE_SCALE = _safe_env_float(
-    "PROMOTION_BOOTSTRAP_SIZE_SCALE", 0.25, lo=0.01, hi=1.0
-)
-
-# A5: optional Deflated-Sharpe gate on strategy promotion. DEFAULT OFF.
-# Only ever BLOCKS a promotion the base gate already approved -- it never
-# unblocks. When on, the strategy's recent paper-trade P&L Sharpe must be
-# statistically significant after deflating for selection bias
-# (num_trials). Missing/insufficient history or any compute error fails
-# OPEN (defer to the base gate) so this can only tighten, never break
-# promotion. P&L is a valid input -- Sharpe is scale-invariant.
-PROMOTION_REQUIRE_DSR = _safe_env_bool("PROMOTION_REQUIRE_DSR", False)
-PROMOTION_DSR_NUM_TRIALS = int(
-    os.environ.get("PROMOTION_DSR_NUM_TRIALS", 50)
-)
-PROMOTION_DSR_MIN_OBS = int(
-    os.environ.get("PROMOTION_DSR_MIN_OBS", 20)
-)
-# Drift-aware promotion gate: consult learning_drift_reports before
-# approving a paper-to-live promotion. When enabled, any recent
-# DriftReport with blocks_promotion=TRUE (created within the last
-# PROMOTION_DRIFT_MAX_AGE_HOURS) downgrades the promotion. This wires
-# the FeatureDriftMonitor's blocks_promotion flag -- previously the
-# monitor computed and persisted the flag but NO code consumed it, so
-# the protection was dead.
-#
-# Strictly downgrade-only: never approves a promotion the base gate
-# rejected. Any error (DB, parse, schema) fails OPEN. Default OFF so
-# behavior is byte-identical until an operator opts in.
-PROMOTION_REQUIRE_DRIFT_OK = _safe_env_bool("PROMOTION_REQUIRE_DRIFT_OK", False)
-PROMOTION_DRIFT_MAX_AGE_HOURS = _safe_env_float(
-    "PROMOTION_DRIFT_MAX_AGE_HOURS", 24.0, lo=0.1, hi=720.0,
-)
 # A2: optional Thompson-sampling source allocator blended into
 # AgentScorer.get_weight(). DEFAULT OFF -> get_weight is byte-identical
 # to the legacy dynamic-weight path. When on, the allocator is fed the

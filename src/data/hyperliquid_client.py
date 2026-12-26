@@ -108,22 +108,6 @@ def mask_display_name(value: Any) -> Optional[str]:
     return f"{clean[0]}***{clean[-1]}"
 
 
-def redact_leaderboard_identity_fields(entry: Any) -> Any:
-    """Redact human-readable account labels before persisting or logging payloads."""
-    if not isinstance(entry, dict):
-        return entry
-    redacted = dict(entry)
-    for key in ("displayName", "accountName", "name", "label"):
-        if key not in redacted:
-            continue
-        masked = mask_display_name(redacted.get(key))
-        if masked is None:
-            redacted.pop(key, None)
-        else:
-            redacted[key] = masked
-    return redacted
-
-
 def _warn_invalid_entry_price_once(address: str, coin: str, raw_entry_price: Any) -> None:
     masked_address = address[:10] if isinstance(address, str) else "<unknown>"
     symbol = str(coin or "?")
@@ -369,26 +353,6 @@ def get_user_fills(address: str, start_time: Optional[int] = None):
     return fills
 
 
-def get_user_funding(address: str, start_time: Optional[int] = None):
-    """Get a trader's funding payment history."""
-    if not _is_valid_eth_address(address):
-        return []
-    payload = {"type": "userFunding", "user": address.strip()}
-    if start_time:
-        payload["startTime"] = start_time
-    return _post(payload) or []
-
-
-def get_user_non_funding_ledger(address: str, start_time: Optional[int] = None):
-    """Get non-funding ledger updates (deposits, withdrawals, liquidations, etc.)."""
-    if not _is_valid_eth_address(address):
-        return []
-    payload = {"type": "userNonFundingLedgerUpdates", "user": address.strip()}
-    if start_time:
-        payload["startTime"] = start_time
-    return _post(payload) or []
-
-
 # --- Leaderboard -------------------------------------------------
 
 def get_leaderboard():
@@ -434,16 +398,6 @@ def get_leaderboard():
     return None
 
 
-def get_user_portfolio(address: str):
-    """Get historical portfolio/PnL data for a user."""
-    return _post({"type": "portfolio", "user": address}, priority=Priority.LOW)
-
-
-def get_vault_details(vault_address: str):
-    """Get details about a Hyperliquid vault (community-managed fund)."""
-    return _post({"type": "vaultDetails", "user": vault_address}, priority=Priority.LOW)
-
-
 # --- Order Book & Market Data ------------------------------------
 
 def get_l2_book(coin: str):
@@ -478,14 +432,6 @@ def get_all_coins():
     if meta and "universe" in meta:
         return [asset["name"] for asset in meta["universe"]]
     return []
-
-
-def get_funding_history(coin: str, start_time: Optional[int] = None):
-    """Get funding rate history for a coin."""
-    payload = {"type": "fundingHistory", "coin": coin}
-    if start_time:
-        payload["req"] = {"coin": coin, "startTime": start_time}
-    return _post(payload, priority=Priority.LOW) or []
 
 
 # --- Manager access for other modules ----------------------------

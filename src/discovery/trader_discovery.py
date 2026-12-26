@@ -79,7 +79,6 @@ def _detect_leaderboard_schema(data) -> Tuple[List, Optional[str]]:
     return [], None
 
 
-
 # ─── Seed Addresses ────────────────────────────────────────────
 # Known profitable / high-profile Hyperliquid traders and vaults.
 # The bot will discover more over time, but these bootstrap the system.
@@ -606,16 +605,6 @@ class TraderDiscovery:
 
         logger.info(f"OI discovery: found {len(traders)} traders from high-OI coins")
         return traders
-
-    def _get_known_vault_addresses(self) -> List[str]:
-        """Get list of known vault addresses to check."""
-        return [
-            "0xdfc24b077bc1425ad1dea75bcb6f8158e3df2f0f",  # HLP (Hyperliquidity Provider)
-            "0x1fa3f34bf91f50beef3dd0cb181a6f1b89b02e8f",
-            "0x4e5b2e1dc63f6b91cb6cd759936495434c7e972f",
-            "0x20e831d416dcb47a6bd191c5bf46ce59a7f5e28a",
-            "0xa01c6c3e0cf5a11cc92c7400e82753638c205a45",
-        ]
 
     def analyze_trader(self, address: str) -> Optional[Dict]:
         """

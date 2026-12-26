@@ -392,11 +392,6 @@ class HyperliquidWebSocket:
         """Register a callback for a specific channel."""
         self._callbacks.setdefault(channel, []).append(callback)
 
-    def get_mid(self, coin: str) -> Optional[float]:
-        """Get latest mid price from WS feed (or None if not available)."""
-        with self._lock:
-            return self.mids.get(coin)
-
     def get_all_mids(self) -> Dict[str, float]:
         """Get all mid prices from WS feed."""
         with self._lock:

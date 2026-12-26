@@ -10,8 +10,6 @@ from typing import Dict, List, Optional
 
 from .base_adapter import (
     BaseExchangeAdapter,
-    NormalizedTrader,
-    NormalizedFill,
     NormalizedPosition,
     NormalizedMarketData,
 )
@@ -74,117 +72,6 @@ class HyperliquidAdapter(BaseExchangeAdapter):
         self._coin_cache: List[str] = []
         self._cache_time: float = 0
         self._CACHE_TTL = 300  # 5 min
-
-    # ─── Required: Trader Discovery ────────────────────────
-
-    def get_top_traders(self, limit: int = 100) -> List[NormalizedTrader]:
-        """
-        Fetch leaderboard and return normalized traders.
-        Uses stats-data leaderboard → falls back to info endpoint.
-        """
-        self._request_count += 1
-        try:
-            raw = hl.get_leaderboard()
-            if not raw:
-                self._error_count += 1
-                return []
-
-            traders = []
-
-            # Handle different leaderboard response formats
-            entries = []
-            if isinstance(raw, dict):
-                entries = raw.get("leaderboardRows", raw.get("data", []))
-            elif isinstance(raw, list):
-                entries = raw
-
-            for entry in entries[:limit]:
-                addr = ""
-                pnl = 0.0
-                pnl_7d = 0.0
-                pnl_30d = 0.0
-                display = None
-
-                if isinstance(entry, dict):
-                    addr = entry.get("ethAddress", entry.get("address", ""))
-                    display = hl.mask_display_name(
-                        entry.get("displayName", entry.get("accountName"))
-                    )
-                    # Various PnL field names across HL API versions
-                    pnl = _first_present_float(entry, "accountValue", "totalPnl", "allTime")
-                    pnl_7d = _first_present_float(entry, "pnl7d", "pnl7D", "sevenDayPnl")
-                    pnl_30d = _first_present_float(entry, "pnl30d", "pnl30D", "thirtyDayPnl", "monthPnl")
-                elif isinstance(entry, (list, tuple)) and len(entry) >= 2:
-                    addr = str(entry[0])
-                    pnl = float(entry[1]) if len(entry) > 1 else 0.0
-
-                if not addr:
-                    continue
-                raw_data = (
-                    hl.redact_leaderboard_identity_fields(entry)
-                    if isinstance(entry, dict)
-                    else {"raw": entry}
-                )
-                raw_data.setdefault("pnl_total_usd", pnl)
-                raw_data.setdefault("pnl_7d_usd", pnl_7d)
-                raw_data.setdefault("pnl_30d_usd", pnl_30d)
-                raw_data.setdefault("pnl_window", "30d" if pnl_30d else "7d" if pnl_7d else "lifetime_or_account_value")
-
-                traders.append(NormalizedTrader(
-                    address=addr,
-                    exchange="hyperliquid",
-                    display_name=display,
-                    pnl_total=pnl,
-                    pnl_7d=pnl_7d,
-                    pnl_30d=pnl_30d,
-                    raw_data=raw_data,
-                ))
-
-            logger.info(f"Hyperliquid: fetched {len(traders)} traders from leaderboard")
-            return traders
-
-        except Exception as e:
-            self._error_count += 1
-            logger.error(f"Hyperliquid get_top_traders failed: {e}")
-            return []
-
-    # ─── Required: Fills ───────────────────────────────────
-
-    def get_trader_fills(self, address: str, limit: int = 200) -> List[NormalizedFill]:
-        """Fetch recent fills for a trader via userFills endpoint."""
-        self._request_count += 1
-        try:
-            raw_fills = hl.get_user_fills(address)
-            if not raw_fills:
-                return []
-
-            fills = []
-            for f in raw_fills[:limit]:
-                coin = f.get("coin", "")
-                price = f.get("price", 0)
-                size = f.get("size", 0)
-
-                fills.append(NormalizedFill(
-                    exchange="hyperliquid",
-                    trader_address=address,
-                    coin=self.normalize_coin_symbol(coin),
-                    side=f.get("side", "").lower(),
-                    size=size,
-                    price=price,
-                    notional_usd=price * size,
-                    fee=f.get("fee", 0),
-                    realized_pnl=f.get("closed_pnl", 0),
-                    timestamp=str(f.get("time", "")),
-                    trade_id=f.get("hash", ""),
-                    is_liquidation=f.get("is_liquidation", False),
-                ))
-
-            return fills
-
-        except Exception as e:
-            self._error_count += 1
-            logger.error(f"Hyperliquid get_trader_fills failed for {address[:10]}...: {e}")
-            return []
 
     # ─── Required: Positions ───────────────────────────────
 
@@ -291,32 +178,4 @@ class HyperliquidAdapter(BaseExchangeAdapter):
 
     # ─── Optional: Funding Rates ───────────────────────────
 
-    def get_funding_rates(self) -> Dict[str, float]:
-        """Get current funding rates from asset contexts."""
-        self._request_count += 1
-        try:
-            contexts = hl.get_asset_contexts()
-            if not contexts:
-                return {}
-            return {
-                coin: float(ctx.get("funding", 0))
-                for coin, ctx in contexts.items()
-            }
-        except Exception:
-            self._error_count += 1
-            return {}
-
     # ─── Optional: PnL History ─────────────────────────────
-
-    def get_trader_pnl_history(self, address: str, days: int = 30) -> List[Dict]:
-        """Get portfolio PnL history."""
-        self._request_count += 1
-        try:
-            portfolio = hl.get_user_portfolio(address)
-            if not portfolio:
-                return []
-            # Portfolio response format varies; return raw for now
-            return portfolio if isinstance(portfolio, list) else [portfolio]
-        except Exception:
-            self._error_count += 1
-            return []

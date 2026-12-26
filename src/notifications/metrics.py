@@ -197,12 +197,6 @@ def _build_metrics() -> None:
         _INITIALIZED = True
 
 
-def get_registry() -> Optional["CollectorRegistry"]:
-    """Return the metrics registry (None if disabled or unavailable)."""
-    _build_metrics()
-    return _REGISTRY
-
-
 def render_metrics() -> bytes:
     """Render the registry in Prometheus text format.
 

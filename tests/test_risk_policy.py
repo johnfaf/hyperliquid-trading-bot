@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import pytest
 
-from src.backtest.risk_policy_walkforward import validate_risk_policy_walkforward
 from src.signals.risk_policy import RiskPolicyEngine
 from src.signals.signal_schema import SignalSide, SignalSource, TradeSignal
 from src.trading.live_trader import LiveTrader
@@ -563,52 +562,3 @@ def test_live_manage_open_positions_closes_on_time_limit(monkeypatch):
     assert summary["closed"] == 1
     assert close_calls == ["BTC"]
     assert updates[0]["metadata_updates"]["risk_event"] == "time_limit"
-
-
-def test_validate_risk_policy_walkforward_scores_sources_and_windows():
-    base_time = datetime(2026, 4, 1, tzinfo=timezone.utc)
-    closed = []
-
-    for idx in range(24):
-        closed.append(
-            {
-                "status": "closed",
-                "coin": "ETH",
-                "side": "long",
-                "entry_price": 100.0,
-                "size": 1.0,
-                "leverage": 2.0,
-                "pnl": 3.0 if idx % 4 else 1.0,
-                "opened_at": (base_time + timedelta(hours=idx)).isoformat(),
-                "closed_at": (base_time + timedelta(hours=idx, minutes=30)).isoformat(),
-                "metadata": {"source": "strategy"},
-            }
-        )
-
-    for idx in range(18):
-        closed.append(
-            {
-                "status": "closed",
-                "coin": "BTC",
-                "side": "short",
-                "entry_price": 100.0,
-                "size": 1.0,
-                "leverage": 2.0,
-                "pnl": -1.0 if idx % 2 else 0.2,
-                "opened_at": (base_time + timedelta(days=2, hours=idx)).isoformat(),
-                "closed_at": (base_time + timedelta(days=2, hours=idx, minutes=20)).isoformat(),
-                "metadata": {"source": "copy_trade"},
-            }
-        )
-
-    result = validate_risk_policy_walkforward(
-        closed,
-        min_train_trades=8,
-        min_test_trades=4,
-        max_windows=3,
-    )
-
-    assert result["summary"]["sources"] == 2
-    strategy_row = next(row for row in result["by_source"] if row["source"] == "strategy")
-    assert strategy_row["windows"]
-    assert strategy_row["total"]["count"] == 24

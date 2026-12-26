@@ -68,10 +68,6 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
 
-def _avg(values: List[float]) -> float:
-    return sum(values) / len(values) if values else 0.0
-
-
 def _max_drawdown_pct(equity_curve: List[float]) -> float:
     if len(equity_curve) < 2:
         return 0.0

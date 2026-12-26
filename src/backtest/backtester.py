@@ -199,25 +199,6 @@ class BacktestResult:
     completed_at: str = ""
     duration_seconds: float = 0.0
 
-    def summary_dict(self) -> Dict:
-        """Compact summary for display / DB storage."""
-        return {
-            "experiment_id": self.experiment_id,
-            "wallets": len(self.wallets_used),
-            "total_trades": self.total_trades,
-            "win_rate": round(self.win_rate, 2),
-            "total_pnl": round(self.total_pnl, 2),
-            "max_drawdown_pct": round(self.max_drawdown_pct, 2),
-            "sharpe_ratio": round(self.sharpe_ratio, 3),
-            "sortino_ratio": round(self.sortino_ratio, 3),
-            "profit_factor": round(self.profit_factor, 3),
-            "calmar_ratio": round(self.calmar_ratio, 3),
-            "expectancy": round(self.expectancy, 4),
-            "avg_hold_hours": round(self.avg_hold_hours, 1),
-            "max_consecutive_losses": self.max_consecutive_losses,
-            "duration_seconds": round(self.duration_seconds, 1),
-        }
-
 
 # ─── Core Engine ────────────────────────────────────────────────────
 
@@ -912,29 +893,6 @@ def load_fills_from_db(wallet_address: str = None,
                      f"{' (golden only)' if golden_only else ''}")
         return fills
 
-    finally:
-        conn.close()
-
-
-def list_golden_wallets() -> List[Dict]:
-    """List all golden wallets with summary stats."""
-    import sqlite3
-
-    db_path = config.DB_PATH
-    if not os.path.exists(db_path):
-        return []
-
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    try:
-        rows = conn.execute("""
-            SELECT address, penalised_pnl, sharpe_ratio, win_rate,
-                   max_drawdown_pct, total_fills, trades_per_day
-            FROM golden_wallets
-            WHERE is_golden = 1
-            ORDER BY penalised_pnl DESC
-        """).fetchall()
-        return [dict(r) for r in rows]
     finally:
         conn.close()
 

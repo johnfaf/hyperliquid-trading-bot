@@ -283,15 +283,7 @@ class AgentScorer:
         Record that a signal was generated. Returns a signal_id for tracking.
         Call this when a signal is about to be executed.
 
-        Persists the score row to the DB immediately so that downstream
-        consumers reading ``agent_scores`` (notably the live-mirror
-        promotion gate in ``src/learning/promotion_gate.py``) see a row
-        with ``total_signals >= 1`` from the very first call.  Before
-        this persistence, the live-mirror check that runs *immediately
-        after* the paper trade fires would SELECT NULL and reject with
-        ``no_agent_score_row`` even though the in-memory counter had
-        already incremented — meaning even brand-new sources could never
-        accumulate the row needed for bootstrap-tier promotion.
+        The row is stored at once, so that the count survives a restart.
         """
         if source_key not in self.scores:
             self.scores[source_key] = SourceScore(source_key=source_key)
@@ -709,27 +701,6 @@ class AgentScorer:
         if source == "strategy":
             return "strategy:untagged"
         return source
-
-    def get_all_scores(self) -> List[Dict]:
-        """Get scores for all tracked sources, sorted by weight."""
-        result = []
-        scorecard_map = {row["source_key"]: row for row in self.get_scorecard()}
-        for key, score in self.scores.items():
-            source_row = scorecard_map.get(key, {})
-            result.append({
-                "source_key": key,
-                "total_signals": score.total_signals,
-                "accuracy": round(score.accuracy, 3),
-                "weighted_accuracy": round(score.weighted_accuracy, 3),
-                "sharpe": round(score.sharpe, 3),
-                "dynamic_weight": round(score.dynamic_weight, 3),
-                "total_pnl": round(score.total_pnl, 2),
-                "completed_trades": int(source_row.get("completed_trades", 0)),
-                "status": source_row.get("status", "unknown"),
-                "recent_pnl": round(float(source_row.get("recent_pnl", 0.0) or 0.0), 2),
-            })
-        result.sort(key=lambda x: x["dynamic_weight"], reverse=True)
-        return result
 
     def _completed_history(self, source_key: str) -> List[Dict]:
         history = self._trade_history.get(source_key, []) or []

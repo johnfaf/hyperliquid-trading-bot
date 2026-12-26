@@ -139,11 +139,6 @@ def fetch_all(conn: Any, sql: str, params: Sequence[Any] = ()) -> list[dict[str,
     return [row_to_dict(row) for row in rows]
 
 
-def fetch_one(conn: Any, sql: str, params: Sequence[Any] = ()) -> dict[str, Any]:
-    row = conn.execute(sql, tuple(params)).fetchone()
-    return row_to_dict(row)
-
-
 def table_exists(conn: Any, table: str) -> bool:
     try:
         row = conn.execute(
