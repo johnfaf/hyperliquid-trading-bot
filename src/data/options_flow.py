@@ -48,6 +48,15 @@ TRADES_CACHE_TTL = 30         # 30 sec
 OI_CACHE_TTL = 600            # 10 min (was 5 min; OI doesn't change fast enough for frequent refreshes)
 
 
+def flow_confidence(conviction_pct: float, prints: int) -> float:
+    """How far a one-sided flow can be trusted: the share that went one way, less for a small sample.
+
+    A single trade is always 100% one-sided, so its share says nothing: it counts for 0.14 of it, 13 trades for
+    half and 50 trades in full.
+    """
+    return round(float(conviction_pct or 0) / 100.0 * math.sqrt(min(max(int(prints or 0), 0), 50) / 50.0), 4)
+
+
 class OptionsFlowScanner:
     """
     Scans Deribit + Binance for unusual options prints.
@@ -858,17 +867,9 @@ class OptionsFlowScanner:
         Used by the main bot's strategy engine for integration.
         Returns signal dict or None if no strong conviction.
 
-        ★ L12 FIX: confidence used to be conviction_pct only -- a single
-        $5M trade and 50 prints totalling $5M reported the same
-        confidence, even though the latter has 50x the statistical
-        weight.  Now we down-weight by sample size: confidence is
-        scaled by sqrt(min(total_prints, 50)/50) so single-print
-        signals top out around conviction_pct * 0.14 while signals
-        with >=50 prints get the full conviction_pct.
         ★ L11 propagation: NEUTRAL convictions (net=0) cannot produce
         a directional signal; skip them.
         """
-        import math
         with self._lock:
             for conv in self.top_convictions:
                 try:
@@ -879,15 +880,12 @@ class OptionsFlowScanner:
                         and direction in ("BULLISH", "BEARISH")
                     ):
                         n_prints = int(conv.get("total_prints", 0) or 0)
-                        sample_weight = math.sqrt(min(n_prints, 50) / 50.0) if n_prints > 0 else 0.0
-                        raw_conf = float(conv.get("conviction_pct", 0)) / 100.0
-                        confidence = round(raw_conf * sample_weight, 4)
                         return {
                             "ticker": ticker,
                             "side": "long" if direction == "BULLISH" else "short",
-                            "confidence": confidence,
-                            "raw_conviction": raw_conf,
-                            "sample_weight": round(sample_weight, 4),
+                            "confidence": flow_confidence(conv["conviction_pct"], n_prints),
+                            "raw_conviction": float(conv["conviction_pct"]) / 100.0,
+                            "sample_weight": flow_confidence(100, n_prints),
                             "net_flow": conv.get("net_flow", 0),
                             "total_prints": n_prints,
                             "source": "options_flow",

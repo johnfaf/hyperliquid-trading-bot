@@ -422,12 +422,13 @@ def signal_from_options_flow(ticker: str, direction: str,
                               net_flow: float, prints: int,
                               conviction_pct: float) -> TradeSignal:
     """Helper: create a TradeSignal from options flow conviction."""
+    from src.data.options_flow import flow_confidence
+
     side = SignalSide.LONG if direction.upper() == "BULLISH" else SignalSide.SHORT
-    confidence = conviction_pct / 100.0
     return TradeSignal(
         coin=ticker,
         side=side,
-        confidence=confidence,
+        confidence=flow_confidence(conviction_pct, prints),
         source=SignalSource.OPTIONS_FLOW,
         reason=f"Options flow: net ${net_flow:,.0f} {direction} across {prints} prints",
         options_flow_aligned=True,

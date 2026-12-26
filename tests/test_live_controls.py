@@ -1497,7 +1497,7 @@ def test_execute_options_flow_live_precomputes_size_for_firewall(monkeypatch):
                             "direction": "BULLISH",
                             "conviction_pct": 75,
                             "net_flow": 100000.0,
-                            "total_prints": 3,
+                            "total_prints": 50,
                         }
                     ]
                 },

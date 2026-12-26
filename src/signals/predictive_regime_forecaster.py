@@ -39,6 +39,7 @@ import requests
 import numpy as np
 
 from src.core.api_manager import get_manager, Priority
+from src.data.options_flow import flow_confidence
 
 logger = logging.getLogger(__name__)
 
@@ -440,10 +441,9 @@ class PredictiveRegimeForecaster:
 
         for conv in self._options_convictions:
             if conv.get("ticker", "").upper() == coin.upper():
-                pct = conv.get("conviction_pct", 0)
                 direction = conv.get("direction", "")
-                # conviction_pct is 0-100; normalize to 0-1 then sign
-                normalized = min(pct / 100.0, 1.0)
+                # One lone trade is always 100% one-sided; it must not turn the forecast.
+                normalized = flow_confidence(conv.get("conviction_pct", 0), conv.get("total_prints", 0))
                 value = 0.0
                 if direction == "BULLISH":
                     value = normalized

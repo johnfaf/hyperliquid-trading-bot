@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import patch
-from src.data.options_flow import OptionsFlowScanner
+from src.data.options_flow import flow_confidence, OptionsFlowScanner
 
 
 class TestOptionsFlowScanner:
@@ -158,3 +158,29 @@ class TestOptionsFlowScanner:
         assert "BTC" in tracked
         assert "ETH" in tracked
         # SOL removed: Deribit has no SOL options — every scan returned 0 trades
+
+
+@pytest.mark.parametrize("prints, wanted", [(0, 0.0), (1, 0.1414), (13, 0.5099), (50, 1.0), (500, 1.0), (None, 0.0)])
+def test_a_lone_print_is_no_conviction(prints, wanted):
+    """One $13,800 trade is always 100% one-sided.  It was traded as a certainty and turned the market forecast."""
+    assert flow_confidence(100, prints) == wanted
+
+
+def test_every_options_route_uses_the_sample_size(monkeypatch):
+    from src.signals.predictive_regime_forecaster import PredictiveRegimeForecaster
+    from src.signals.signal_schema import signal_from_options_flow
+
+    lone = {"ticker": "BTC", "direction": "BEARISH", "conviction_pct": 100.0, "net_flow": -13_800, "total_prints": 1}
+    many = {**lone, "net_flow": -4_000_000, "total_prints": 60}
+
+    def direct(flow):
+        return signal_from_options_flow(ticker="BTC", direction=flow["direction"], net_flow=flow["net_flow"],
+                                        prints=flow["total_prints"], conviction_pct=flow["conviction_pct"]).confidence
+
+    def forecast(flow):
+        forecaster = PredictiveRegimeForecaster()
+        forecaster.update_options_flow([flow])
+        return forecaster._get_options_flow_signal("BTC", forecaster._options_ts)[0]
+
+    assert direct(lone) == pytest.approx(0.1414) and direct(many) == 1.0
+    assert forecast(lone) == pytest.approx(-0.1414) and forecast(many) == -1.0

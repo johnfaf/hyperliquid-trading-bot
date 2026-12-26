@@ -177,7 +177,7 @@ def test_forecaster_marks_options_partial_when_registry_degraded(monkeypatch):
     monkeypatch.setattr(forecaster, "_get_orderbook_imbalance", lambda coin: 0.0)
     monkeypatch.setattr(forecaster, "_get_arkham_flow", lambda coin: 0.0)
     forecaster._options_convictions = [
-        {"ticker": "BTC", "direction": "BEARISH", "conviction_pct": 55}
+        {"ticker": "BTC", "direction": "BEARISH", "conviction_pct": 55, "total_prints": 50}
     ]
     forecaster._options_ts = time.time()
 

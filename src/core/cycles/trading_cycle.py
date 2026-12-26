@@ -17,6 +17,7 @@ from src.core.coin_names import exchange_coins
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
+from src.data.options_flow import flow_confidence
 from src.trading.paper_risk import PaperEntryBlocked
 from src.trading.trade_decision_memory import entry_memory
 from src.core.live_execution import (
@@ -984,7 +985,7 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
                                     f"Net flow: ${conv.get('net_flow', 0):,.0f}",
                                     f"Conviction: {conv.get('conviction_pct', 0):.0f}%",
                                 ],
-                                confidence=conv.get("conviction_pct", 0) / 100.0,
+                                confidence=flow_confidence(conv["conviction_pct"], conv.get("total_prints", 0)),
                             )
         except Exception as exc:
             logger.warning("  Options flow scan error: %s", exc)
@@ -1151,19 +1152,17 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
             for conv in convictions:
                 if conv.get("conviction_pct", 0) < _OPTIONS_FLOW_MIN_CONVICTION_PCT:
                     continue
-                direction = str(conv.get("direction", "")).upper()
-                side = "long" if direction == "BULLISH" else "short"
+                side = {"BULLISH": "long", "BEARISH": "short"}.get(str(conv.get("direction", "")).upper())
+                if side is None:
+                    continue
+                confidence = flow_confidence(conv["conviction_pct"], conv.get("total_prints", 0))
                 synthetic = {
                     "id": None,
                     "name": f"options_flow_{conv.get('ticker', 'UNK')}_{side}",
                     "strategy_type": "options_momentum",
                     "trader_address": "options_flow",
-                    "current_score": conv.get(
-                        "conviction_pct", _OPTIONS_FLOW_MIN_CONVICTION_PCT
-                    ) / 100.0,
-                    "confidence": conv.get(
-                        "conviction_pct", _OPTIONS_FLOW_MIN_CONVICTION_PCT
-                    ) / 100.0,
+                    "current_score": confidence,
+                    "confidence": confidence,
                     "direction": side,
                     "side": side,
                     "source": "options_flow",
