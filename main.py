@@ -942,22 +942,11 @@ class HyperliquidResearchBot:
                         strategy_status,
                     )
                     self._start_discovery_async("startup_empty_strategy_pool")
-                restored_ts = self._restore_last_discovery_time()
-                if (
-                    not strategy_refresh_needed
-                    and restored_ts
-                    and (time.time() - restored_ts) < config.DISCOVERY_CYCLE_INTERVAL
-                ):
-                    self._last_discovery = restored_ts
-                    remaining_h = (config.DISCOVERY_CYCLE_INTERVAL - (time.time() - restored_ts)) / 3600
-                    self.logger.info("Restored discovery timer, next in %.1fh", remaining_h)
-                else:
-                    self._last_discovery = time.time()
-                    self.logger.info(
-                        "DB has %d traders; strategy_status=%s -- next scheduled "
-                        "discovery in %.0fh",
-                        trader_count, strategy_status, config.DISCOVERY_CYCLE_INTERVAL / 3600,
-                    )
+                # An overdue search runs at once.  Waiting a day after every restart could put it off for good.
+                self._last_discovery = self._restore_last_discovery_time()
+                due_in = max(0.0, self._last_discovery + config.DISCOVERY_CYCLE_INTERVAL - time.time())
+                self.logger.info("DB has %d traders; strategy_status=%s -- next discovery in %.1fh",
+                                 trader_count, strategy_status, due_in / 3600)
 
             # Independent kill-switch watchdog (P0-1)
             # Polls /data/KILL_SWITCH on a 1s cadence regardless of what the

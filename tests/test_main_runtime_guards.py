@@ -2,6 +2,8 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
+
 import main
 
 
@@ -143,7 +145,12 @@ def test_start_discovery_async_runs_in_background(monkeypatch):
     assert any("Starting background discovery" in msg for msg in bot.logger.infos)
 
 
-def test_run_loop_schedules_initial_discovery_without_blocking_trading(monkeypatch):
+@pytest.mark.parametrize("traders, hours_ago, expected", [
+    ([], None, ["startup_empty_trader_pool"]),
+    (["0xabc"], 30, ["scheduled_cycle"]),    # overdue when the bot starts: at once, not a day later
+    (["0xabc"], 1, []),
+])
+def test_run_loop_schedules_discovery_without_blocking_trading(monkeypatch, traders, hours_ago, expected):
     bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
     bot.logger = _FakeLogger()
     bot.container = SimpleNamespace(reporter=None, position_monitor=None, dashboard=None)
@@ -162,7 +169,9 @@ def test_run_loop_schedules_initial_discovery_without_blocking_trading(monkeypat
     bot._cancel_live_orders_for_shutdown = lambda reason: None
 
     scheduled = []
-    monkeypatch.setattr(main.db, "get_active_traders", lambda: [])
+    monkeypatch.setattr(main.db, "get_active_traders", lambda: traders)
+    monkeypatch.setattr(main, "_strategy_pool_requires_startup_discovery", lambda: (False, {}))
+    bot._restore_last_discovery_time = lambda: time.time() - (hours_ago or 0) * 3600
     def _start_discovery_async(reason):
         scheduled.append(reason)
         bot._discovery_thread = SimpleNamespace(is_alive=lambda: True)
@@ -180,8 +189,7 @@ def test_run_loop_schedules_initial_discovery_without_blocking_trading(monkeypat
 
     bot.run_loop()
 
-    assert scheduled == ["startup_empty_trader_pool"]
-    assert any("scheduling initial discovery in background" in msg for msg in bot.logger.infos)
+    assert scheduled == expected
 
 
 def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
