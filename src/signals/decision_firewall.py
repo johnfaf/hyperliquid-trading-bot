@@ -435,7 +435,6 @@ class DecisionFirewall:
             "rejected_macro_regime": 0,
             "rejected_exposure": 0,
             "rejected_funding": 0,
-            "rejected_funding_divergence": 0,
             "rejected_event_risk": 0,
             "rejected_side_policy": 0,
             "rejected_entry_location": 0,
@@ -2709,20 +2708,6 @@ class DecisionFirewall:
                                   f"Negative funding cost ({funding:.4%}/8h), blocking short")
             except Exception as e:
                 logger.debug(f"Funding rate check failed: {e}")
-
-        # 11b. Funding-vs-price divergence (cross-market BTC/ETH read).
-        #      Different from the per-coin funding check above: this one
-        #      blocks longs when the broader market shows crowded longs
-        #      paying premium into a selloff (and symmetric for shorts).
-        try:
-            from src.signals.funding_divergence import should_block_side
-
-            side_val = signal.side.value if hasattr(signal.side, "value") else str(signal.side)
-            divergence_block, divergence_reason = should_block_side(side_val)
-            if divergence_block:
-                return _reject("rejected_funding_divergence", divergence_reason)
-        except Exception as exc:
-            logger.debug("Funding divergence check failed (fail-open): %s", exc)
 
         # 12. Predictive regime de-risking
         #     If forecaster detects crash with high confidence, dynamically reduce

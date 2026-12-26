@@ -231,7 +231,7 @@ def test_risk_policy_uses_data_quality_funding_memory_and_calibration():
             "atr_pct": 0.006,
             "expected_return": 0.15,
             "calibration_ece": 0.04,
-            "funding_rate": 0.0008,
+            "funding_rate": -0.0008,  # shorts pay longs
             "order_flow_imbalance": 0.35,
         },
     )
@@ -247,7 +247,7 @@ def test_risk_policy_uses_data_quality_funding_memory_and_calibration():
             "atr_pct": 0.006,
             "expected_return": 0.15,
             "calibration_ece": 0.26,
-            "funding_rate": -0.0012,
+            "funding_rate": 0.0012,
             "spread_pct": 0.004,
             "trade_memory": {"recommendation": "caution"},
             "data_sources": {"polymarket": {"status": "degraded"}},

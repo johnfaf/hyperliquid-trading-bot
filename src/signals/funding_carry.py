@@ -4,12 +4,9 @@ The copy-trade lane was showing 30% WR / -$27.93 net over 7 days
 when this work began. A single-strategy bot is a single-source-of-
 failure bot, and the existing infrastructure already supports the
 opposite side of a delta-neutral trade: ``src/trading/cross_venue_
-hedger.py``, the Binance/Bybit/Crypto.com adapters, and the funding
-divergence cache.
+hedger.py`` and the Binance/Bybit/Crypto.com adapters.
 
-This module identifies the *carry* opportunity (not the divergence
-brake — that's already done in ``funding_divergence.py``): symbols
-where Hyperliquid funding diverges from CEX funding by enough to
+This module identifies the *carry* opportunity: symbols where Hyperliquid funding diverges from CEX funding by enough to
 cover round-trip fees, slippage, and basis volatility for the hold
 window, then proposes a delta-neutral leg pair (long the
 underfunded venue, short the overfunded one).

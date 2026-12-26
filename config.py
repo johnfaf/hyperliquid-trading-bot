@@ -1472,25 +1472,6 @@ BANDIT_SKIP_NOISE_STOPS_ENABLED = _safe_env_bool(
     "BANDIT_SKIP_NOISE_STOPS_ENABLED", False
 )
 
-# ─── Funding-rate divergence brake ─────────────────────────────
-# Cross-market safety brake: when BTC/ETH funding is meaningfully
-# positive AND price is below the 4h moving average (crowded longs
-# paying premium into a selloff), block new longs. Symmetric for
-# crowded shorts into rallies. Asymmetric -- never confirms or
-# boosts a trade, only blocks.
-FUNDING_DIVERGENCE_ENABLED = os.environ.get(
-    "FUNDING_DIVERGENCE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-FUNDING_DIVERGENCE_FUNDING_THRESHOLD = _safe_env_float(
-    "FUNDING_DIVERGENCE_FUNDING_THRESHOLD", 0.00015, lo=0.0, hi=0.01
-)
-FUNDING_DIVERGENCE_PRICE_DEV_THRESHOLD = _safe_env_float(
-    "FUNDING_DIVERGENCE_PRICE_DEV_THRESHOLD", 0.005, lo=0.0, hi=0.5
-)
-FUNDING_DIVERGENCE_CACHE_TTL_S = _safe_env_float(
-    "FUNDING_DIVERGENCE_CACHE_TTL_S", 300.0, lo=10.0, hi=3600.0
-)
-
 # ─── Per-bucket firewall confidence thresholds ─────────────────
 # When enabled, the firewall consults the calibration tracker to
 # derive a per-(source, side, regime) min-confidence floor instead of

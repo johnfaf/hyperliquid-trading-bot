@@ -699,28 +699,6 @@ def _execute_signal_live(container, trade_signal, source_label: str, bypass_fire
     if not trader or not is_live_trading_active(container):
         return None
 
-    # Funding-divergence safety brake -- block longs into crowded
-    # selloffs / shorts into crowded rallies regardless of source.
-    try:
-        from src.signals.funding_divergence import should_block_side
-        side_val = (
-            trade_signal.side.value
-            if hasattr(trade_signal.side, "value")
-            else str(trade_signal.side)
-        )
-        block, reason = should_block_side(side_val)
-        if block:
-            logger.warning(
-                "  LIVE %s blocked by funding-divergence brake: %s %s (%s)",
-                source_label,
-                side_val.upper(),
-                trade_signal.coin,
-                reason,
-            )
-            return None
-    except Exception as exc:
-        logger.debug("Funding-divergence check failed for %s (fail-open): %s", source_label, exc)
-
     # Unknown-source gate -- mirror the firewall check at the direct
     # live path so an untagged signal can't slip past via this shortcut.
     try:
