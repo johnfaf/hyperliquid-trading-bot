@@ -85,6 +85,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── hyperliquid_client.py    # Hyperliquid API wrapper (V3)
 │   │   ├── cryptocom_client.py      # Crypto.com adapter
 │   │   ├── options_flow.py          # Deribit/Binance options flow
+│   │   ├── polymarket_public.py     # Polymarket's order books, trades and reward pools, no key needed
 │   │   ├── polymarket_scanner.py    # Polymarket prediction markets
 │   │   └── exchange_aggregator.py   # Multi-exchange data
 │   ├── discovery/
