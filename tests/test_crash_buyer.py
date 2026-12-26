@@ -343,7 +343,7 @@ def test_a_market_order_walks_the_book():
 
 # --- the email alarm ----------------------------------------------------------------------
 
-ADDRESS = "https://hc-ping.com/a674d506-5a45-45b9-9e2a-45a130cbe035"
+ADDRESS = "https://hc-ping.com/abcdef01-2345-6789-abcd-ef0123456789"   # Made up
 
 
 class Service:
@@ -592,7 +592,7 @@ def test_setting_up_the_alarm(watched, service, exchange, monkeypatch, capsys):
         return capsys.readouterr().out
 
     assert "Nothing was changed" in set_up("") and not file.exists()
-    unknown = ADDRESS.replace("a674", "0000")
+    unknown = ADDRESS.replace("abcdef01", "00000000")
     said = set_up("someone@example.org", unknown, "")
     assert "36 letters" in said and "does not know this address" in said and not file.exists() and service.emails == []
 
