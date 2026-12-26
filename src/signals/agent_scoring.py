@@ -222,9 +222,26 @@ class AgentScorer:
                         history = json.loads(row.get("trade_history", "[]"))
                         self._trade_history[row["source_key"]] = history[-200:]
                     except Exception:
-                        pass
+                        continue
+                    self._restore(score)
         except Exception as e:
             logger.warning(f"Could not load agent scores: {e}")
+
+    def _restore(self, score: SourceScore):
+        """Bring back what the table does not hold.
+
+        The weighted accuracy was missing after every restart.  It then read 0%, which paused each source whose last
+        trades had lost, and a paused source closes no trade that would have corrected it.  The totals were counted
+        twice for a while; where the history still has every signal, they are counted again.
+        """
+        done = self._completed_history(score.source_key)
+        if not done:
+            return
+        self._recalculate(score.source_key)
+        if len(self._trade_history[score.source_key]) >= score.total_signals:
+            score.correct_signals = sum(1 for trade in done if trade.get("correct"))
+            score.total_pnl = sum(float(trade.get("pnl") or 0.0) for trade in done)
+            score.total_return = sum(float(trade.get("return_pct") or 0.0) for trade in done)
 
     def _save_score(self, source_key: str):
         """Persist a single source's score to DB."""
@@ -342,6 +359,10 @@ class AgentScorer:
 
         score = self.scores[source_key]
         correct = pnl > 0
+        if signal_id and any(entry["signal_id"] == signal_id and entry.get("pnl") is not None
+                             for entry in self._trade_history[source_key]):
+            logger.debug("Outcome of %s was already recorded", signal_id)
+            return
 
         # ── Loss-attribution gate (flag-gated, default OFF) ──
         skip_outcome: bool = False
@@ -391,7 +412,7 @@ class AgentScorer:
             history = self._trade_history[source_key]
             matched = False
             for entry in reversed(history):
-                if entry["signal_id"] == signal_id:
+                if signal_id and entry["signal_id"] == signal_id:
                     entry["pnl"] = pnl
                     entry["correct"] = correct
                     entry["return_pct"] = return_pct

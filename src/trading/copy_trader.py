@@ -32,7 +32,7 @@ from src.signals.agent_scoring import AgentScorer
 from src.signals.kelly_sizing import KellySizer
 from src.trading.trade_memory import TradeMemory
 from src.trading.portfolio_rotation import PortfolioRotationManager
-from src.trading.paper_risk import size_for_planned_stop
+from src.trading.paper_risk import PaperEntryBlocked, size_for_planned_stop
 from src.trading.trade_decision_memory import COPY_REASONS, entry_memory, number
 from src.signals.calibration import (
     CalibrationTracker,
@@ -1817,7 +1817,12 @@ class CopyTrader:
                 "opened_at": datetime.now(timezone.utc).isoformat(),
                 "metadata": metadata,
             }
+        except PaperEntryBlocked as exc:
+            signal["_open_failure_reason"] = exc.code
+            logger.info("Copy trade %s %s not opened: %s", side_norm, signal["coin"], exc)
+            return None
         except Exception as e:
+            signal["_open_failure_reason"] = f"open_error: {type(e).__name__}"
             logger.error(f"Error opening copy trade: {e}")
             return None
 

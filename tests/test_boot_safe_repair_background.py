@@ -236,3 +236,16 @@ def test_inline_helper_swallows_repair_errors(caplog):
 
     messages = " ".join(rec.message for rec in caplog.records)
     assert "Startup DB safe-repair failed" in messages
+
+
+def test_a_fresh_start_can_read_the_golden_wallets(monkeypatch, tmp_path):
+    """Every trading cycle reads them.  Until the first scan ended, hours later, each read failed: no such table."""
+    from src.data import database as db
+    from src.discovery.golden_bridge import auto_connect_golden_wallets, get_live_golden_wallets
+
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "fresh.db"))
+    monkeypatch.setattr(config, "DB_SAFE_AUTO_REPAIR_ON_BOOT", False)
+    monkeypatch.setattr("src.data.database.restore_from_json", lambda: False)
+    init_database(logging.getLogger("test_fresh_start"))
+    assert db.table_exists("golden_wallets")
+    assert auto_connect_golden_wallets() == 0 and get_live_golden_wallets() == []

@@ -122,17 +122,17 @@ def _ev_proxy_for(cfg, db):
         "strategy_type": "momentum_long",   # -> direction "long", no regime needed
         "current_score": 0.6,
         "confidence": 0.6,
-        "source": "funding_divergence",
-        "source_key": "funding_divergence",
+        "source": "some_strategy",
+        "source_key": "some_strategy",
         "parameters": "{}",
     }
-    return eng._compute_composite_score(strat, None, set(), None)["ev_proxy"]
+    return eng._compute_composite_score(strat, None, set())["ev_proxy"]
 
 
 def test_decision_engine_ic_weight_off_is_noop(tmp_path):
     db = str(tmp_path / "c.db")
     # Even with an anti-predictive source on disk, flag OFF => unchanged EV.
-    _mk_calib(db, [("funding_divergence", i / 12.0, float(-i)) for i in range(12)])
+    _mk_calib(db, [("some_strategy", i / 12.0, float(-i)) for i in range(12)])
     off = _ev_proxy_for({"ev_first_enabled": True, "ic_db_path": db,
                          "ic_min_n": 10}, db)
     baseline = _ev_proxy_for({"ev_first_enabled": True}, db)  # no IC, no db
@@ -141,7 +141,7 @@ def test_decision_engine_ic_weight_off_is_noop(tmp_path):
 
 def test_decision_engine_ic_weight_fades_negative_source(tmp_path):
     db = str(tmp_path / "c.db")
-    _mk_calib(db, [("funding_divergence", i / 12.0, float(-i)) for i in range(12)])
+    _mk_calib(db, [("some_strategy", i / 12.0, float(-i)) for i in range(12)])
     on = _ev_proxy_for({"ev_first_enabled": True, "ic_weight_enabled": True,
                         "ic_db_path": db, "ic_min_n": 10}, db)
     off = _ev_proxy_for({"ev_first_enabled": True, "ic_weight_enabled": False,
@@ -162,8 +162,8 @@ def test_decision_engine_ic_weight_exempts_copy(tmp_path):
         "source": "copy_open", "source_key": "copy_open",
         "parameters": "{}",
     }
-    ev_copy = eng._compute_composite_score(strat, None, set(), None)["ev_proxy"]
+    ev_copy = eng._compute_composite_score(strat, None, set())["ev_proxy"]
     # copy is exempt -> EV equals the un-weighted baseline (p_win 0.6 untouched).
     eng_off = DecisionEngine({"ev_first_enabled": True})
-    ev_base = eng_off._compute_composite_score(strat, None, set(), None)["ev_proxy"]
+    ev_base = eng_off._compute_composite_score(strat, None, set())["ev_proxy"]
     assert abs(ev_copy - ev_base) < 1e-9

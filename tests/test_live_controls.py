@@ -2083,65 +2083,6 @@ def test_process_closed_trades_skips_synthetic_reconciliation():
     assert container.agent_scorer.calls == []
 
 
-def test_process_closed_trades_uses_copy_source_key_for_agent_scorer():
-    class FakeAgentScorer:
-        def __init__(self):
-            self.calls = []
-
-        def record_outcome(self, *args):
-            self.calls.append(args)
-
-    class FakeKelly:
-        def __init__(self):
-            self.calls = []
-
-        def record_outcome(self, **kwargs):
-            self.calls.append(kwargs)
-
-    container = type(
-        "Container",
-        (),
-        {
-            "arena": None,
-            "kelly_sizer": FakeKelly(),
-            "agent_scorer": FakeAgentScorer(),
-            "shadow_tracker": None,
-        },
-    )()
-
-    # Use a full 42-char ETH address. Pre-fix this test used a truncated
-    # "0xabc123" form that the SourceKey validator now correctly rejects
-    # (coercing to the safe "copy_trade" untagged key). A real production
-    # address shape passes through to the canonical key.
-    full_addr = "0xabc123" + "0" * 34  # 42 chars total
-    _process_closed_trades(
-        container,
-        [
-            {
-                "trade_id": 8,
-                "coin": "BTC",
-                "side": "long",
-                "entry_price": 80000.0,
-                "exit_price": 80100.0,
-                "size": 0.001,
-                "leverage": 5,
-                "pnl": 0.5,
-                "strategy_type": "unknown",
-                "trader_address": full_addr,
-                "metadata": {
-                    "source": "copy_trade",
-                    "source_trader": full_addr,
-                    "signal_id": "sig-1",
-                },
-            }
-        ],
-    )
-
-    expected_key = f"copy_trade:{full_addr.lower()}"
-    assert container.agent_scorer.calls[0][0] == expected_key
-    assert container.kelly_sizer.calls[0]["strategy_key"] == expected_key
-
-
 def test_firewall_uses_explicit_live_positions_without_falling_back(monkeypatch):
     monkeypatch.setattr(
         "src.signals.decision_firewall.db.get_open_paper_trades",

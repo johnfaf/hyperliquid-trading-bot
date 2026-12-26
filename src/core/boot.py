@@ -264,7 +264,9 @@ def _run_safe_repair_inline(logger: logging.Logger) -> None:
 def init_database(logger: logging.Logger) -> None:
     """Initialize DB and restore from backup if needed."""
     from src.data.database import init_db, restore_from_json
+    from src.discovery.golden_wallet import init_golden_tables
     init_db()
+    init_golden_tables()  # every cycle reads them, the first scan that filled them ends hours later
     if restore_from_json():
         logger.info("Restored DB from backup (post-deploy recovery)")
     if not getattr(config, "DB_SAFE_AUTO_REPAIR_ON_BOOT", True):

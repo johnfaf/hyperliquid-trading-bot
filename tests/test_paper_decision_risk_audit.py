@@ -7,7 +7,7 @@ import pytest
 import config
 from src.data import database as db, decision_journal
 from src.trading.copy_trader import CopyTrader
-from src.trading.paper_risk import size_for_planned_stop
+from src.trading.paper_risk import PaperEntryBlocked, size_for_planned_stop
 from src.trading.paper_trader import PaperTrader
 from src.trading.portfolio_rotation import RotationDecision
 
@@ -119,6 +119,20 @@ def test_copy_approval_is_not_execution_when_duplicate_is_skipped(copy_trader):
     assert snapshot["firewall_decision"] == "approved"
     assert snapshot["rejection_reason"] == "copy_already_open_from_source"
     assert not outcome["action_taken"] and outcome["paper_trade_id"] is None
+
+
+def test_a_guard_that_stops_a_copy_is_named(copy_trader, monkeypatch):
+    """The journal only said ``open_paper_trade_failed``, whichever guard of the paper account had said no."""
+    def blocked(**_kwargs):
+        raise PaperEntryBlocked("portfolio_equity_risk", "paper portfolio risk: daily_equity_loss_limit")
+
+    monkeypatch.setattr(db, "open_paper_trade", blocked)
+    assert copy_trader.execute_copy_signals([copy_candidate()]) == []
+    with db.get_connection() as conn:
+        reason, = conn.execute(
+            "SELECT s.rejection_reason FROM decision_snapshots s JOIN decision_outcomes o USING (decision_id)"
+            " WHERE o.final_status = 'paper_open_failed'").fetchone()
+    assert reason == "portfolio_equity_risk"
 
 
 def test_strategy_entry_persists_capped_size_without_changing_stop(copy_trader, monkeypatch):

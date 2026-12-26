@@ -112,3 +112,40 @@ def _signal_id_for(scorer, src, n):
     """Return the n-th signal_id record_signal wrote for ``src``."""
     history = scorer._trade_history[src]
     return history[n - 1]["signal_id"]
+
+
+def test_an_outcome_reported_twice_counts_once(scorer):
+    """The trader that closed a position and the trading cycle both reported it."""
+    src = "strategy:told_twice"
+    first = scorer.record_signal(src, {"coin": "BTC", "side": "long", "confidence": 0.5})
+    second = scorer.record_signal(src, {"coin": "BTC", "side": "long", "confidence": 0.5})
+    for _ in range(2):
+        scorer.record_outcome(src, first, pnl=4.0, return_pct=0.02)
+        scorer.record_outcome(src, second, pnl=-1.0, return_pct=-0.01)
+    s = scorer.scores[src]
+    assert (s.total_signals, s.correct_signals, s.total_pnl) == (2, 1, 3.0)
+    assert s.total_return == pytest.approx(0.01)
+
+
+def test_outcomes_without_a_signal_id_are_separate_trades(scorer):
+    for pnl in (1.0, -2.0):
+        scorer.record_outcome("strategy:no_id", "", pnl=pnl)
+    assert [entry["pnl"] for entry in scorer._trade_history["strategy:no_id"]] == [1.0, -2.0]
+
+
+def test_a_restart_does_not_pause_a_source():
+    """The weighted accuracy is not in the table.  Read as 0% after a restart, it paused every source in the red."""
+    from src.data import database as db
+    from src.signals.agent_scoring import AgentScorer
+
+    db.init_db()
+    src = "strategy:restarted"
+    before = AgentScorer()
+    for pnl in (3.0, -4.0, 3.0, -4.0, 3.0, -4.0):  # half right, slightly in the red
+        before.record_outcome(src, before.record_signal(src, {"coin": "BTC", "side": "long"}), pnl=pnl)
+    with db.get_connection() as conn:  # what the double count left behind on servers
+        conn.execute("UPDATE agent_scores SET correct_signals = 6, total_pnl = -6 WHERE source_key = ?", (src,))
+    after = AgentScorer()
+    assert after.get_accuracy(src) == before.get_accuracy(src) > 0.4
+    assert after.get_source_policy(src)["status"] == before.get_source_policy(src)["status"] == "degraded"
+    assert (after.scores[src].correct_signals, after.scores[src].total_pnl) == (3, -3.0)

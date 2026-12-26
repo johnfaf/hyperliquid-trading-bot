@@ -712,6 +712,12 @@ class PaperTrader:
             6,
         )
 
+    def _books(self, trade_signal: TradeSignal, sig: Dict) -> str:
+        """The name under which this source's results are kept once a trade closes."""
+        if self.agent_scorer:
+            return self.agent_scorer.get_source_key(trade_signal)
+        return self._resolve_source_context(sig, {}).get("source_key", "strategy")
+
     def _get_position_sizing(
         self,
         strategy_key: str,
@@ -801,7 +807,6 @@ class PaperTrader:
         _drop_counts = {"existing_position": 0, "no_signal": 0, "volume_reject": 0,
                         "schema_error": 0, "firewall": 0, "arena": 0, "memory": 0,
                         "llm_filter": 0, "ev_gate": 0, "execution_cap": 0,
-                        "calibration_quarantine": 0,
                         "missing_asset": 0, "other_error": 0}
         for strategy, ref in evaluations:
             try:
@@ -1128,15 +1133,10 @@ class PaperTrader:
                 decision_id = self._decision_id_for_signal(trade_signal, sig)
                 if self.calibration and decision_id:
                     try:
-                        source_key = (
-                            self.agent_scorer.get_source_key(trade_signal)
-                            if self.agent_scorer
-                            else self._resolve_source_context(sig, {}).get("source_key", "strategy")
-                        )
                         decision_journal.update_calibrated_confidence(
                             decision_id,
                             self.calibration.get_adjustment_factor(
-                                source_key,
+                                self._books(trade_signal, sig),
                                 trade_signal.confidence,
                                 side=(sig.get("side") or "").lower(),
                                 regime=_bucket_regime((regime_data or {}).get("overall_regime", "")),
@@ -1225,7 +1225,7 @@ class PaperTrader:
                 if self.kelly_sizer or self.rl_sizer:
                     try:
                         sizing = self._get_position_sizing(
-                            strategy_key=sig.get("strategy_type", "unknown"),
+                            strategy_key=self._books(trade_signal, sig),
                             account_balance=account["balance"],
                             signal_confidence=trade_signal.confidence,
                             signal=sig,

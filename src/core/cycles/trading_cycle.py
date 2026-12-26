@@ -7,8 +7,9 @@ Runs every ~5 minutes to react to market changes quickly.
 
 Extracted from ``HyperliquidResearchBot._run_trading_cycle``.
 """
-import logging
 import copy
+import json
+import logging
 import math
 
 import config
@@ -18,6 +19,7 @@ from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
 from src.data.options_flow import flow_confidence
+from src.signals.decision_firewall import DecisionFirewall
 from src.trading.paper_risk import PaperEntryBlocked
 from src.trading.trade_decision_memory import entry_memory
 from src.core.live_execution import (
@@ -601,78 +603,6 @@ def _run_hedger(container, regime_data):
         logger.debug("  Cross-venue hedger error: %s", exc)
 
 
-def _record_shadow_trade(container, closed_trade, pnl, return_pct, entry):
-    """Record a closed trade in the shadow tracker.
-
-    The signal_source written here flows into the calibration tracker and
-    becomes a key in calibration_records. Earlier versions defaulted to
-    ``strategy:unknown`` whenever a row lacked ``strategy_type`` — that
-    polluted the calibration table with one fat untagged bucket which
-    logged as ``[strategy:unknown|_|any(ECE=0.47,n=83)]`` and was
-    quarantined for poor calibration. The fix:
-      1. Walk a fuller fallback chain (top-level field, then metadata).
-      2. If we still can't identify the source, log a WARNING so the
-         upstream pipeline gap is visible, and tag the trade with
-         ``strategy:untagged`` (distinct from ``unknown``) so the
-         existing calibration data isn't double-counted.
-    """
-    tracker = container.shadow_tracker
-    if not tracker:
-        return
-    try:
-        meta = closed_trade.get("metadata") or {}
-        if isinstance(meta, str):
-            try:
-                import json as _json
-                meta = _json.loads(meta or "{}")
-            except (ValueError, TypeError):
-                meta = {}
-
-        # Prefer an explicit metadata.source if present (copy_trade:0xabc,
-        # options_flow, polymarket, etc.).
-        source = str(meta.get("source") or "").strip()
-        stype = (
-            str(closed_trade.get("strategy_type") or "").strip()
-            or str(meta.get("strategy_type") or "").strip()
-        )
-
-        if source:
-            signal_source = source
-        elif stype and stype.lower() != "unknown":
-            signal_source = f"strategy:{stype.lower()}"
-        else:
-            # Not fatal, but visible: a trade reached the shadow tracker
-            # without a tagged source. Tag it distinctly so calibration
-            # doesn't merge it with the legacy ``strategy:unknown`` bucket.
-            logger.warning(
-                "ShadowTracker: untagged trade (coin=%s, side=%s, pnl=%.3f, "
-                "metadata_keys=%s) — upstream pipeline did not set source/"
-                "strategy_type. Tagging as 'strategy:untagged'.",
-                closed_trade.get("coin", "?"),
-                closed_trade.get("side", "?"),
-                float(pnl or 0),
-                sorted(meta.keys()) if isinstance(meta, dict) else "non-dict-meta",
-            )
-            signal_source = "strategy:untagged"
-
-        tracker.record_trade({
-            "signal_source": signal_source,
-            "coin": closed_trade.get("coin", "UNK"),
-            "side": closed_trade.get("side", "long"),
-            "entry_price": entry,
-            "exit_price": closed_trade.get("exit_price", entry),
-            "size": closed_trade.get("size", 0),
-            "pnl": pnl,
-            "pnl_pct": return_pct * 100,
-            "entry_ts": closed_trade.get("entry_ts") or None,
-            "exit_ts": closed_trade.get("exit_ts") or None,
-            "regime_at_entry": closed_trade.get("regime") or None,
-            "confidence": float(meta.get("confidence", 0.5)),
-        })
-    except Exception as exc:
-        logger.debug("  ShadowTracker record error: %s", exc)
-
-
 def _is_insufficient_margin_rejection(result) -> bool:
     """Return True when a rejection payload indicates insufficient margin."""
     if not isinstance(result, dict):
@@ -794,7 +724,6 @@ def _execute_signal_live(container, trade_signal, source_label: str, bypass_fire
     # Unknown-source gate -- mirror the firewall check at the direct
     # live path so an untagged signal can't slip past via this shortcut.
     try:
-        from src.signals.decision_firewall import DecisionFirewall
         source = getattr(trade_signal, "source", None)
         if hasattr(source, "value"):
             source = source.value
@@ -1234,16 +1163,10 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
 
         # Decision engine
         open_trades = get_execution_open_positions(container)
-        kelly_stats = None
-        if container.kelly_sizer:
-            try:
-                kelly_stats = container.kelly_sizer.get_all_sizing_stats()
-            except Exception:
-                pass
         if container.decision_engine:
             top_strategies = container.decision_engine.decide(
                 top_strategies, regime_data=regime_data,
-                open_positions=open_trades, kelly_stats=kelly_stats,
+                open_positions=open_trades,
             )
 
         # Execute new signals
@@ -1372,7 +1295,6 @@ def _run_cross_venue_confirmation(container, top_strategies):
         return
     logger.info("Phase 4 cross-venue: Signal Confirmation")
     try:
-        import json
         signals_to_confirm = []
         for s in top_strategies:
             params = s.get("parameters", {})
@@ -1491,7 +1413,6 @@ def _admit_direct_entry(container, signal, regime_data, ref):
 
 def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
     """All direct routes execute the approved size, leverage and stop budget."""
-    from src.signals.decision_firewall import DecisionFirewall
     from src.trading.paper_risk import size_for_planned_stop
 
     price, side = signal.entry_price, signal.side.value
@@ -1610,7 +1531,7 @@ def _execute_options_flow_trades(container, regime_data):
                 try:
                     sizing = _get_dynamic_sizing(
                         container,
-                        "options_momentum",
+                        DecisionFirewall._source_key(flow_signal),
                         sizing_balance,
                         flow_signal.confidence,
                         regime_data=regime_data,
@@ -1748,120 +1669,31 @@ def _collect_closed_trade_events(container, initial_closed):
 
 
 def _process_closed_trades(container, closed):
-    """Phase 4c: feed outcomes to arena, agent scorer, shadow tracker, AND Kelly sizer."""
-    for c_trade in closed:
+    """Phase 4c: tell the arena's agents how trades of their kind ended.
+
+    Source scores, sizing, calibration, memory and attribution were told by the trader that closed the position.
+    Telling them here again counted every trade twice, for sizing even under a second name.
+    """
+    if not container.arena:
+        return
+    for trade in closed:
         try:
-            meta = c_trade.get("metadata") or {}
+            meta = trade.get("metadata") or {}
             if isinstance(meta, str):
-                try:
-                    import json as _json
-                    meta = _json.loads(meta or "{}")
-                except (ValueError, TypeError):
-                    meta = {}
-            if meta.get("synthetic_reconciliation") or c_trade.get("reason") == "live_reconciled_closed":
+                meta = json.loads(meta)
+            if meta.get("synthetic_reconciliation") or trade.get("reason") == "live_reconciled_closed":
                 continue
-            stype = str(
-                c_trade.get("strategy_type")
-                or meta.get("strategy_type")
-                or ""
-            ).strip().lower()
-            if not stype:
-                stype = "unknown"
-            source = str(meta.get("source") or c_trade.get("source") or "").strip().lower()
-            trader = str(
-                meta.get("source_trader")
-                or meta.get("trader_address")
-                or c_trade.get("source_trader")
-                or c_trade.get("trader_address")
-                or ""
-            ).strip().lower()
-            source_key = str(meta.get("source_key") or "").strip().lower()
-            if not source_key:
-                if source == "copy_trade":
-                    # Use the canonical builder so truncated addresses
-                    # (the historical [:10] fragmentation bug) fall back
-                    # to the safe untagged key instead of becoming a
-                    # split agent_scores row. Builder also normalises
-                    # the untagged form to "copy_trade" (no ":untagged"
-                    # suffix) so we don't fragment the unknown-trader
-                    # bucket either.
-                    from src.signals.source_key import copy_trade_source_key
-                    source_key = str(copy_trade_source_key(trader))
-                elif source:
-                    source_key = source if stype == "unknown" else f"{source}:{stype}"
-                elif stype != "unknown":
-                    source_key = f"strategy:{stype}"
-                else:
-                    source_key = "strategy:untagged"
-            pnl = c_trade.get("pnl", 0)
-            entry = c_trade.get("entry_price", 1)
-            size = c_trade.get("size", 0)
-            leverage = c_trade.get("leverage", 1)
-            # BUG-1 FIX: include leverage in notional so return_pct
-            # matches how `pnl` was calculated (with leverage).  Without
-            # this, return_pct was inflated by the leverage factor,
-            # poisoning arena fitness scores and agent scorer weights.
-            notional = entry * max(size, 1e-8) * max(leverage, 1)
-            return_pct = pnl / max(notional, 1e-8)
-
-            if container.arena:
-                container.arena.record_trade_for_strategy(
-                    stype,
-                    pnl,
-                    return_pct,
-                    metadata=c_trade,
-                )
-
-            _record_shadow_trade(container, c_trade, pnl, return_pct, entry)
-
-            # Kelly sizer: feed trade outcomes so it can compute win_rate + reward/risk
-            if container.kelly_sizer:
-                try:
-                    # Use strategy_type as key; copy trades get source-specific key
-                    if source == "copy_trade":
-                        kelly_key = source_key
-                    elif source == "options_flow":
-                        kelly_key = f"options_flow:{c_trade.get('coin', 'UNK')}"
-                    else:
-                        kelly_key = stype or "unknown"
-                    container.kelly_sizer.record_outcome(
-                        strategy_key=kelly_key,
-                        pnl=pnl,
-                        entry_price=entry,
-                        size=max(size, 1e-8),
-                        leverage=max(leverage, 1),
-                    )
-                except Exception as e:
-                    logger.debug(
-                        "LEARN-WRITE kelly_sizer.record_outcome failed "
-                        "(key=%s coin=%s): %s",
-                        kelly_key, c_trade.get("coin"), e,
-                    )
-
-            # AgentScorer outcome
-            if container.agent_scorer:
-                try:
-                    signal_id = meta.get("signal_id", "")
-                    if signal_id:
-                        container.agent_scorer.record_outcome(source_key, signal_id, pnl, return_pct)
-                except Exception as e:
-                    logger.debug(
-                        "LEARN-WRITE agent_scorer.record_outcome failed "
-                        "(source=%s coin=%s): %s",
-                        source_key, c_trade.get("coin"), e,
-                    )
-        except Exception as e:
-            # Umbrella over the whole closed-trade learning update
-            # (arena / shadow / kelly / agent_scorer). A throw here
-            # silently drops every learning signal for this trade --
-            # the broadest version of the data-loss class.
-            logger.warning(
-                "LEARN-WRITE closed-trade outcome processing FAILED "
-                "(coin=%s id=%s): %s",
-                c_trade.get("coin") if isinstance(c_trade, dict) else "?",
-                c_trade.get("id") if isinstance(c_trade, dict) else "?",
-                e,
+            pnl = float(trade.get("pnl") or 0.0)
+            # P&L includes leverage, so the money behind it must as well.
+            notional = (trade.get("entry_price", 1) * max(trade.get("size", 0), 1e-8)
+                        * max(trade.get("leverage", 1), 1))
+            container.arena.record_trade_for_strategy(
+                str(trade.get("strategy_type") or meta.get("strategy_type") or "unknown").strip().lower(),
+                pnl, pnl / max(notional, 1e-8), metadata=trade,
             )
+        except Exception as exc:
+            logger.warning("Arena did not learn from trade %s (%s): %s",
+                           trade.get("trade_id"), trade.get("coin"), exc)
 
 
 def _run_alpha_arena(container, regime_data):
@@ -1944,7 +1776,7 @@ def _run_alpha_arena(container, regime_data):
                                 try:
                                     sizing = _get_dynamic_sizing(
                                         container,
-                                        sig["strategy_type"],
+                                        DecisionFirewall._source_key(live_signal),
                                         account_balance,
                                         conf,
                                         regime_data=regime_data,

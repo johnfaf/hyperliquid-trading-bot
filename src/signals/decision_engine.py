@@ -141,8 +141,7 @@ class DecisionEngine:
 
     def decide(self, strategies: List[Dict],
                regime_data: Optional[Dict] = None,
-               open_positions: Optional[List[Dict]] = None,
-               kelly_stats: Optional[Dict] = None) -> List[Dict]:
+               open_positions: Optional[List[Dict]] = None) -> List[Dict]:
         """
         Rank strategies and produce a prioritized execution list.
 
@@ -150,7 +149,6 @@ class DecisionEngine:
             strategies: Cleaned strategies from SignalProcessor (max ~5)
             regime_data: Current market regime
             open_positions: Currently open paper trades
-            kelly_stats: Kelly sizing stats per strategy type
 
         Returns:
             Ranked list of strategies with composite scores and decision metadata.
@@ -218,7 +216,7 @@ class DecisionEngine:
         scored = []
         for s in strategies:
             composite = self._compute_composite_score(
-                s, regime_data, open_coins, kelly_stats
+                s, regime_data, open_coins
             )
             scored.append({
                 **s,
@@ -306,8 +304,7 @@ class DecisionEngine:
 
     def _compute_composite_score(self, strategy: Dict,
                                   regime_data: Optional[Dict],
-                                  open_coins: set,
-                                  kelly_stats: Optional[Dict]) -> Dict:
+                                  open_coins: set) -> Dict:
         """
         Compute a composite ranking score from multiple factors.
         Returns breakdown dict with individual component scores + total.
