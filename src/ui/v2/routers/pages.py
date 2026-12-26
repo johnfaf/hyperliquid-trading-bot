@@ -18,6 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from src.data.decision_coverage import read_report as decision_coverage_report
+from src.trading import polymarket_rewards
 from src.ui.v2.auth import require_auth, verify_cookie
 from src.ui.v2.cache import get_ttl
 from src.ui.v2.copy_risk_progress import read_progress
@@ -62,6 +63,34 @@ async def stock_pilot(request: Request):
     return get_templates().TemplateResponse(
         request, "stock_pilot.html", {"title": "Stock Pilot", "desk": desk, "labels": STOCK_LABELS},
     )
+
+
+@router.get("/reward-offers", response_class=HTMLResponse)
+async def reward_offers(request: Request):
+    if not verify_cookie(request):
+        return RedirectResponse("/login", status_code=303)
+    from src.ui.v2.app import get_templates
+    path = polymarket_rewards.path_for() if request.app.state.restored_ledger is None else None
+    report = await run_in_threadpool(get_ttl, ("reward-offers", path), 15, lambda: _reward_report(path))
+    return get_templates().TemplateResponse(request, "reward_offers.html", {"title": "Reward Offers", "report": report})
+
+
+def _reward_report(path: Path | None) -> dict | None:
+    def utc(ms: int, shape: str = "%Y-%m-%d %H:%M") -> str:
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime(shape)
+
+    try:
+        report = polymarket_rewards.status(path) if path and path.exists() else None
+    except sqlite3.Error:
+        logger.warning("Reward offers: the account file could not be read", exc_info=True)
+        report = None
+    if report:
+        report["started"] = utc(report["started_ms"], "%Y-%m-%d")
+        for trade in report["trades"]:
+            trade["opened"], trade["closed"] = utc(trade["opened_ms"]), trade["closed_ms"] and utc(trade["closed_ms"])
+        for day in report["days"]:
+            day["date"] = utc(day["day"] * polymarket_rewards.DAY_MS, "%Y-%m-%d")
+    return report
 
 
 @router.get("/trades", response_class=HTMLResponse)
