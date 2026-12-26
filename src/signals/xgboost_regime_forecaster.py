@@ -533,9 +533,9 @@ class XGBoostRegimeForecaster:
 
     def _get_basis_spread(self, coin: str) -> Optional[float]:
         """
-        CEX-DEX basis: Hyperliquid funding minus Binance funding, enhanced with Crypto.com data.
-        Positive = HL funding higher (shorts pay more on HL vs Binance).
-        Multi-exchange basis uses weighted average if crypto.com data is available.
+        How much more longs pay on Hyperliquid than on Binance, in eight hours.
+        Hyperliquid's rate is for one hour, Binance's for eight.
+        With data of Crypto.com its order book counts for 30%.
 
         Returns ``None`` when the dependent calls fail so the caller can
         flag the prediction degraded.
@@ -563,7 +563,7 @@ class XGBoostRegimeForecaster:
             )
             if resp.ok:
                 binance_funding = float(resp.json().get("lastFundingRate", 0))
-                basis = hl_funding - binance_funding
+                basis = hl_funding * 8 - binance_funding
 
                 # Crypto.com price comparison (spot-perp basis proxy)
                 if HAS_CRYPTOCOM:

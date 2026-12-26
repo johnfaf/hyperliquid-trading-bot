@@ -115,6 +115,23 @@ def test_get_5m_volatility_returns_none_on_exception(monkeypatch, forecaster):
     assert result is None
 
 
+@pytest.mark.parametrize(("an_hour", "eight_hours", "expected"), [
+    (0.0000125, 0.0001, 0.0),       # What both charge in a calm market
+    (0.00002, 0.0001, 0.6),
+    (0.0, 0.0001, -1.0),
+])
+def test_funding_is_compared_over_the_same_time(monkeypatch, forecaster, an_hour, eight_hours, expected):
+    from src.signals import xgboost_regime_forecaster as mod
+
+    monkeypatch.setattr(mod, "HAS_CRYPTOCOM", False)
+    monkeypatch.setattr(forecaster, "_get_funding_rate", lambda coin: an_hour)
+    answer = MagicMock(ok=True)
+    answer.json.return_value = {"lastFundingRate": str(eight_hours)}
+    monkeypatch.setattr("requests.get", lambda *a, **k: answer)
+
+    assert forecaster._get_basis_spread("BTC") == pytest.approx(expected)
+
+
 def test_get_basis_spread_returns_none_on_binance_failure(monkeypatch, forecaster):
     """Binance API failure inside basis-spread fetcher returns None."""
     from src.signals import xgboost_regime_forecaster as mod
