@@ -112,6 +112,20 @@ def test_a_decent_signal_becomes_a_paper_trade(bot, route, coin):
     assert meta["source_key"]
 
 
+def test_a_cheap_coin_keeps_its_own_stop_and_a_weak_strategy_is_named(bot):
+    """Two decimals turned the stop of a coin at 5 cents into 0.05, or into its own price."""
+    idea = {"id": None, "name": "a breakout", "strategy_type": "breakout", "current_score": 0.7, "side": "long",
+            "parameters": {"coins": ["PENNY"], "avg_leverage": 2}}
+    signal = bot.paper_trader._generate_signal(dict(idea), {"PENNY": "0.05123"}, dict(CALM))
+    btc = bot.paper_trader._generate_signal({**idea, "parameters": {"coins": ["BTC"], "avg_leverage": 2}},
+                                            {"BTC": "105"}, dict(CALM))
+    for level in ("stop_loss", "take_profit"):
+        assert signal[level] / signal["price"] == pytest.approx(btc[level] / btc["price"])
+    weak = {**idea, "current_score": 0.2}
+    assert bot.paper_trader._generate_signal(weak, {"PENNY": "0.05123"}, dict(CALM)) is None
+    assert weak["_decision_skip_reason"] == "score_too_low: 0.20 < 0.30"
+
+
 @pytest.mark.parametrize("route", [strategy, copied_wallet, options])
 def test_what_did_not_open_holds_nothing_back(bot, monkeypatch, route):
     """The firewall counted its own yes as a trade: 15 minutes of "traded" for the coin, a place less for the source."""

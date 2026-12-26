@@ -823,7 +823,7 @@ class PaperTrader:
                         _drop_counts["missing_asset"] += 1
                     else:
                         _drop_counts["no_signal"] += 1
-                    logger.info(f"No signal generated for {strategy.get('name', '?')}")
+                    logger.info("No signal from %s: %s", strategy.get("name", "?"), reason)
                     continue
 
                 signal["evaluation_ref"] = ref
@@ -1647,6 +1647,7 @@ class PaperTrader:
 
         # Only trade strategies with decent scores
         if score < 0.3:
+            strategy["_decision_skip_reason"] = f"score_too_low: {score:.2f} < 0.30"
             return None
 
         # Use pre-computed coin from decision engine when available
@@ -1811,8 +1812,8 @@ class PaperTrader:
             "price": target_price,
             "size": size,
             "leverage": leverage,
-            "stop_loss": round(stop_loss, 2),
-            "take_profit": round(take_profit, 2),
+            "stop_loss": stop_loss,  # not rounded: two decimals move the stop of a 5-cent coin past its price
+            "take_profit": take_profit,
             "strategy_type": strategy_type,
             "source": strategy_source,
             "source_key": source_key,
