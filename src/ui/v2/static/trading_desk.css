@@ -160,6 +160,7 @@ body.desk-body, html.theme-light body.desk-body {
 .review-table th, .review-table td, .timeline-table td:first-child { white-space: nowrap; }
 .desk-overlap { margin-inline-start: 6px; color: var(--desk-warn); }
 .timeline-table { min-width: 590px; }
+:is(#standing-offers, #reward-trades) table { min-width: 760px; }
 .timeline-table td:last-child, .timeline-table th:last-child { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .evidence-list > div { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
 .evidence-list dd { white-space: normal; }
