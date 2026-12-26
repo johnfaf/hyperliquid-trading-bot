@@ -1342,13 +1342,15 @@ class CopyTrader:
                         # full.  Pre-screen only signal-level checks here; final
                         # execution-time validation still runs against the real
                         # post-rotation portfolio state.
+                        trial = trade_signal.on_trial()
                         passed, reason = self.firewall.validate(
-                            trade_signal,
+                            trial,
                             regime_data=regime_data,
                             open_positions=[],
                             ignore_position_limit=True,
                             dry_run=True,
                         )
+                        trade_signal.context.update(trial.context)
                         if not passed:
                             logger.info(f"  Firewall rejected copy {signal['side']} {signal['coin']}: {reason}")
                             self._journal_entry_result(
@@ -1503,6 +1505,7 @@ class CopyTrader:
                     )
                     continue
 
+            share_before = trade_signal.position_pct
             if self.firewall:
                 passed, reason = self.firewall.validate(
                     trade_signal,
@@ -1520,11 +1523,14 @@ class CopyTrader:
                         trade_signal, "firewall_execution", "firewall_execution_rejected", reason, "rejected",
                     )
                     continue
+                signal["confidence"] = trade_signal.confidence
+                signal["leverage"] = trade_signal.leverage
 
             # Retain local reductions as well as any tighter firewall sizing.
             try:
                 local_modifier = float(signal.get("regime_size_modifier", 1.0))
-                firewall_modifier = float(trade_signal.regime_size_modifier)
+                # Everything the firewall took off, of which the regime is one part.
+                firewall_modifier = trade_signal.position_pct / share_before
                 modifier = min(local_modifier, firewall_modifier) if local_modifier < 1 else firewall_modifier
                 signal["regime_size_modifier"] = modifier if self.firewall else local_modifier
                 source_modifier = float(signal.get("copy_source_size_multiplier", 1.0))

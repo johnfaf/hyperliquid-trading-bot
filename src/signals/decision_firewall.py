@@ -440,6 +440,7 @@ class DecisionFirewall:
             "rejected_source_cap": 0,
             "rejected_source_policy": 0,
             "rejected_drawdown": 0,
+            "rejected_macro_regime": 0,
             "rejected_exposure": 0,
             "rejected_funding": 0,
             "rejected_funding_divergence": 0,

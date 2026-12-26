@@ -276,6 +276,17 @@ class PaperTrader:
         return adjusted
 
     @staticmethod
+    def _take_over_approval(trade_signal: TradeSignal, sig: Dict, balance: float) -> None:
+        """Open what was approved: Kelly's and the firewall's size and leverage, with the stop that goes with them."""
+        sig["confidence"] = trade_signal.confidence
+        sig["size"] = balance * trade_signal.position_pct / sig["price"]
+        if trade_signal.leverage != sig["leverage"]:
+            sig["leverage"] = trade_signal.leverage
+            sig["stop_loss"], sig["take_profit"] = trade_signal.risk.resolve_trigger_prices(
+                sig["price"], sig["side"], sig["leverage"], atr_pct=trade_signal.context.get("atr_pct"),
+            )
+
+    @staticmethod
     def _trade_metadata(trade: Dict) -> Dict:
         meta = trade.get("metadata", {})
         if isinstance(meta, str):
@@ -980,13 +991,15 @@ class PaperTrader:
                     # here so full books can still produce rotation candidates.
                     # Execution-time validation below runs again against the real
                     # post-rotation portfolio state before any trade is opened.
+                    trial = trade_signal.on_trial()
                     passed, reason = self.firewall.validate(
-                        trade_signal,
+                        trial,
                         regime_data=regime_data,
                         open_positions=[],
                         ignore_position_limit=True,
                         dry_run=True,
                     )
+                    trade_signal.context.update(trial.context)  # what it found out, for the journal and the next steps
                     if not passed:
                         _drop_counts["firewall"] += 1
                         logger.info(f"Firewall rejected {sig['side']} {sig['coin']}: {reason}")
@@ -1537,6 +1550,7 @@ class PaperTrader:
                         firewall_decision="rejected",
                     )
                     continue
+                self._take_over_approval(trade_signal, sig, account["balance"])
                 self._journal_signal_stage(
                     trade_signal,
                     sig,

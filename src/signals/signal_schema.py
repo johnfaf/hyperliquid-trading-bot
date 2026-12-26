@@ -8,6 +8,7 @@ Every signal source (strategy scorer, copy trader, options flow)
 must produce a TradeSignal before it reaches the decision firewall.
 """
 import contextvars
+import copy
 import json
 import uuid
 from dataclasses import dataclass, field, asdict
@@ -218,7 +219,7 @@ class TradeSignal:
     timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     signal_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])  # Auto-generated trace ID
     regime: str = ""                  # Market regime when signal was generated
-    regime_size_modifier: float = 1.0 # Size adjustment from regime
+    regime_size_modifier: float = 1.0 # The market regime's part of what the firewall took off position_pct
     options_flow_aligned: Optional[bool] = None  # Did options flow confirm?
     volume_confirmed: Optional[bool] = None       # Did multi-exchange volume confirm?
 
@@ -237,8 +238,12 @@ class TradeSignal:
 
     @property
     def effective_size(self) -> float:
-        """Position size adjusted by regime and confidence."""
-        return self.position_pct * self.regime_size_modifier * min(self.confidence * 1.5, 1.0)
+        """Share of the account to use at this confidence (the firewall lowers position_pct itself)."""
+        return self.position_pct * min(self.confidence * 1.5, 1.0)
+
+    def on_trial(self) -> "TradeSignal":
+        """A copy for a first check, which would otherwise lower confidence, size and leverage once more."""
+        return copy.deepcopy(self)
 
     def activate_trace(self) -> str:
         """Set this signal's ID as the active trace for downstream logging.
