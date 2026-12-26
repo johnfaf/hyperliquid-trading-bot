@@ -60,6 +60,8 @@ order books, offers earned 80% of what the choice had promised for the next half
   careful accounts' middle result per 10 days fell from 6.0% to 3.2% within a month.
 - **News.** One announcement can move a question from 40 cents to 1 cent before an offer is pulled. That is what the
   limits per question and topic are for, and it still hurts.
+- **Its own estimates look too good.** On 26 December the rule expected about $12 a day on $2,000, after losses. The
+  careful accounts made about $6 a day on that much money. Believe the accounts.
 - The expected losses were worked out from 15 days in December. Other months can be worse.
 - Practice cannot show everything. Others might react to our offers, and Polymarket's own count of points can
   differ. Where the public numbers leave room, the less favourable one is used: rivals get the higher of two counts,
