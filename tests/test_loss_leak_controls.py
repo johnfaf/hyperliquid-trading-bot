@@ -32,6 +32,16 @@ import pytest
 # ── per-coin-side blocklist (decision_firewall) ──────────────
 
 
+@pytest.fixture(autouse=True)
+def _only_this_rule(monkeypatch):
+    """Signals that pass the blocklist go on to the other rules, which must not ask the exchange here."""
+    import config
+    from src.data import database
+
+    database.init_db()
+    monkeypatch.setattr(config, "DATA_READINESS_GATE_ENABLED", False, raising=False)
+
+
 @pytest.fixture
 def firewall_with_blocklist(monkeypatch):
     """Build a minimal DecisionFirewall instance with HYPE long blocked."""

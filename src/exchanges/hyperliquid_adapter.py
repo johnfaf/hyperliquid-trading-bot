@@ -19,6 +19,7 @@ from .base_adapter import (
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+from src.core.coin_names import exchange_coin
 from src.data import hyperliquid_client as hl
 
 logger = logging.getLogger(__name__)
@@ -285,11 +286,8 @@ class HyperliquidAdapter(BaseExchangeAdapter):
     # ─── Required: Symbol Normalization ────────────────────
 
     def normalize_coin_symbol(self, raw_symbol: str) -> str:
-        """
-        Hyperliquid already uses clean symbols (BTC, ETH, SOL).
-        Just strip any whitespace and uppercase.
-        """
-        return raw_symbol.strip().upper()
+        """Hyperliquid's own spelling: BTC, but kPEPE."""
+        return exchange_coin(raw_symbol)
 
     # ─── Optional: Funding Rates ───────────────────────────
 

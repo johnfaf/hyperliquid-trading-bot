@@ -10,6 +10,7 @@ module focuses purely on signal generation and execution.
 import logging
 
 import config
+from src.core.coin_names import exchange_coins
 from src.data import database as db
 from src.data import signal_log
 
@@ -27,20 +28,9 @@ def _warmup_regime_coins() -> list:
     import config as _cfg
 
     raw = str(getattr(_cfg, "XGBOOST_REGIME_WARMUP_COINS", "") or "").strip()
-    if raw:
-        coins = [c.strip().upper() for c in raw.split(",") if c.strip()]
-    else:
-        coins = [
-            str(c).upper().strip()
-            for c in getattr(_cfg, "ARENA_COIN_UNIVERSE", ["BTC", "ETH", "SOL"])
-            if str(c).strip()
-        ]
-    out: list = []
-    for c in coins:
-        if c and c not in out:
-            out.append(c)
+    coins = exchange_coins(raw.split(",") if raw else getattr(_cfg, "ARENA_COIN_UNIVERSE", ["BTC", "ETH", "SOL"]))
     cap = max(1, int(getattr(_cfg, "XGBOOST_REGIME_WARMUP_MAX_COINS", 5) or 5))
-    return out[:cap]
+    return list(dict.fromkeys(coins))[:cap]
 
 
 def _warmup_regime_predictions(container, cycle_count: int) -> int:

@@ -26,6 +26,7 @@ import numpy as np
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from src.data import hourly_inputs
 from src.data import hyperliquid_client as hl
 from src.data.exchange_aggregator import ExchangeAggregator
 from src.core import clock_provider
@@ -467,38 +468,25 @@ class RegimeDetector:
 
     # ─── Data Fetching ────────────────────────────────────────
 
-    def _fetch_candles(self, coin: str, interval: str = "1h", count: int = 100) -> List[Dict]:
+    def _fetch_candles(self, coin: str) -> List[Dict]:
         """
-        Fetch OHLCV candles from Hyperliquid.
-        Falls back to computing from recent trades if candle endpoint unavailable.
+        Fetch the last 100 hourly OHLCV candles from Hyperliquid.
+        Falls back to a single candle at the current price.
         """
         try:
-            # Try Hyperliquid candle snapshot endpoint via API manager
-            from src.core.api_manager import get_manager, Priority
-            payload = {
-                "type": "candleSnapshot",
-                "req": {
-                    "coin": coin,
-                    "interval": interval,
-                    "startTime": int((clock_provider.utc_now().timestamp() - count * 3600) * 1000),
-                    "endTime": int(clock_provider.utc_now().timestamp() * 1000),
-                }
-            }
-            data = get_manager().post(payload=payload, priority=Priority.NORMAL, timeout=10)
-            if isinstance(data, list) and data:
-                candles = []
-                for c in data:
-                    # Hyperliquid candle format: {t, T, s, o, c, h, l, v, n}
-                    candles.append({
+            candles = hourly_inputs.exchange_candles(coin)
+            if candles:
+                return [
+                    {
                         "timestamp": c.get("t", 0),
                         "open": float(c.get("o", 0)),
                         "high": float(c.get("h", 0)),
                         "low": float(c.get("l", 0)),
                         "close": float(c.get("c", 0)),
                         "volume": float(c.get("v", 0)),
-                    })
-                return candles
-
+                    }
+                    for c in candles
+                ]
         except Exception as e:
             logger.debug(f"Candle fetch for {coin}: {e}")
 

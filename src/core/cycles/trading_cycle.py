@@ -13,6 +13,7 @@ import math
 
 import config
 from src.core import clock_provider
+from src.core.coin_names import exchange_coins
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
@@ -40,11 +41,7 @@ _ARENA_CHAMPION_MIN_TRADES = int(
 _ARENA_CHAMPION_MIN_WIN_RATE = float(
     getattr(config, "ARENA_CHAMPION_MIN_WIN_RATE", 0.45)
 )
-_ARENA_COIN_UNIVERSE = [
-    str(coin).upper()
-    for coin in getattr(config, "ARENA_COIN_UNIVERSE", ["BTC", "ETH", "SOL"])
-    if str(coin).strip()
-]
+_ARENA_COIN_UNIVERSE = exchange_coins(getattr(config, "ARENA_COIN_UNIVERSE", ["BTC", "ETH", "SOL"]))
 _ARENA_MAX_COINS = int(getattr(config, "ARENA_MAX_COINS", 3))
 _ARENA_INTERVAL = str(getattr(config, "ARENA_INTERVAL", "1h") or "1h").strip() or "1h"
 _ARENA_LOOKBACK_HOURS = int(getattr(config, "ARENA_LOOKBACK_HOURS", 720))
@@ -62,14 +59,7 @@ def _apply_dynamic_risk_policy(container, trade_signal, regime_data=None, source
 
 
 def _get_arena_coin_universe():
-    coins = _ARENA_COIN_UNIVERSE or ["BTC"]
-    unique = []
-    for coin in coins:
-        norm = str(coin).upper().strip()
-        if not norm or norm in unique:
-            continue
-        unique.append(norm)
-    return unique[: max(1, _ARENA_MAX_COINS)]
+    return list(dict.fromkeys(_ARENA_COIN_UNIVERSE or ["BTC"]))[: max(1, _ARENA_MAX_COINS)]
 
 
 def _fetch_arena_candle_universe():
@@ -1211,9 +1201,7 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
             try:
                 from src.signals.cross_sectional import generate_cross_sectional_signals
                 from src.data import hyperliquid_client as _hl
-                _universe = [c.strip().upper() for c in
-                             str(getattr(config, "CROSS_SECTIONAL_UNIVERSE", "") or "").split(",")
-                             if c.strip()]
+                _universe = exchange_coins(str(getattr(config, "CROSS_SECTIONAL_UNIVERSE", "") or "").split(","))
                 _lookback = int(getattr(config, "CROSS_SECTIONAL_LOOKBACK", 24))
                 _topk = int(getattr(config, "CROSS_SECTIONAL_TOP_K", 3))
                 _closes = {}

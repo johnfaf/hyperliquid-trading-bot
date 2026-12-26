@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from collections import deque
 
 from src.core import clock_provider
+from src.core.coin_names import strategy_coins
 
 logger = logging.getLogger(__name__)
 
@@ -116,13 +117,6 @@ class DecisionEngine:
         return params if isinstance(params, dict) else {}
 
     @staticmethod
-    def _extract_coins(params: Dict) -> List[str]:
-        coins = params.get("coins") or params.get("coins_traded") or params.get("coin") or []
-        if isinstance(coins, str):
-            coins = [coins]
-        return [str(coin).upper() for coin in coins if str(coin or "").strip()]
-
-    @staticmethod
     def _normalise_direction(value) -> str:
         direction = str(value or "").strip().lower()
         if direction in {"buy", "long"}:
@@ -189,22 +183,12 @@ class DecisionEngine:
             # Persist parsed version so downstream doesn't re-parse
             s["parameters"] = params
 
-            coins = self._extract_coins(params)
+            coins = strategy_coins(params)
 
             # Fallback 1: extract from trader's current positions in metrics
             if not coins or (coins and coins[0].lower() == "unknown"):
-                metrics = s.get("metrics", {})
-                traded_coins = (
-                    metrics.get("coins")
-                    or metrics.get("coins_traded")
-                    or metrics.get("coin")
-                    or []
-                )
-                if isinstance(traded_coins, str):
-                    traded_coins = [traded_coins]
-                if traded_coins and isinstance(traded_coins, list):
-                    coins = [str(coin).upper() for coin in traded_coins if str(coin or "").strip()]
-                    params["coins"] = coins  # Persist so _compute_composite_score sees it
+                metrics = s.get("metrics")
+                coins = strategy_coins(metrics if isinstance(metrics, dict) else {}) or coins
 
             if not coins or (coins and coins[0].lower() == "unknown"):
                 strategy_type = s.get("strategy_type", s.get("type", ""))
@@ -276,7 +260,9 @@ class DecisionEngine:
             ref = s.get("_coverage_ticket")
             if ref:
                 reason = ("ranked" if ref in execution_refs else "execution_capacity" if ref in qualified_refs
-                          else "portfolio_correlation_cap" if ref in ranked_refs else "below_ranking_threshold")
+                          else "portfolio_correlation_cap" if ref in ranked_refs
+                          else "missing_direction" if s["_decision_side"] not in {"long", "short"}
+                          else "below_ranking_threshold")
                 decision_coverage.resolve(ref, "ranked" if ref in execution_refs else "blocked", reason=reason)
 
         # ─── Aggregate directional analysis (ChatGPT's insight) ───
@@ -348,7 +334,7 @@ class DecisionEngine:
 
         # 3. Diversification bonus — prefer coins we DON'T already have
         params = self._normalise_params(strategy.get("parameters", "{}"))
-        coins = self._extract_coins(params)
+        coins = strategy_coins(params)
         target_coin = coins[0] if coins else "unknown"
 
         # Store for logging
@@ -372,7 +358,14 @@ class DecisionEngine:
         # explicitly says long/short, stay neutral instead of hiding it as long.
         regime_default = self._regime_default_direction(params, regime_data)
 
-        if strategy_type in long_types:
+        # Options flow, Polymarket, whale and model signals say which way they
+        # go themselves, outside the parameters. Without this they counted as
+        # undirected and were never traded, or were ranked the market's way.
+        own_side = self._normalise_direction(strategy.get("side") or strategy.get("direction"))
+
+        if own_side != "neutral":
+            direction = own_side
+        elif strategy_type in long_types:
             direction = "long"
         elif strategy_type in short_types:
             direction = "short"

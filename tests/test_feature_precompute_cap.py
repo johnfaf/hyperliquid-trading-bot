@@ -7,43 +7,18 @@ Each one then reached the journal with no features attached, which
 in turn drove the learning quality auditor's
 ``missing_feature_ratio`` failure (0.49 vs strict 0.15).
 
-These tests pin the new default cap (32) and validate the resolve
-loop's behaviour on a realistic strategy fan-out.
+These tests pin the new default cap (32) and which coins a realistic
+strategy fan-out gets features for.
 """
 from __future__ import annotations
 
 from typing import Dict, List
 
+from src.trading.paper_trader import feature_coins
+
 
 def _resolve_feature_coins(strategies: List[Dict], *, cap: int = 32) -> List[str]:
-    """Mirror the in-loop code at src/trading/paper_trader.py:746 so
-    we can assert on the resolved set without needing a full
-    PaperTrader fixture (which pulls in DB / API surfaces).
-
-    Keep this in sync with the production loop.
-    """
-    _core = {"BTC", "ETH", "SOL"}
-    _extra: set = set()
-    for _strat in strategies or []:
-        _params = _strat.get("parameters", {}) or {}
-        _pre = str(_strat.get("_decision_coin", "") or "").strip().upper()
-        if _pre and _pre != "UNKNOWN":
-            _extra.add(_pre)
-        _coins = (
-            _params.get("coins")
-            or _params.get("coins_traded")
-            or _params.get("coin")
-            or []
-        )
-        if isinstance(_coins, str):
-            _coins = [_coins]
-        for _c in _coins:
-            _cu = str(_c or "").strip().upper()
-            if _cu and _cu != "UNKNOWN":
-                _extra.add(_cu)
-    cap_eff = max(3, int(cap))
-    feature_coins = ["BTC", "ETH", "SOL"] + sorted(_extra - _core)
-    return feature_coins[:cap_eff]
+    return feature_coins(strategies, cap)
 
 
 def _strategy(coin: str) -> Dict:
@@ -147,3 +122,9 @@ def test_unknown_coins_filtered():
 
 def test_no_strategies_returns_core_only():
     assert _resolve_feature_coins([], cap=10) == ["BTC", "ETH", "SOL"]
+
+
+def test_parameters_stored_as_text_and_mixed_case_coins():
+    """Database rows hold the parameters as JSON text; Hyperliquid spells kPEPE with a small k."""
+    strategies = [{"parameters": '{"coins": ["kPEPE", "op"]}'}, {"parameters": "not json", "_decision_coin": "KBONK"}]
+    assert _resolve_feature_coins(strategies, cap=10) == ["BTC", "ETH", "SOL", "OP", "kBONK", "kPEPE"]

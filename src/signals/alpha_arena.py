@@ -33,6 +33,7 @@ import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from src.backtest.simulator import HOUR_MS, Costs, Exits, Limits, Market, Order, simulate
+from src.core.coin_names import exchange_coin
 from src.data import database as db
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal
 
@@ -48,7 +49,7 @@ def _normalize_candle_universe(candles: Optional[Any]) -> Dict[str, List[Dict]]:
         for coin, series in candles.items():
             if not isinstance(series, list) or not series:
                 continue
-            normalized[str(coin).upper()] = series
+            normalized[exchange_coin(coin)] = series
         return normalized
     if isinstance(candles, list) and candles:
         return {"BTC": candles}
@@ -1185,7 +1186,7 @@ class Backtester:
     ) -> TradeSignal:
         params = agent.params
         trade_signal = TradeSignal(
-            coin=str(signal.get("coin", "BTC") or "BTC").upper(),
+            coin=exchange_coin(signal.get("coin") or "BTC"),
             side=SignalSide(signal["side"]),
             confidence=float(signal.get("confidence", 0.5) or 0.5),
             source=SignalSource.ARENA_CHAMPION,

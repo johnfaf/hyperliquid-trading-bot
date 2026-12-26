@@ -21,9 +21,11 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
 from src.core import clock_provider
+from src.core.coin_names import exchange_coin, strategy_coins
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
+from src.data import hourly_inputs
 from src.data import hyperliquid_client as hl
 from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource, RiskParams
 from src.signals.decision_firewall import DecisionFirewall
@@ -45,6 +47,26 @@ from src.signals.risk_policy import RiskPolicyEngine
 import random
 
 logger = logging.getLogger(__name__)
+
+_CORE_COINS = ["BTC", "ETH", "SOL"]
+
+
+def feature_coins(strategies: Optional[List[Dict]], cap: int) -> List[str]:
+    """BTC, ETH and SOL, then the coins these strategies want to trade, at most ``cap`` in all.
+
+    A cap that is too small leaves the late ones in the alphabet (VVV, ZEC) without any features.
+    """
+    wanted = set()
+    for strategy in strategies or []:
+        parameters = strategy.get("parameters") or {}
+        if isinstance(parameters, str):
+            try:
+                parameters = json.loads(parameters)
+            except ValueError:
+                parameters = {}
+        wanted.update(strategy_coins(parameters if isinstance(parameters, dict) else {}))
+        wanted.add(exchange_coin(strategy.get("_decision_coin")))
+    return (_CORE_COINS + sorted(wanted - set(_CORE_COINS) - {"", "UNKNOWN"}))[:max(len(_CORE_COINS), int(cap))]
 
 
 class PaperTrader:
@@ -753,85 +775,15 @@ class PaperTrader:
         mids = hl.get_all_mids() or {}
         self._annotate_open_trades(open_trades, mids)
 
-        # Pre-compute features for the coins this cycle's strategies
-        # actually target -- not a hardcoded BTC/ETH/SOL set. Core coins
-        # are always included (regime / correlation context). Capped so
-        # a large strategy fan-out doesn't hammer the candle API.
-        feature_coins: List[str] = ["BTC", "ETH", "SOL"]
-        try:
-            import json as _json
-            _core = {"BTC", "ETH", "SOL"}
-            _extra: set = set()
-            for _strat in strategies or []:
-                _params = _strat.get("parameters", {})
-                if isinstance(_params, str):
-                    try:
-                        _params = _json.loads(_params)
-                    except (ValueError, TypeError):
-                        _params = {}
-                _pre = str(_strat.get("_decision_coin", "") or "").strip().upper()
-                if _pre and _pre != "UNKNOWN":
-                    _extra.add(_pre)
-                _coins = (
-                    _params.get("coins")
-                    or _params.get("coins_traded")
-                    or _params.get("coin")
-                    or []
-                )
-                if isinstance(_coins, str):
-                    _coins = [_coins]
-                for _c in _coins:
-                    _cu = str(_c or "").strip().upper()
-                    if _cu and _cu != "UNKNOWN":
-                        _extra.add(_cu)
-            # ★ PHASE 5 FIX: previous default 12 was too small for the
-            # bot's ~25 active strategies.  After ``feature_coins[:_cap]``
-            # the alphabetically-first 9 extra coins survived; late-
-            # alphabet coins (VVV, ZEC, ...) were silently cut and any
-            # signal they emitted reached the journal with empty
-            # features.  Production audit found those rows account for
-            # ~35% of decision_outcomes -- the bulk of the auditor's
-            # ``missing_feature_ratio`` failure (0.49 vs strict 0.15).
-            # Bumped default 12 -> 32 so the full active-strategy fan-
-            # out fits.  At a default cycle of 15min that's at most
-            # 32 * (24*60/15) = 3072 candle-snapshot calls/day, still
-            # comfortably under the HL rate budget.
-            _cap = max(3, int(getattr(config, "PAPER_FEATURE_PRECOMPUTE_MAX_COINS", 32)))
-            feature_coins = ["BTC", "ETH", "SOL"] + sorted(_extra - _core)
-            feature_coins = feature_coins[:_cap]
-        except Exception as exc:
-            logger.debug("Feature coin-set resolution failed, using core: %s", exc)
-            feature_coins = ["BTC", "ETH", "SOL"]
-
-        coin_features = {}
+        # The market numbers for every coin this cycle's strategies want to trade.
+        coin_features: Dict[str, Dict[str, Any]] = {}
         if self.feature_engine:
-            try:
-                for coin in feature_coins:
-                    try:
-                        # Fetch candles for feature computation
-                        from src.core.api_manager import get_manager, Priority
-                        payload = {
-                            "type": "candleSnapshot",
-                            "req": {
-                                "coin": coin,
-                                "interval": "1h",
-                                "startTime": int((clock_provider.utc_now().timestamp() - 100 * 3600) * 1000),
-                                "endTime": int(clock_provider.utc_now().timestamp() * 1000),
-                            }
-                        }
-                        raw = get_manager().post(payload=payload, priority=Priority.NORMAL, timeout=10)
-                        if isinstance(raw, list) and len(raw) >= 20:
-                            candles = [{"open": float(c.get("o", 0)), "high": float(c.get("h", 0)),
-                                        "low": float(c.get("l", 0)), "close": float(c.get("c", 0)),
-                                        "volume": float(c.get("v", 0))} for c in raw]
-                            features = self.feature_engine.compute(coin, candles)
-                            coin_features[coin] = features
-                            logger.debug(f"Features {coin}: score={features.overall_score:+.2f}, "
-                                       f"rsi={features.rsi:.0f}, vol={features.volatility:.3f}")
-                    except Exception as e:
-                        logger.debug(f"Feature computation for {coin}: {e}")
-            except Exception as e:
-                logger.debug(f"Feature engine error: {e}")
+            for coin in feature_coins(strategies, config.PAPER_FEATURE_PRECOMPUTE_MAX_COINS):
+                found = hourly_inputs.entry_features(coin, self.feature_engine)
+                if found:
+                    coin_features[coin] = found
+                    logger.debug("Features %s: score=%+.2f, rsi=%.0f, vol=%.3f",
+                                 coin, found["overall_score"], found["rsi"], found["volatility"])
 
         # Build trade signals from strategies
         raw_signals = []
@@ -881,46 +833,22 @@ class PaperTrader:
                 # Enrich with feature engine data
                 coin = signal["coin"]
                 if coin in coin_features:
-                    feat = coin_features[coin]
+                    features = coin_features[coin]
+                    market_score = features["overall_score"]
                     # If features strongly oppose the signal direction, reduce confidence
-                    if signal["side"] == "long" and feat.overall_score < -0.3:
+                    if signal["side"] == "long" and market_score < -0.3:
                         signal["confidence"] *= 0.7
-                        logger.debug(f"Features bearish for long {coin} (score={feat.overall_score:+.2f})")
-                    elif signal["side"] == "short" and feat.overall_score > 0.3:
+                        logger.debug(f"Features bearish for long {coin} (score={market_score:+.2f})")
+                    elif signal["side"] == "short" and market_score > 0.3:
                         signal["confidence"] *= 0.7
-                        logger.debug(f"Features bullish for short {coin} (score={feat.overall_score:+.2f})")
-                    elif (signal["side"] == "long" and feat.overall_score > 0.3) or \
-                         (signal["side"] == "short" and feat.overall_score < -0.3):
+                        logger.debug(f"Features bullish for short {coin} (score={market_score:+.2f})")
+                    elif (signal["side"] == "long" and market_score > 0.3) or \
+                         (signal["side"] == "short" and market_score < -0.3):
                         signal["confidence"] = min(signal["confidence"] * 1.15, 1.0)
                         logger.debug(f"Features confirm {signal['side']} {coin}")
 
-                    # Add feature context to signal.
-                    # NOTE: keys MUST align with
-                    # ``trade_memory.SIMILARITY_FEATURES`` (also used by
-                    # the data-readiness gate). The previous version only
-                    # copied rsi_signal/volume_trend/funding_signal --
-                    # none of which are in SIMILARITY_FEATURES -- so the
-                    # similarity vector and the readiness check saw at
-                    # most 2 usable keys and rejected every signal as
-                    # ``feature_vector_sparse``. The FeatureVector already
-                    # computes all of these; we just have to copy the
-                    # right ones.
-                    signal["features"] = {
-                        "overall_score": feat.overall_score,
-                        "rsi": feat.rsi,
-                        "trend_strength": feat.trend_strength,
-                        "volatility": feat.volatility,
-                        "volume_ratio": feat.volume_ratio,
-                        "momentum_score": feat.momentum_score,
-                        "bollinger_position": feat.bollinger_position,
-                        "funding_rate": feat.funding_rate,
-                        # Signal-derived extras kept for other consumers
-                        # (dashboards, risk policy) -- harmless to the
-                        # similarity/readiness checks.
-                        "rsi_signal": feat.rsi_signal,
-                        "volume_trend": feat.volume_trend,
-                        "funding_signal": feat.funding_signal,
-                    }
+                    # The same keys as trade_memory.SIMILARITY_FEATURES, which the readiness check counts.
+                    signal["features"] = dict(features)
 
                 # Multi-exchange volume confirmation
                 if exchange_agg:
@@ -1752,10 +1680,7 @@ class PaperTrader:
         pre_decided_coin = strategy.get("_decision_coin", "")
 
         # Get target coins from strategy parameters
-        coins = params.get("coins") or params.get("coins_traded") or params.get("coin") or []
-        if isinstance(coins, str):
-            coins = [coins]
-        coins = [str(coin).upper() for coin in coins if str(coin or "").strip()]
+        coins = strategy_coins(params)
 
         if not coins:
             strategy["_decision_skip_reason"] = "missing_asset"

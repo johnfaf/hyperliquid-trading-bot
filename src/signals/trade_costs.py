@@ -17,6 +17,7 @@ import logging
 from typing import Any, Dict, Optional
 
 import config
+from src.core.coin_names import exchange_coin
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def _funding_bps_for_coin(coin: str, *, side: str, holding_hours: float) -> floa
     except Exception as exc:
         logger.debug("trade_costs: asset context fetch failed: %s", exc)
         return 0.0
-    coin_ctx = contexts.get(str(coin or "").upper(), {})
+    coin_ctx = contexts.get(exchange_coin(coin), {})
     try:
         hourly_rate = float(coin_ctx.get("funding", 0.0) or 0.0)
     except (TypeError, ValueError):

@@ -10,6 +10,11 @@ half-data.
 The gate is *coin-keyed*: BTC-level signals pull BTC's data, ETH
 pulls ETH's, etc. Returns a structured payload so logs and dashboards
 can see exactly *which* component was missing.
+
+Candles and features come from the feature store when it has recent ones
+and from the exchange otherwise: the store needs a Postgres mirror and
+only covers the watched coins, so on its own it rejected every signal on
+a plain SQLite install and every signal for an unwatched coin elsewhere.
 """
 from __future__ import annotations
 
@@ -18,6 +23,8 @@ import time
 from typing import Any, Dict, Tuple
 
 import config
+from src.core.coin_names import exchange_coin
+from src.data import hourly_inputs
 
 logger = logging.getLogger(__name__)
 
@@ -45,21 +52,30 @@ def _required_components() -> Tuple[str, ...]:
 
 
 def _check_candles(coin: str) -> Tuple[bool, str]:
-    """Are recent 1h candles in the feature store?
+    """Are recent 1h candles available, stored or from the exchange?
 
-    Failure modes: feature store empty for this coin, last candle too
-    stale (older than 2 hours -> exchange backfill or websocket is
-    broken).
+    Failure modes: neither has enough of them, or the newest one started
+    more than two hours ago (nobody trades this coin, or the exchange
+    itself is not answering properly).
     """
     try:
         from src.data import feature_store
 
         rows = feature_store.get_candles(coin, "1h", limit=6) or []
     except Exception as exc:
-        return False, f"feature_store_error:{exc.__class__.__name__}"
+        logger.debug("data_readiness: stored candles for %s: %s", coin, exc)
+        rows = []
+    if len(rows) >= 4 and hourly_inputs.newest_is_recent(rows):
+        return True, "ok"
+    try:
+        rows = hourly_inputs.exchange_candles(coin)
+    except Exception as exc:
+        return False, f"exchange_error:{exc.__class__.__name__}"
     if len(rows) < 4:
         return False, f"insufficient_candles:{len(rows)}"
-    return True, "ok"
+    if not hourly_inputs.newest_is_recent(rows):
+        return False, "stale_candles"
+    return True, "ok_from_exchange"
 
 
 def _check_funding(coin: str) -> Tuple[bool, str]:
@@ -70,7 +86,7 @@ def _check_funding(coin: str) -> Tuple[bool, str]:
         contexts = get_asset_contexts() or {}
     except Exception as exc:
         return False, f"asset_contexts_error:{exc.__class__.__name__}"
-    ctx = contexts.get(str(coin or "").upper(), {})
+    ctx = contexts.get(exchange_coin(coin), {})
     if "funding" not in ctx:
         return False, "no_funding_field"
     try:
@@ -87,7 +103,7 @@ def _check_oi(coin: str) -> Tuple[bool, str]:
         contexts = get_asset_contexts() or {}
     except Exception:
         return False, "asset_contexts_error"
-    ctx = contexts.get(str(coin or "").upper(), {})
+    ctx = contexts.get(exchange_coin(coin), {})
     if "open_interest" not in ctx:
         return False, "no_oi_field"
     try:
@@ -106,7 +122,7 @@ def _check_spread(coin: str) -> Tuple[bool, str]:
         mids = get_all_mids() or {}
     except Exception as exc:
         return False, f"all_mids_error:{exc.__class__.__name__}"
-    if str(coin or "").upper() not in mids:
+    if exchange_coin(coin) not in mids:
         return False, "no_mid_price"
     return True, "ok"
 
@@ -164,18 +180,38 @@ def _usable_feature_count(features: Any) -> int:
     )
 
 
+def _signal_coin(signal: Any) -> str:
+    coin = getattr(signal, "coin", "") or (signal.get("coin", "") if isinstance(signal, dict) else "")
+    return exchange_coin(coin)
+
+
+def complete_features(signal: Any) -> None:
+    """Attach the market numbers that this signal's own route left out.
+
+    Options, copy, arena and whale signals arrive without any. Computing
+    them here gives every later check, the journal and trade memory the
+    same picture for every route; what a route did attach is kept.
+    """
+    context = getattr(signal, "context", None)
+    if not isinstance(context, dict):
+        return
+    own = context.get("features")
+    if _usable_feature_count(own) >= _min_feature_overlap():
+        return
+    found = hourly_inputs.entry_features(_signal_coin(signal))
+    if found:
+        context["features"] = {**found, **(own if isinstance(own, dict) else {})}
+
+
 def _check_feature_vector(signal: Any) -> Tuple[bool, str]:
     """Is feature data *available* for this decision?
 
     A readiness gate asks "does the data exist?", not "did this specific
-    code path attach it?". So: first check the signal's own context;
-    if that's sparse, fall back to the persisted feature store for the
-    coin. Only reject when no feature data exists anywhere -- which is
-    the genuine "not ready" case (brand-new coin, feature cycle never
-    ran). This is what lets options-flow and non-BTC/ETH/SOL signals
-    through without weakening the gate: the candle features for those
-    coins really do exist in the store, the signal object just didn't
-    carry them.
+    code path attach it?". So: first check the signal's own context
+    (``complete_features`` has filled it from the exchange if it could);
+    if that's sparse, fall back to a recent vector in the feature store.
+    Only reject when no feature data exists anywhere -- which is the
+    genuine "not ready" case (brand-new coin, or nobody trades it).
     """
     min_overlap = _min_feature_overlap()
     context = getattr(signal, "context", None)
@@ -185,9 +221,7 @@ def _check_feature_vector(signal: Any) -> Tuple[bool, str]:
             return True, "ok"
 
     # Fallback: persisted feature store for this coin.
-    coin = str(getattr(signal, "coin", "") or "").upper()
-    if isinstance(signal, dict):
-        coin = coin or str(signal.get("coin", "") or "").upper()
+    coin = _signal_coin(signal)
     if coin:
         try:
             from src.data import feature_store
@@ -195,7 +229,7 @@ def _check_feature_vector(signal: Any) -> Tuple[bool, str]:
         except Exception as exc:
             logger.debug("data_readiness: feature_store lookup failed: %s", exc)
             stored = None
-        if isinstance(stored, dict):
+        if isinstance(stored, dict) and hourly_inputs.is_recent(stored.get("timestamp_ms")):
             # ``timestamp_ms`` is bookkeeping, not a feature.
             usable = sum(
                 1 for k, v in stored.items()
@@ -240,9 +274,7 @@ def assess_signal_readiness(signal: Any) -> Dict[str, Any]:
         }
     """
     required = list(_required_components())
-    coin = str(getattr(signal, "coin", "") or "").upper()
-    if isinstance(signal, dict):
-        coin = coin or str(signal.get("coin", "") or "").upper()
+    coin = _signal_coin(signal)
 
     details: Dict[str, str] = {}
     missing = []
@@ -274,6 +306,7 @@ def is_signal_data_ready(signal: Any) -> Tuple[bool, str]:
     """Convenience boolean wrapper for the firewall."""
     if not bool(getattr(config, "DATA_READINESS_GATE_ENABLED", True)):
         return True, "gate_disabled"
+    complete_features(signal)
     payload = assess_signal_readiness(signal)
     if payload["ready"]:
         return True, "ok"

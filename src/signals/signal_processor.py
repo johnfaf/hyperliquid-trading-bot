@@ -20,6 +20,8 @@ import logging
 from typing import Dict, List, Optional, Tuple
 from collections import defaultdict
 
+from src.core.coin_names import strategy_coins
+
 logger = logging.getLogger(__name__)
 
 
@@ -70,13 +72,6 @@ class SignalProcessor:
         if direction in {"sell", "short"}:
             return "short"
         return "neutral"
-
-    @staticmethod
-    def _extract_coins(params: Dict) -> List[str]:
-        coins = params.get("coins") or params.get("coins_traded") or params.get("coin") or []
-        if isinstance(coins, str):
-            coins = [coins]
-        return [str(coin).upper() for coin in coins if str(coin or "").strip()]
 
     def process(self, strategies: List[Dict],
                 regime_data: Optional[Dict] = None) -> List[Dict]:
@@ -233,7 +228,7 @@ class SignalProcessor:
                 except (json.JSONDecodeError, TypeError):
                     params = {}
 
-            coins = self._extract_coins(params)
+            coins = strategy_coins(params)
             coin_key = coins[0] if coins else "any"
 
             # CANONICAL KEY: (coin, direction) — ignore strategy_type
@@ -347,7 +342,7 @@ class SignalProcessor:
                 except (json.JSONDecodeError, TypeError):
                     params = {}
 
-            coins = self._extract_coins(params)
+            coins = strategy_coins(params)
 
             primary_coin = coins[0] if coins else None
             if primary_coin:

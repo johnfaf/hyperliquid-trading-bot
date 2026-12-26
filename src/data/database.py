@@ -25,6 +25,7 @@ from typing import Dict, Optional
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
+from src.core.coin_names import PER_THOUSAND
 from src.core.env_utils import safe_env_float
 
 logger = logging.getLogger(__name__)
@@ -1321,14 +1322,11 @@ def _normalize_coin_value(coin) -> str:
     return str(coin or "").strip().upper()
 
 
-_MIXED_CASE_COINS = ("kPEPE", "kSHIB", "kBONK", "kLUNC", "kFLOKI", "kDOGS", "kNEIRO")
-
-
 def _restore_coin_spelling() -> None:
     """Older open paper trades hold these names in capitals.  No price exists under that name, so
     their stop, target and exits could never work."""
     with get_connection() as conn:
-        for coin in _MIXED_CASE_COINS:
+        for coin in PER_THOUSAND:
             fixed = conn.execute("UPDATE paper_trades SET coin = ? WHERE coin = ? AND status = 'open'",
                                  (coin, coin.upper())).rowcount
             if fixed > 0:

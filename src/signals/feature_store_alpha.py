@@ -45,6 +45,7 @@ except ImportError:
     log_loss = None
     TimeSeriesSplit = None
 
+from src.core.coin_names import exchange_coin, exchange_coins
 from src.data import feature_store as fs
 
 logger = logging.getLogger(__name__)
@@ -890,7 +891,7 @@ class FeatureStoreAlphaPipeline:
         if not members:
             return None
 
-        coin = str(coin or "").upper().strip()
+        coin = exchange_coin(coin)
         if not coin:
             return None
 
@@ -951,7 +952,7 @@ class FeatureStoreAlphaPipeline:
         try:
             from src.core.cycles.feature_cycle import _get_watched_coins
 
-            candidates = [c.upper() for c in _get_watched_coins()]
+            candidates = _get_watched_coins()
         except Exception:
             candidates = []
 
@@ -970,7 +971,7 @@ class FeatureStoreAlphaPipeline:
                         """,
                         (self.timeframe, self.max_prediction_coins * 3),
                     )
-                    candidates = [str(row["coin"]).upper() for row in cur.fetchall()]
+                    candidates = exchange_coins(row["coin"] for row in cur.fetchall())
                 except Exception:
                     candidates = []
                 finally:

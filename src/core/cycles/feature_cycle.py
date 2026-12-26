@@ -16,6 +16,7 @@ import time
 from typing import List, Optional
 
 import config
+from src.core.coin_names import exchange_coin, exchange_coins
 from src.data import feature_store as fs
 
 logger = logging.getLogger(__name__)
@@ -66,9 +67,7 @@ def _get_watched_coins(container=None) -> List[str]:
     override = getattr(config, "FEATURE_STORE_COINS", "").strip()
     if override:
         # Explicit operator pin: highest priority.
-        active_coins.update(
-            c.strip().upper() for c in override.split(",") if c.strip()
-        )
+        active_coins.update(exchange_coins(override.split(",")))
 
     # Always watch BTC + ETH (needed for cross-asset features).
     active_coins.update({"BTC", "ETH"})
@@ -83,7 +82,7 @@ def _get_watched_coins(container=None) -> List[str]:
             for r in rows:
                 coin = r["coin"] if isinstance(r, dict) else r[0]
                 if coin:
-                    active_coins.add(str(coin).strip().upper())
+                    active_coins.add(exchange_coin(coin))
     except Exception:
         pass
 
@@ -98,7 +97,7 @@ def _get_watched_coins(container=None) -> List[str]:
                     coin = pos.get("coin") or pos.get("symbol") or ""
                 else:
                     coin = getattr(pos, "coin", "") or getattr(pos, "symbol", "")
-                coin = str(coin or "").upper().strip()
+                coin = exchange_coin(coin)
                 if coin:
                     active_coins.add(coin)
         except Exception as exc:
@@ -146,7 +145,7 @@ def _get_watched_coins(container=None) -> List[str]:
                     for r in rows:
                         c = r["coin"] if isinstance(r, dict) else r[0]
                         if c:
-                            candidate_coins.add(str(c).strip().upper())
+                            candidate_coins.add(exchange_coin(c))
     except Exception:
         pass
 
@@ -182,7 +181,7 @@ def _get_watched_coins(container=None) -> List[str]:
                     for r in rows:
                         c = r["coin"] if isinstance(r, dict) else r[0]
                         if c:
-                            candidate_coins.add(str(c).strip().upper())
+                            candidate_coins.add(exchange_coin(c))
     except Exception:
         pass
 
@@ -201,13 +200,13 @@ def _get_watched_coins(container=None) -> List[str]:
             if all_coins:
                 target_total = min(_BOOTSTRAP_TOP_COINS, _MAX_COINS)
                 for c in all_coins:
-                    coin_upper = c.upper()
+                    coin = exchange_coin(c)
                     # Skip coins already counted in higher tiers.
-                    if coin_upper in known or coin_upper in bootstrap_coins:
+                    if coin in known or coin in bootstrap_coins:
                         continue
                     if total_so_far + len(bootstrap_coins) >= target_total:
                         break
-                    bootstrap_coins.add(coin_upper)
+                    bootstrap_coins.add(coin)
         except Exception:
             pass
 

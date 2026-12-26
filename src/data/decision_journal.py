@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 import config
+from src.core.coin_names import exchange_coin
 from src.learning.policy_registry import CHAMPION_POLICY_ID
 
 logger = logging.getLogger(__name__)
@@ -375,7 +376,7 @@ def _decision_reason_metadata(
     rejection_reason: Optional[str],
 ) -> Dict[str, Any]:
     """Compact "why did we enter/pass/reject?" payload for later replay."""
-    coin = str(getattr(signal, "coin", raw.get("coin", "")) or "").upper()
+    coin = exchange_coin(getattr(signal, "coin", raw.get("coin", "")))
     regime_payload = regime_data if isinstance(regime_data, dict) else context.get("regime_data")
     regime_payload = regime_payload if isinstance(regime_payload, dict) else {}
     per_coin = regime_payload.get("per_coin", {}) if isinstance(regime_payload.get("per_coin"), dict) else {}
@@ -1079,7 +1080,7 @@ def _summarize_decision_rows(rows: list, *, window_hours: float) -> Dict[str, An
             reasons[key] += 1
             src = str(row.get("source") or "unknown").strip().lower()
             by_source[src] += 1
-            coin = str(row.get("coin") or "?").strip().upper()
+            coin = exchange_coin(row.get("coin") or "?")
             by_coin[coin] += 1
         else:
             other += 1
