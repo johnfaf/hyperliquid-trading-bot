@@ -1,0 +1,132 @@
+"""A decent signal of every route must end as a paper trade with the settings the bot starts with.
+
+Each gate has its own tests, and all of them passed while the bot turned down everything it saw.
+"""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import config
+from src.backtest.replay.clock import ReplayClock
+from src.core import api_manager, clock_provider
+from src.core.cycles import trading_cycle as cycle
+from src.data import database as db
+from src.data import hyperliquid_client
+from src.data.hourly_inputs import HOUR_MS
+from src.signals.agent_scoring import AgentScorer
+from src.signals.decision_firewall import DecisionFirewall
+from src.trading.copy_trader import CopyTrader
+from src.trading.paper_risk import PaperEntryBlocked
+from src.trading.paper_trader import PaperTrader
+
+NOW = 1_800_000_000_000 // HOUR_MS * HOUR_MS + 1_234_567
+COINS = ("BTC", "ETH", "kPEPE")
+CALM = {"overall_regime": "trending_up", "overall_confidence": 0.6, "strategy_guidance": {}}
+
+
+class Exchange:
+    """Answers like Hyperliquid's public address, with a market that rises a little every hour."""
+
+    def post(self, payload, **_kwargs):
+        kind = payload["type"]
+        if kind == "candleSnapshot":
+            last = NOW // HOUR_MS
+            rows = []
+            for back in range(100, -1, -1):
+                close = 100 * 1.0005 ** (100 - back) * (1.001 if back % 3 else 0.998)
+                rows.append({"t": (last - back) * HOUR_MS, "T": (last - back + 1) * HOUR_MS - 1, "i": "1h",
+                             "s": payload["req"]["coin"], "o": str(close * 0.999), "h": str(close * 1.004),
+                             "l": str(close * 0.996), "c": str(close), "v": "500000", "n": 900})
+            return rows
+        if kind == "metaAndAssetCtxs":
+            return [{"universe": [{"name": coin, "maxLeverage": 20, "szDecimals": 2} for coin in COINS]},
+                    [{"funding": "0.0000125", "openInterest": "1000000", "markPx": "105", "midPx": "105",
+                      "oraclePx": "105", "prevDayPx": "104", "dayNtlVlm": "900000000"} for _ in COINS]]
+        if kind == "allMids":
+            return {coin: "105" for coin in COINS}
+        if kind == "l2Book":
+            return {"coin": payload["coin"], "time": NOW, "levels": [
+                [{"px": str(105 - 0.01 * i), "sz": "5000", "n": 9} for i in range(1, 11)],
+                [{"px": str(105 + 0.01 * i), "sz": "5000", "n": 9} for i in range(1, 11)]]}
+        return None
+
+
+@pytest.fixture
+def bot(monkeypatch):
+    db.init_db()
+    db.init_paper_account(10_000.0)
+    monkeypatch.setattr(api_manager, "_manager", Exchange())
+    monkeypatch.setattr(hyperliquid_client, "_post", lambda payload, *a, **k: Exchange().post(payload))
+    monkeypatch.setattr(cycle, "is_live_trading_active", lambda _container: False)
+    before = clock_provider.install(ReplayClock(start_ts_ms=NOW, label="signal-path"))
+    scorer = AgentScorer()
+    firewall = DecisionFirewall({"enable_predictive_derisk": False})
+    parts = {"firewall": firewall, "agent_scorer": scorer}
+    yield SimpleNamespace(
+        **parts, live_trader=None, kelly_sizer=None, arena=None, exchange_agg=None,
+        paper_trader=PaperTrader(**parts), copy_trader=CopyTrader(**parts),
+        options_scanner=SimpleNamespace(top_convictions=[{
+            "ticker": "ETH", "direction": "BULLISH", "net_flow": 40_000_000.0, "total_prints": 9,
+            "conviction_pct": 85.0}]),
+    )
+    clock_provider.restore(before)
+
+
+def strategy(bot):
+    bot.paper_trader.execute_strategy_signals([{
+        "id": None, "name": "a breakout", "strategy_type": "breakout", "current_score": 0.7, "side": "long",
+        "parameters": {"coins": ["BTC"], "avg_leverage": 2},
+    }], regime_data=dict(CALM))
+
+
+def copied_wallet(bot):
+    bot.copy_trader.execute_copy_signals([{
+        "type": "copy_open", "coin": "kPEPE", "side": "long", "price": 105.0, "leverage": 3, "confidence": 0.7,
+        "source_trader": "0x" + "5e" * 20,
+    }], regime_data=dict(CALM))
+
+
+def options(bot):
+    cycle._execute_options_flow_trades(bot, dict(CALM))
+
+
+def verdicts():
+    with db.get_connection() as conn:
+        return [(row["source"], row["final_status"], row["rejection_reason"]) for row in conn.execute(
+            "SELECT source, final_status, rejection_reason FROM decision_snapshots ORDER BY created_at")]
+
+
+@pytest.mark.parametrize("route, coin", [(strategy, "BTC"), (copied_wallet, "kPEPE"), (options, "ETH")])
+def test_a_decent_signal_becomes_a_paper_trade(bot, route, coin):
+    route(bot)
+    trades = db.get_open_paper_trades()
+    assert [t["coin"] for t in trades] == [coin], verdicts()
+    trade = trades[0]
+    assert trade["side"] == "long" and trade["stop_loss"] < trade["entry_price"] < trade["take_profit"]
+    planned = (trade["entry_price"] - trade["stop_loss"]) * trade["size"]
+    assert 0 < planned <= 10_000 * config.PAPER_MAX_PLANNED_STOP_LOSS_PCT * 1.001
+    meta = trade["metadata"] if isinstance(trade["metadata"], dict) else json.loads(trade["metadata"])
+    assert meta["source_key"]
+
+
+@pytest.mark.parametrize("route", [strategy, copied_wallet, options])
+def test_what_did_not_open_holds_nothing_back(bot, monkeypatch, route):
+    """The firewall counted its own yes as a trade: 15 minutes of "traded" for the coin, a place less for the source."""
+    real = db.open_paper_trade
+
+    def refuse(*_args, **_kwargs):
+        raise PaperEntryBlocked("watch_conflict", "not now")
+
+    for name in ("src.trading.paper_trader.db", "src.trading.copy_trader.db", "src.core.cycles.trading_cycle.db"):
+        monkeypatch.setattr(f"{name}.open_paper_trade", refuse)
+    before = dict(bot.firewall._source_signal_counts)
+    route(bot)
+    assert db.get_open_paper_trades() == []
+    assert verdicts()[-1][2] == "watch_conflict: not now"
+    assert {k: v for k, v in bot.firewall._source_signal_counts.items() if v} == before
+    monkeypatch.setattr(db, "open_paper_trade", real)
+    route(bot)
+    assert len(db.get_open_paper_trades()) == 1, verdicts()

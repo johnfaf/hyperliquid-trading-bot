@@ -132,7 +132,7 @@ def test_a_guard_that_stops_a_copy_is_named(copy_trader, monkeypatch):
         reason, = conn.execute(
             "SELECT s.rejection_reason FROM decision_snapshots s JOIN decision_outcomes o USING (decision_id)"
             " WHERE o.final_status = 'paper_open_failed'").fetchone()
-    assert reason == "portfolio_equity_risk"
+    assert reason == "portfolio_equity_risk: paper portfolio risk: daily_equity_loss_limit"
 
 
 def test_strategy_entry_persists_capped_size_without_changing_stop(copy_trader, monkeypatch):

@@ -445,7 +445,6 @@ class DecisionFirewall:
             "rejected_ev_gate": 0,
             # signal #3: confluence gate (min independent confirmations).
             "rejected_confluence": 0,
-            # ★ AUDIT FIX (2026-05-26): per-coin-side blocklist counter.
             "rejected_coin_side_blocklist": 0,
             # LOW-FIX LOW-1: count audit-log write failures so ops can detect
             # when the audit trail is silently broken (DB full, locked, etc.)
@@ -2072,6 +2071,19 @@ class DecisionFirewall:
                 require_live_balance=require_live_balance,
             )
 
+    def _release(self, signal: TradeSignal) -> None:
+        with self._lock:
+            held = signal.__dict__.pop("_approval", None)
+            if held is None:
+                return
+            coin, side, at, coin_before, side_before, source_key = held
+            if self._recent_trades.get(coin) == at:
+                self._recent_trades[coin] = coin_before
+            if self._recent_side_trades.get((coin, side)) == at:
+                self._recent_side_trades[(coin, side)] = side_before
+            if source_key and self._source_signal_counts.get(source_key, 0) > 0:
+                self._source_signal_counts[source_key] -= 1
+
     def _validate_locked(self, signal: TradeSignal, regime_data: Optional[Dict] = None,
                          open_positions: Optional[List[Dict]] = None,
                          ignore_position_limit: bool = False,
@@ -2197,14 +2209,7 @@ class DecisionFirewall:
         except Exception:
             pass
 
-        # 1a. ★ AUDIT FIX (2026-05-26): per-coin-side blocklist for
-        # empirically lost-on combinations.  Production wallet history
-        # 2026-04-05 -> 2026-05-26 showed HYPE long was 0/6 wins,
-        # -$2.89 net -- a hard-to-shake pattern that the source
-        # allocator's per-source tracking can't catch when the same
-        # coin/side comes through multiple source keys.  Blocklist is
-        # comma-separated COIN:SIDE pairs from
-        # ``PER_COIN_SIDE_BLOCKLIST`` env (default ``HYPE:long``).
+        # 1a. Coins the owner does not want on one side (PER_COIN_SIDE_BLOCKLIST, empty by default).
         try:
             import config as _bl_cfg
             raw_blocklist = str(
@@ -2735,6 +2740,8 @@ class DecisionFirewall:
         # All checks passed
         if not dry_run:
             self.stats["passed"] += 1
+            signal._approval = (signal.coin, side_value, now, last_trade_ts, last_same_side_ts,
+                                source_key if effective_source_cap > 0 else None)
             self._recent_trades[signal.coin] = now
             self._recent_side_trades[(signal.coin, side_value)] = now
             if effective_source_cap > 0:
@@ -2876,3 +2883,9 @@ class DecisionFirewall:
             "market_side_guard_enabled": bool(self.market_side_guard_enabled),
             "market_side_guard_min_confidence": float(self.market_side_guard_min_confidence),
         }
+
+
+def release(firewall, signal) -> None:
+    """The approved signal did not become a position: it must not hold back the next one of its coin or source."""
+    if isinstance(firewall, DecisionFirewall) and isinstance(signal, TradeSignal):
+        firewall._release(signal)

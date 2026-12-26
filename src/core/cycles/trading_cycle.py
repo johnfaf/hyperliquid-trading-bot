@@ -19,7 +19,7 @@ from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
 from src.data.options_flow import flow_confidence
-from src.signals.decision_firewall import DecisionFirewall
+from src.signals.decision_firewall import DecisionFirewall, release
 from src.trading.paper_risk import PaperEntryBlocked
 from src.trading.trade_decision_memory import entry_memory
 from src.core.live_execution import (
@@ -1389,6 +1389,16 @@ def _admit_direct_entry(container, signal, regime_data, ref):
     return balance
 
 
+def _direct_entry_refused(container, signal, ref, stage, blocked):
+    """The firewall said yes, the paper account no: keep the reason and give the approval back."""
+    release(container.firewall, signal)
+    decision_coverage.resolve(ref, "blocked", reason=blocked.code, context={"stage": stage})
+    decision_journal.finalize_decision(
+        decision_journal.resolve_decision_id(signal), final_status="risk_rejected", stage=stage,
+        reason=blocked.reason, confidence=signal.confidence, firewall_decision="approved",
+    )
+
+
 def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
     """All direct routes execute the approved size, leverage and stop budget."""
     from src.trading.paper_risk import size_for_planned_stop
@@ -1407,7 +1417,7 @@ def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
             size=proposed_size, leverage=signal.leverage, execution_role="taker",
         )
     except PaperEntryBlocked as exc:
-        decision_coverage.resolve(ref, "blocked", reason=exc.code, context={"stage": "planned_stop"})
+        _direct_entry_refused(container, signal, ref, "planned_stop", exc)
         return None
     source_key = DecisionFirewall._source_key(signal)
     scorer = getattr(container, "agent_scorer", None)
@@ -1426,7 +1436,7 @@ def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
                       "risk_policy": dict((signal.context or {}).get("risk_policy", {}) or {})},
         )
     except PaperEntryBlocked as exc:
-        decision_coverage.resolve(ref, "blocked", reason=exc.code, context={"stage": "paper_admission"})
+        _direct_entry_refused(container, signal, ref, "paper_admission", exc)
         return None
 
 

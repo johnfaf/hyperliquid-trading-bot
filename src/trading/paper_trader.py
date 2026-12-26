@@ -29,7 +29,7 @@ from src.data import decision_coverage
 from src.data import hourly_inputs
 from src.data import hyperliquid_client as hl
 from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource, RiskParams
-from src.signals.decision_firewall import DecisionFirewall
+from src.signals.decision_firewall import DecisionFirewall, release
 from src.signals.agent_scoring import AgentScorer
 from src.analysis.features import FeatureEngine
 from src.signals.kelly_sizing import KellySizer
@@ -150,6 +150,8 @@ class PaperTrader:
         firewall_decision: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
+        """This signal ends here without a position."""
+        release(self.firewall, trade_signal)
         decision_id = self._decision_id_for_signal(trade_signal, sig)
         if not decision_id:
             return
@@ -1535,6 +1537,7 @@ class PaperTrader:
                 rotation=decision_reason,
             )
             if not decision_coverage.entry_allowed():
+                release(self.firewall, trade_signal)
                 continue
 
             if victim and config.PAPER_WATCH_ENABLED:
@@ -2055,7 +2058,7 @@ class PaperTrader:
                 },
             }
         except PaperEntryBlocked as exc:
-            signal["risk_rejection"] = str(exc)
+            signal["risk_rejection"] = exc.reason
             logger.info("Paper entry blocked: %s", exc.code)
             return None
         except Exception as e:

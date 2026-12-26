@@ -27,7 +27,7 @@ from src.analysis.trade_analytics import evaluate_side_source_policy, evaluate_s
 from src.backtest.copy_risk_replay import STAGE as COPY_RISK_SNAPSHOT, code_digest as copy_risk_code
 from src.backtest.research_counterfactual import HOUR, SYMBOLS as COPY_RESEARCH_COINS
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal, signal_from_copy_trade
-from src.signals.decision_firewall import DecisionFirewall
+from src.signals.decision_firewall import DecisionFirewall, release
 from src.signals.agent_scoring import AgentScorer
 from src.signals.kelly_sizing import KellySizer
 from src.trading.trade_memory import TradeMemory
@@ -1083,9 +1083,10 @@ class CopyTrader:
 
         return signal
 
-    @staticmethod
-    def _journal_entry_result(signal: TradeSignal, stage: str, status: str, reason: str,
+    def _journal_entry_result(self, signal: TradeSignal, stage: str, status: str, reason: str,
                               firewall_decision: Optional[str] = None) -> None:
+        """This signal ends here without a position."""
+        release(self.firewall, signal)
         decision_id = decision_journal.resolve_decision_id(signal)
         if decision_journal.finalize_decision(
             decision_id, final_status=status, stage=stage, reason=reason,
@@ -1544,6 +1545,7 @@ class CopyTrader:
 
             closed_trade = None
             if not decision_coverage.entry_allowed():
+                release(self.firewall, trade_signal)
                 continue
             if victim:
                 victim_mid = mids.get(victim["coin"])
@@ -1818,7 +1820,7 @@ class CopyTrader:
                 "metadata": metadata,
             }
         except PaperEntryBlocked as exc:
-            signal["_open_failure_reason"] = exc.code
+            signal["_open_failure_reason"] = exc.reason
             logger.info("Copy trade %s %s not opened: %s", side_norm, signal["coin"], exc)
             return None
         except Exception as e:

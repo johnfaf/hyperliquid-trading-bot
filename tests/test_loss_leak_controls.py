@@ -20,9 +20,10 @@ This PR adds:
     stop-loss check is suppressed during the first N seconds of a
     position's life.  Take-profit, time-limit, break-even/trailing
     updates are unaffected.
-  * ``PER_COIN_SIDE_BLOCKLIST`` (default ``HYPE:long``) in the
-    decision firewall -- comma-separated COIN:SIDE pairs that get
-    hard-rejected before any other gate runs.
+  * ``PER_COIN_SIDE_BLOCKLIST`` (empty by default; until December 2026
+    ``HYPE:long``, which rested on six trades) in the decision firewall --
+    comma-separated COIN:SIDE pairs that get hard-rejected before any other
+    gate runs.
 """
 from __future__ import annotations
 

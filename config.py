@@ -469,15 +469,10 @@ PAPER_TRADING_STOP_LOSS_PCT = float(os.environ.get("PAPER_TRADING_STOP_LOSS_PCT"
 # unaffected -- this guard ONLY suppresses the SL CLOSE check.
 # Set to 0 to restore legacy fire-immediately behaviour.
 SL_MIN_HOLD_SECONDS = int(os.environ.get("SL_MIN_HOLD_SECONDS", 600))
-# ★ AUDIT FIX (2026-05-26): per-coin-side blocklist for sources the
-# bot has empirically lost on.  Production analysis: HYPE long had
-# 0/6 wins, -$2.89 net.  Comma-separated ``COIN:SIDE`` pairs
-# (case-insensitive).  Defaults catch the worst empirical losers
-# from the 2026-04-05 -> 2026-05-26 wallet history.  Set to empty
-# string to disable.
-PER_COIN_SIDE_BLOCKLIST = os.environ.get(
-    "PER_COIN_SIDE_BLOCKLIST", "HYPE:long",
-).strip()
+# Coins you never want on one side, as COIN:SIDE pairs with commas between them ("HYPE:long").  Empty = none.
+# HYPE longs stood here from May to December 2026 because of six losing trades (-$2.89).  From June to December
+# they did better than longs in BTC, ETH, SOL, XRP and DOGE, so six trades had said nothing.
+PER_COIN_SIDE_BLOCKLIST = os.environ.get("PER_COIN_SIDE_BLOCKLIST", "").strip()
 PAPER_TRADING_TAKE_PROFIT_MULTIPLE = float(
     os.environ.get("PAPER_TRADING_TAKE_PROFIT_MULTIPLE", 2.5)
 )

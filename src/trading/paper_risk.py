@@ -11,6 +11,11 @@ class PaperEntryBlocked(ValueError):
         super().__init__(message)
         self.code = code
 
+    @property
+    def reason(self) -> str:
+        """For the journal, which sums up what stands before the colon."""
+        return f"{self.code}: {self}"
+
 
 def size_for_planned_stop(
     *, balance: float, side: str, entry: float, stop: float, size: float,
