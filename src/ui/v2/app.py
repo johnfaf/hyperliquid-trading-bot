@@ -1,17 +1,8 @@
-"""FastAPI app factory + uvicorn launcher for the v2 dashboard.
+"""The dashboard's app, and the thread it runs in beside the bot.
 
-The app is split across small routers under :mod:`src.ui.v2.routers`.
-Templates live in :file:`src/ui/v2/templates`. Static assets in
-:file:`src/ui/v2/static`; Tailwind is compiled locally so tab changes do
-not trigger browser-side CSS generation.
+Every module in :mod:`src.ui.v2.routers` holds the pages of one subject.  To run it alone:
 
-To launch standalone:
-
-    python -m uvicorn src.ui.v2.app:create_app --factory --host 0.0.0.0 --port 8081
-
-In production the bot's boot sequence calls :func:`start_server`
-which runs uvicorn on a thread so the trading cycle continues to
-own the main thread.
+    python -m uvicorn src.ui.v2.app:create_app --factory --port 8080
 """
 from __future__ import annotations
 
@@ -94,7 +85,7 @@ def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
     _configure_stdio_encoding()
     invalidate_dashboard_cache()
     app = FastAPI(
-        title="Hyperliquid Trading Bot — Dashboard v2",
+        title="Hyperliquid Trading Bot",
         docs_url="/api/docs" if _docs_enabled() else None,
         redoc_url=None,
         lifespan=_lifespan,
@@ -198,66 +189,24 @@ def _slow_request_threshold_ms() -> float:
         return 500.0
 
 
-def start_server(
-    *,
-    host: Optional[str] = None,
-    port: Optional[int] = None,
-    log_level: str = "info",
-    daemon: bool = True,
-) -> threading.Thread:
-    """Run uvicorn in a background thread.
-
-    Returns the launcher thread so callers can join it on shutdown.
-    The dashboard owns no critical state -- if it crashes, trading
-    continues. We log the exception and exit the thread rather than
-    propagate.
-    """
+def start_server() -> threading.Thread:
+    """Run the dashboard in a thread of its own.  If it stops, trading goes on."""
     import uvicorn
 
-    bind_host = host or os.environ.get("DASHBOARD_V2_HOST", "127.0.0.1")
-    bind_port = int(port or os.environ.get("DASHBOARD_V2_PORT", "8081"))
-
-    _configure_stdio_encoding()
-    app = create_app()
-    # Tell uvicorn to mute its WebSocket lifecycle "INFO: connection open"
-    # writes -- on Railway those go to stderr and get misclassified as
-    # ERROR by the log shipper, polluting error dashboards. We only want
-    # warnings+ from uvicorn itself; access logs are off, app logs flow
-    # through the standard logger configured upstream.
-    quiet_loggers = {
-        "uvicorn": {"level": "WARNING"},
-        "uvicorn.error": {"level": "WARNING"},
-        "uvicorn.access": {"level": "WARNING"},
-    }
-    log_config = {
-        "version": 1,
-        "disable_existing_loggers": False,
-        "formatters": {
-            "default": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"},
-        },
-        "handlers": {
-            "default": {
-                "class": "logging.StreamHandler",
-                "stream": "ext://sys.stdout",
-                "formatter": "default",
-            },
-        },
-        "loggers": {
-            name: {"handlers": ["default"], "level": cfg["level"], "propagate": False}
-            for name, cfg in quiet_loggers.items()
-        },
-        "root": {"handlers": ["default"], "level": "INFO"},
-    }
+    host = os.environ.get("DASHBOARD_HOST", "").strip() or "127.0.0.1"
+    port = int(os.environ.get("PORT", "").strip() or 8080)
     config = uvicorn.Config(
-        app,
-        host=bind_host,
-        port=bind_port,
-        log_level=log_level,
+        create_app(),
+        host=host,
+        port=port,
+        # The log is the bot's own.  A log_config here would replace its handlers: no log file any more, and
+        # keys no longer blanked out.
+        log_config=None,
+        log_level="warning",
         access_log=False,
         proxy_headers=True,
         forwarded_allow_ips=os.environ.get("DASHBOARD_PROXY_TRUSTED_PEERS", "127.0.0.1,::1"),
         loop="asyncio",
-        log_config=log_config,
     )
     server = uvicorn.Server(config)
 
@@ -265,11 +214,9 @@ def start_server(
         try:
             server.run()
         except Exception as exc:  # pragma: no cover - defensive
-            logger.error("v2 dashboard server crashed: %s", exc)
+            logger.error("The dashboard stopped: %s", exc)
 
-    thread = threading.Thread(
-        target=_run, name="dashboard-v2", daemon=daemon
-    )
+    thread = threading.Thread(target=_run, name="dashboard", daemon=True)
     thread.start()
-    logger.info("Dashboard v2 listening on http://%s:%d", bind_host, bind_port)
+    logger.info("Dashboard on http://%s:%d", host, port)
     return thread

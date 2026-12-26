@@ -429,16 +429,36 @@ def test_calibration_unavailable_when_component_not_set(monkeypatch, tmp_path, o
     assert r.json()["error"] == "calibration_unavailable"
 
 
-def test_subsystem_registry_imports_cleanly():
-    """Regression for the missing-``import os`` bug.
+def test_starting_the_dashboard_leaves_the_log_alone(monkeypatch):
+    """It used to take away the log file and the blanking of keys, five seconds after every start."""
+    import logging
 
-    The v2 dashboard wiring lives in src.core.subsystem_registry. Even
-    when v2 is disabled, simply importing the module must succeed --
-    last week a typo there crash-looped every boot.
-    """
-    import importlib
-    mod = importlib.import_module("src.core.subsystem_registry")
-    assert hasattr(mod, "boot_subsystems") or hasattr(mod, "BootContext") or mod is not None
+    import uvicorn
+    from src.ui.v2 import start_server
+
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self: None)
+    root = logging.getLogger()
+    own = logging.NullHandler()
+    root.addHandler(own)
+    try:
+        before = list(root.handlers), root.level
+        start_server().join(5)
+        assert (list(root.handlers), root.level) == before
+    finally:
+        root.removeHandler(own)
+
+
+def test_the_bot_starts_the_dashboard_only_with_the_full_set_of_parts(monkeypatch):
+    from src.core import subsystem_registry as registry
+    from src.ui import v2
+
+    started = []
+    monkeypatch.setattr(v2, "start_server", lambda: started.append(True))
+    monkeypatch.setattr("src.data.hyperliquid_client.start_websocket", lambda **_: None)
+    registry.build_subsystems(registry.SubsystemHealthRegistry(), {"database"})
+    assert started == []
+    registry.build_subsystems(registry.SubsystemHealthRegistry(), {"database", "dashboard"})
+    assert started == [True]
 
 
 def test_positions_endpoint_no_live_trader(client):

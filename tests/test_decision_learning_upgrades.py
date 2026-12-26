@@ -2,7 +2,6 @@ import contextlib
 import json
 import sqlite3
 
-from src.backtest.stress_test import DecisionStressTestEngine
 from src.data import database as db
 from src.data import decision_journal
 from src.data.historical_market_data import store_funding_points, store_open_interest_points
@@ -256,7 +255,7 @@ def test_forward_labels_use_sl_tp_path_not_only_horizon_close(monkeypatch):
     assert labels["missed_profit_usd"] == 0.0
 
 
-def test_conservative_calibrator_and_decision_stress_persist(monkeypatch):
+def test_conservative_calibrator_persists(monkeypatch):
     conn = _memory_db(monkeypatch)
     examples = [
         LearningExample(
@@ -284,21 +283,6 @@ def test_conservative_calibrator_and_decision_stress_persist(monkeypatch):
     assert result.global_stats["win_rate"] > 0.7
     assert result.source_stats["strategy:momentum|long"]["action"] == "eligible_small_boost"
     assert conn.execute("SELECT COUNT(*) AS n FROM learning_decision_calibrators").fetchone()["n"] == 1
-
-    row = {
-        "decision_id": "d1",
-        "side": "long",
-        "action_taken": 1,
-        "outcome_pnl": 2.0,
-        "outcome_return_pct": 0.01,
-        "hold_minutes": 60.0,
-        "decision_metadata": json.dumps({"proposed_size_usd": 50.0, "proposed_leverage": 3.0}),
-    }
-    report = DecisionStressTestEngine(initial_balance=1000.0).run([row], scenarios=["flash_crash"])
-
-    assert report.decision_count == 1
-    assert report.scenarios[0].scenario_key == "flash_crash"
-    assert report.scenarios[0].stressed_pnl < report.baseline_pnl
 
 
 def test_conservative_calibrator_does_not_derisk_noisy_small_sample():

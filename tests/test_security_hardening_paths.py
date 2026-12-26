@@ -1,7 +1,7 @@
 import pytest
 
 from src.data import feature_store
-from src.ui import backtest_dashboard, report_exporter, stress_dashboard
+from src.ui import report_exporter
 
 
 def test_reports_work_offline_and_preserve_text(tmp_path, monkeypatch):
@@ -74,16 +74,6 @@ def test_csv_export_sanitizes_formula_cells():
     assert report_exporter._csv_safe_cell("BTC") == "BTC"
 
 
-def test_backtest_wallet_detail_rejects_invalid_address_before_db(monkeypatch):
-    monkeypatch.setattr(
-        backtest_dashboard,
-        "_get_db",
-        lambda: pytest.fail("invalid wallet address should not touch the DB"),
-    )
-
-    assert backtest_dashboard.get_wallet_detail("');alert(1);//") is None
-
-
 def test_store_features_skips_non_finite_values(monkeypatch):
     conn = _FakePgConn()
     monkeypatch.setattr(feature_store, "_pg_conn", lambda: (conn, lambda _conn: None))
@@ -118,6 +108,19 @@ def test_store_candles_skips_malformed_rows(monkeypatch):
     assert conn.cursor_obj.executed_rows == [("ETH", "5m", 1, 10.0, 11.0, 9.0, 10.5, 100.0)]
 
 
-def test_stress_dashboard_rejects_unknown_scenarios():
-    with pytest.raises(ValueError, match="invalid stress scenario"):
-        stress_dashboard._validate_scenarios(["flash_crash", "not_real"])
+def test_keys_are_blanked_out_in_the_log_file_too(tmp_path, monkeypatch):
+    import logging
+    from src.core import boot
+
+    monkeypatch.setattr(boot.config, "LOG_DIR", str(tmp_path))
+    root = logging.getLogger()
+    before, level = list(root.handlers), root.level
+    try:
+        boot.setup_logging().info("signed with 0x%s", "ab" * 32)
+        text = (tmp_path / "bot.log").read_text(encoding="utf-8")
+        assert "signed with [REDACTED]" in text and "abab" not in text
+    finally:
+        for handler in [h for h in root.handlers if h not in before]:
+            root.removeHandler(handler)
+            handler.close()
+        root.setLevel(level)

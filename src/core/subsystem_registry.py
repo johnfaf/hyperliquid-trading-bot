@@ -129,7 +129,6 @@ class SubsystemContainer:
     cross_venue_hedger: Any = None
     shadow_tracker: Any = None
     dashboard: Any = None
-    dashboard_v2: Any = None
     data_source_registry: Any = None
 
 
@@ -986,58 +985,16 @@ def build_subsystems(
         logger.warning("  FAIL websocket_feed - %s (REST fallback active)", exc)
 
     # ─── Dashboard ────────────────────────────────────────────
-    dashboard_v2_primary = os.environ.get("DASHBOARD_V2_PRIMARY", "").strip().lower() in ("1", "true", "yes", "on")
-    legacy_opt_in = os.environ.get("DASHBOARD_LEGACY_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
-    from src.core.live_execution import get_live_trader
-    execution_trader = get_live_trader(c)
-    if "dashboard" in profile and (not dashboard_v2_primary or legacy_opt_in):
+    # A fault here never affects trading.
+    if "dashboard" in profile:
         try:
-            from src.ui.dashboard import start_dashboard, set_v2_components, set_live_trader
-            set_v2_components(
-                firewall=c.firewall,
-                regime_detector=c.regime_detector,
-                arena=c.arena,
-                agent_scorer=c.agent_scorer,
-                kelly_sizer=c.kelly_sizer,
-                trade_memory=c.trade_memory,
-                calibration=c.calibration,
-                llm_filter=c.llm_filter,
-                signal_processor=c.signal_processor,
-                decision_engine=c.decision_engine,
-                multi_scanner=c.multi_scanner,
-                event_scanner=c.event_scanner,
-                shadow_tracker=c.shadow_tracker,
-                health_registry=health,
-                copy_trader=c.copy_trader,
-            )
-            if execution_trader:
-                set_live_trader(execution_trader)
-            c.dashboard = start_dashboard(
-                port=int(os.environ.get("DASHBOARD_LEGACY_PORT", "8082")) if dashboard_v2_primary else None,
-                options_scanner=c.options_scanner,
-            )
+            from src.core.live_execution import get_live_trader
+            from src.ui.v2 import set_components, start_server
+            set_components(**{**vars(c), "live_trader": get_live_trader(c), "health_registry": health})
+            c.dashboard = start_server()
             logger.info("  OK dashboard")
         except Exception as exc:
             logger.warning("  FAIL dashboard - %s", exc)
-
-    # ─── Dashboard v2 (FastAPI + HTMX) ────────────────────────
-    # Opt-in. Coexists with v1 on a separate port so operators can
-    # try it without losing the existing UI. Failures here never
-    # affect trading.
-    if dashboard_v2_primary or os.environ.get("DASHBOARD_V2_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"):
-        try:
-            from src.ui.v2 import set_components as _set_v2_components
-            from src.ui.v2 import start_server as _start_v2_server
-            _set_v2_components(**{**vars(c), "live_trader": execution_trader, "health_registry": health})
-            if dashboard_v2_primary:
-                c.dashboard_v2 = _start_v2_server(
-                    port=int(os.environ.get("PORT", "8080")), host=os.environ.get("DASHBOARD_HOST", "127.0.0.1"),
-                )
-            else:
-                c.dashboard_v2 = _start_v2_server()
-            logger.info("  OK dashboard_v2")
-        except Exception as exc:
-            logger.warning("  FAIL dashboard_v2 - %s", exc)
 
     # ─── Telegram ─────────────────────────────────────────────
     try:

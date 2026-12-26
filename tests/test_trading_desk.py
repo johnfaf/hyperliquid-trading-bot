@@ -91,11 +91,12 @@ def test_settings_are_private_even_when_overview_is_public(tmp_path, monkeypatch
     assert client.post("/settings").status_code == 405
 
 
-def test_primary_dashboard_fails_closed_without_access_token(monkeypatch):
+def test_without_an_access_token_nobody_gets_in_and_the_page_says_why(monkeypatch):
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("DASHBOARD_PUBLIC_READ", raising=False)
-    monkeypatch.setenv("DASHBOARD_V2_PRIMARY", "true")
     client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
     assert client.get("/", follow_redirects=False).status_code == 303
     assert client.get("/settings", follow_redirects=False).status_code == 303
-    assert client.post("/api/auth/login", data={"token": "random"}, follow_redirects=False).status_code == 401
+    assert "Set DASHBOARD_AUTH_TOKEN" in client.get("/login").text
+    for guess in ("random", ""):
+        assert client.post("/api/auth/login", data={"token": guess}, follow_redirects=False).status_code == 401

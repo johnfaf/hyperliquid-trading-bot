@@ -206,7 +206,6 @@ def test_research_page_is_authenticated_and_renders_empty_evidence(tmp_path, mon
     path = tmp_path / "book.db"
     monkeypatch.setattr(config, "DB_PATH", str(path))
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-research-token")
-    monkeypatch.setenv("DASHBOARD_V2_PRIMARY", "true")
     host = {"observed_at": datetime.now(timezone.utc).isoformat(), "absorption": {
         "rule": "flow_absorption_v1", "state": "Insufficient forward evidence", "stale": False,
         "frames": 0, "ready": 0, "expected": 0, "healthy_at_scoring": False, "side_supported": False,

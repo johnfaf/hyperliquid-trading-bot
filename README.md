@@ -140,7 +140,6 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   └── cross_venue.py           # Cross-venue arbitrage
 │   ├── backtest/
 │   │   ├── backtester.py            # Event-driven backtester
-│   │   ├── backtest_engine.py       # Core backtest engine
 │   │   ├── simulator.py             # The shared market simulator: fills, exits, costs, funding
 │   │   ├── strategy_check.py        # Pass/fail verdict for strategies and arena agents
 │   │   ├── history.py               # Verified 5m price and funding history
@@ -157,14 +156,12 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── metrics.py               # A7: Prometheus telemetry (/metrics, no-op fallback)
 │   │   └── ws_position_monitor.py   # WebSocket position monitor
 │   └── ui/
-│       ├── dashboard.py             # Web dashboard
-│       ├── backtest_dashboard.py    # Backtest results UI
-│       ├── options_dashboard.py     # Options flow UI
+│       ├── v2/                      # The dashboard
 │       ├── reporter.py              # Report generation
 │       └── report_exporter.py       # Report export
 ├── tests/                           # pytest test suite
 ├── data/                            # SQLite database (gitignored)
-├── logs/                            # Daily logs (gitignored)
+├── logs/                            # bot.log, at most 100 MB (gitignored)
 ├── reports/                         # Generated reports (gitignored)
 └── models/                          # ML models (XGBoost regime)
 ```
@@ -279,7 +276,6 @@ The live path is intentionally conservative. Real order submission requires expl
 - **Rolling drawdown required:** deployable live mode refuses to arm unless `LIVE_MAX_DRAWDOWN_USD` is set above zero.
 - **Free-margin sizing:** live mirroring scales against available/free margin and uses `accountValue - totalMarginUsed` before falling back to `withdrawable`.
 - **Dashboard hardening:** sensitive POST endpoints require `DASHBOARD_AUTH_TOKEN`, request bodies are size-capped, and auth cookies use signed sessions instead of the raw master token.
-- **Options dashboard lockdown:** the standalone options dashboard binds to localhost by default and refuses unauthenticated public bind unless explicitly overridden.
 - **Signed ML artifacts:** alpha model pickle artifacts require a valid HMAC sidecar before they are unpickled.
 - **Dual-write atomicity:** Postgres mirror writes no longer commit per statement; they commit through the owning DB transaction.
 
@@ -445,11 +441,8 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `CRASH_BUYER_BALANCE` | `2000` | Starting balance of that account |
 | `POLYMARKET_REWARDS_ENABLED` | `true` | Earn Polymarket's rewards for resting offers with practice money. See [docs/polymarket-rewards.md](docs/polymarket-rewards.md) |
 | `POLYMARKET_REWARDS_BALANCE` | `2000` | Practice money of that account |
-| `DASHBOARD_AUTH_TOKEN` | _(none)_ | Required for dashboard write actions and public dashboard deployments |
-| `DASHBOARD_MAX_REQUEST_BODY_BYTES` | `65536` | Max dashboard POST body size before `413 Payload Too Large` |
-| `DASHBOARD_ALLOWED_ORIGINS` | localhost | Optional comma-separated CORS allowlist; wildcard origins are ignored |
-| `OPTIONS_DASHBOARD_HOST` | `127.0.0.1` | Standalone options dashboard bind host; public bind requires auth or an explicit unsafe override |
-| `OPTIONS_DASHBOARD_ENABLE_ORDER_ENDPOINT` | `false` | Keeps standalone `/api/order` disabled until live Deribit execution is implemented and reviewed |
+| `DASHBOARD_AUTH_TOKEN` | _(none)_ | What you type to sign in to the dashboard. Without one nobody gets in |
+| `DASHBOARD_HOST`, `PORT` | `127.0.0.1`, `8080` | Where the dashboard listens |
 | `ALPHA_MODEL_ARTIFACT_HMAC_KEY` | _(none)_ | HMAC key for signed alpha model artifacts; required when signed-artifact enforcement is enabled |
 | `ALPHA_MODEL_REQUIRE_SIGNED_ARTIFACTS` | `true` | Skip alpha model pickle artifacts unless their sidecar signature verifies |
 | `HL_WALLET_MODE` | `agent_only` | Wallet mode; only agent-wallet signing is permitted |
