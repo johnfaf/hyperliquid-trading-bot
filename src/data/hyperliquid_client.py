@@ -371,7 +371,7 @@ def get_l2_book(coin: str):
 
 
 def get_candles(coin: str, interval: str = "1h", start_time: Optional[int] = None,
-                end_time: Optional[int] = None):
+                end_time: Optional[int] = None, priority: Priority = Priority.NORMAL, retries: int = 3):
     """
     Get candlestick data.
     interval: '1m', '5m', '15m', '1h', '4h', '1d'
@@ -381,7 +381,7 @@ def get_candles(coin: str, interval: str = "1h", start_time: Optional[int] = Non
         payload["req"]["startTime"] = start_time
     if end_time:
         payload["req"]["endTime"] = end_time
-    return _post(payload, priority=Priority.NORMAL) or []        # A decision waits for these
+    return _post(payload, priority=priority, retries=retries) or []        # A decision waits for these
 
 
 def get_recent_trades(coin: str):

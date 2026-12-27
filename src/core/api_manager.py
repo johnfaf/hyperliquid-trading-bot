@@ -990,8 +990,10 @@ class APIManager:
         req_type = req_type or payload.get("type", "unknown")
         failure_kind: Optional[str] = None
 
+        wait = 0.0
         for attempt in range(retries):
             if attempt:
+                time.sleep(wait)        # Before the next try only: after the last one nobody gains from waiting.
                 self.bucket.spend(request_points(req_type))
             try:
                 resp = requests.post(
@@ -1009,7 +1011,6 @@ class APIManager:
                         f"429 RATE_LIMITED type='{req_type}' -- "
                         f"wait {wait:.1f}s (attempt {attempt+1}/{retries})"
                     )
-                    time.sleep(wait)
                     continue
 
                 # ── 401/403: Auth error — NEVER retry ──
@@ -1082,7 +1083,6 @@ class APIManager:
                         f"SERVER_ERROR {resp.status_code} type='{req_type}' -- "
                         f"retry in {wait:.1f}s (attempt {attempt+1}/{retries})"
                     )
-                    time.sleep(wait)
                     continue
 
                 resp.raise_for_status()
@@ -1100,7 +1100,6 @@ class APIManager:
                     f"TIMEOUT type='{req_type}' -- retry in {wait:.1f}s "
                     f"(attempt {attempt+1}/{retries})"
                 )
-                time.sleep(wait)
 
             except requests.exceptions.ConnectionError:
                 failure_kind = "connection_error"
@@ -1109,7 +1108,6 @@ class APIManager:
                     f"CONNECTION_ERROR type='{req_type}' -- retry in {wait:.1f}s "
                     f"(attempt {attempt+1}/{retries})"
                 )
-                time.sleep(wait)
 
             except requests.exceptions.RequestException as e:
                 failure_kind = "request_error"
@@ -1117,9 +1115,7 @@ class APIManager:
                     f"REQUEST_ERROR type='{req_type}' "
                     f"(attempt {attempt+1}/{retries}): {e}"
                 )
-                if attempt < retries - 1:
-                    wait = jittered_backoff(attempt)
-                    time.sleep(wait)
+                wait = jittered_backoff(attempt)
 
         return None, failure_kind
 

@@ -9,6 +9,9 @@ starts only while real trading is off. The dashboard page **Status** says how it
   is no stop at the exchange and no guarantee against larger losses.
 - **No new trade without a fresh look.** When the last complete look is older than 15 seconds, new trades wait. Prices
   that did arrive still close trades. A trade that just opened must be seen once before the next one opens.
+- **After a gap.** A stop or a target stands for an order that waits at the exchange. If nobody saw a price for more
+  than two minutes, because the bot was down or the exchange did not answer, the one-minute prices of that time decide
+  whether the trade was closed, when and at what price. That also holds without this watch.
 - **Size:** the size that the loss limit allows, times `0.005 / hourly swing` of the last 24 hours, at least 0.25 and at
   most 1. Without those 24 hours there is no trade. Stops do not move because of it.
 - **After a losing short** the same coin takes no new short for six hours.

@@ -21,6 +21,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
 from src.core import clock_provider
+from src.core.api_manager import Priority
 from src.core.coin_names import exchange_coin, strategy_coins
 from src.analysis.regime_detector import own_trend
 from src.analysis.trade_analytics import ONE_TRY_SIZE, may_try_again, trade_return
@@ -37,6 +38,7 @@ from src.analysis.features import FeatureEngine
 from src.signals.kelly_sizing import KellySizer
 from src.trading.trade_memory import TradeMemory
 from src.trading.portfolio_rotation import PortfolioRotationManager
+from src.trading.paper_gap import catch_up
 from src.trading.paper_risk import PaperEntryBlocked, paper_fill, size_for_planned_stop, slippage_cost
 from threading import Lock
 from src.trading.trade_decision_memory import entry_memory
@@ -1687,7 +1689,7 @@ class PaperTrader:
         total_fees = entry_fee + exit_fee
         # Include accumulated funding payments (positive = cost to holder).
         from src.trading.paper_funding import funding_for_close
-        event_at = clock_provider.utc_now()
+        event_at = trade.get("_closed_at") or clock_provider.utc_now()
         funding = funding_for_close(trade, now=event_at)
         funding_accrued = (funding["known_cost"] or 0.) if funding is not None else float(trade_meta.get("funding_accrued", 0.0))
         pnl = round(gross_pnl - total_fees - funding_accrued, 2)
@@ -1776,7 +1778,7 @@ class PaperTrader:
         # the paper_account balance or, on retry, double-credit the PnL.
         if not db.close_paper_trade_and_credit_account(
             trade["id"], slipped_exit, pnl, metadata_updates=close_metadata,
-            **({"event_at": event_at} if funding is not None else {}),
+            **({"event_at": event_at} if funding is not None or "_closed_at" in trade else {}),
         ):
             logger.error(
                 "_close_trade: DB close failed for trade %s (%s %s) -- "
@@ -1870,7 +1872,7 @@ class PaperTrader:
                     pnl=pnl,
                     return_pct=return_pct,
                     opened_at=trade.get("opened_at", ""),
-                    closed_at=clock_provider.utc_now().isoformat(),
+                    closed_at=event_at.isoformat(),
                     confidence=trade_meta.get("confidence", 0),
                     source=source_key,
                     regime=trade_meta.get("regime", ""),
@@ -1901,7 +1903,7 @@ class PaperTrader:
             "exit_price": slipped_exit,
             "metadata": trade_meta,
             "opened_at": trade.get("opened_at", ""),
-            "closed_at": clock_provider.utc_now().isoformat(),
+            "closed_at": event_at.isoformat(),
         }
         try:
             if self.rotation_manager:
@@ -2003,13 +2005,18 @@ class PaperTrader:
             mids = hl.get_all_mids() or {}
 
         # Persist only observed marks; an unavailable quote must never become entry price.
+        filled = {}
         try:
             marks = {}
             for trade in open_trades:
                 value = float(mids.get(trade["coin"]) or 0)
                 if math.isfinite(value) and value > 0:
                     marks[trade["coin"]] = value
-            db.set_bot_state("paper_mark_prices", {"observed_at": clock_provider.utc_now().isoformat(), "mids": marks})
+            observed_at = clock_provider.utc_now()
+            filled, seen = catch_up(
+                open_trades, marks, db.get_bot_state("paper_mark_prices"), observed_at,
+                lambda *asked: hl.get_candles(*asked, priority=Priority.CRITICAL, retries=1))
+            db.set_bot_state("paper_mark_prices", {"observed_at": observed_at.isoformat(), "mids": marks, "seen": seen})
             from src.trading.equity_risk import observe_paper
             observe_paper(marks, now=clock_provider.utc_now())
         except Exception as exc:
@@ -2034,6 +2041,16 @@ class PaperTrader:
         closed = []
 
         for trade in open_trades:
+            if fill := filled.get(trade["id"]):
+                logger.info("Paper trade %s (%s): the %s was reached at %s, while no price was seen",
+                            trade["id"], trade["coin"], fill["reason"], fill["at"].isoformat())
+                closed_trade = self._close_trade(
+                    {**trade, "stop_trigger_price": fill["stop"], "_exit_price_source": "candles", "_closed_at": fill["at"]},
+                    current_price=fill["price"], close_reason=fill["reason"],
+                )
+                if closed_trade:
+                    closed.append(closed_trade)
+                continue
             try:
                 current_price = float(mids.get(trade["coin"]) or 0)
             except (TypeError, ValueError):

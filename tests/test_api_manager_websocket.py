@@ -180,12 +180,13 @@ def test_rate_limit_backoff_is_longer_than_server_error_backoff(monkeypatch):
     monkeypatch.setattr(api_manager.time, "sleep", lambda seconds: sleeps.append(seconds))
 
     monkeypatch.setattr(api_manager.requests, "post", lambda *args, **kwargs: _Response429())
-    mgr._do_request({"type": "allMids"}, api_manager.config.HYPERLIQUID_INFO_URL, req_type="allMids", retries=1)
-    rate_limit_sleep = sleeps.pop()
+    mgr._do_request({"type": "allMids"}, api_manager.config.HYPERLIQUID_INFO_URL, req_type="allMids", retries=2)
+    rate_limit_sleep, = sleeps        # Between the two tries; after the last one it waits no longer
+    sleeps.clear()
 
     monkeypatch.setattr(api_manager.requests, "post", lambda *args, **kwargs: _Response500())
-    mgr._do_request({"type": "allMids"}, api_manager.config.HYPERLIQUID_INFO_URL, req_type="allMids", retries=1)
-    server_error_sleep = sleeps.pop()
+    mgr._do_request({"type": "allMids"}, api_manager.config.HYPERLIQUID_INFO_URL, req_type="allMids", retries=2)
+    server_error_sleep, = sleeps
 
     assert rate_limit_sleep >= 20.0
     assert server_error_sleep <= 8.0

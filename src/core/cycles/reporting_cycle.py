@@ -174,10 +174,10 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
             raise ValueError("skip")
         logger.info(
             "  API Manager: %d REST, %d cached (%s%% hit), %d from WS | "
-            "bucket: %.0f tokens, 429s=%d",
+            "bucket: %.0f tokens, refused by the exchange: %d",
             api_s["rest_requests"], api_s["cache_served"], api_s["cache_hit_pct"],
             api_s["ws_served"], api_s["bucket"]["tokens_available"],
-            api_s["bucket"]["consecutive_429s"],
+            api_s["bucket"]["refused"],
         )
     except Exception:
         pass

@@ -121,6 +121,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── paper_trader.py          # The paper account
 │   │   ├── copy_trader.py           # Copies trades of the best wallets
 │   │   ├── paper_watch.py           # Looks at open paper trades every five seconds
+│   │   ├── paper_gap.py             # What their stops did while the bot was down
 │   │   ├── equity_risk.py           # Limits for losses per day and from the best value
 │   │   ├── portfolio_rotation.py    # When a better idea may replace an open trade
 │   │   ├── crash_buyer.py           # Paper account of the crash buyer
