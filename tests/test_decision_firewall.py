@@ -364,11 +364,12 @@ def test_firewall_same_side_cooldown_blocks_pyramiding(mock_db):
     )
 
     passed1, _ = fw.validate(MockSignal(coin="BTC", side_val="short", confidence=0.7))
+    fw._recent_side_trades[("BTC", "short")] -= 816
     passed2, reason2 = fw.validate(MockSignal(coin="BTC", side_val="short", confidence=0.72))
 
     assert passed1 is True
     assert passed2 is False
-    assert "pyramiding" in reason2.lower()
+    assert reason2 == "Pyramiding cooldown: BTC short traded 816s ago, the wait is 900s"
     assert fw.get_stats()["rejected_pyramiding"] == 1
 
 

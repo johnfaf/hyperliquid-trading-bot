@@ -6,8 +6,10 @@ import sqlite3
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 import config
+from src.core.api_manager import APIManager
 from src.data import database as db
 from src.notifications import paper_decisions as reports
 from src.trading import paper_watch as watch, equity_risk
@@ -49,6 +51,32 @@ def test_monitor_cold_start_stale_partial_and_new_position(guarded, monkeypatch)
         monkeypatch.setattr(watch.time, "monotonic", lambda: 96.)
         with pytest.raises(PaperEntryBlocked):
             guarded.require()
+
+
+def test_the_log_says_why_a_price_is_missing(guarded, monkeypatch, caplog):
+    monkeypatch.setattr(db, "get_open_paper_trades", lambda: [{"id": 1, "coin": "BTC"}, {"id": 2, "coin": "ETH"}])
+    answers = {"BTC": requests.exceptions.ReadTimeout("slow"), "ETH": SimpleNamespace(status_code=429)}
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def post(self, _, json, **__):
+            answer = answers[json["coin"]]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    manager = APIManager()
+    monkeypatch.setattr(watch, "get_manager", lambda: manager)
+    monkeypatch.setattr(watch.requests, "Session", Session)
+    with ThreadPoolExecutor(2) as pool, pytest.raises(ValueError, match="partial"):
+        guarded.tick(SimpleNamespace(check_open_positions=lambda mids: None), pool)
+    assert "BTC quote unavailable (ReadTimeout)" in caplog.text and "ETH quote unavailable (HTTP 429)" in caplog.text
+    assert manager.get_stats()["bucket"]["refused"] == 1        # The whole bot slows down, and the Status page counts it
 
 
 def test_guarded_stop_uses_current_quote_not_deferred_research(guarded, monkeypatch):

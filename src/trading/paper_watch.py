@@ -22,13 +22,21 @@ URL = "https://api.hyperliquid.xyz/info"
 
 
 def public(payload):
-    get_manager().bucket.spend(request_points(payload["type"]))     # It waits for nobody, but the others make room.
+    limit = get_manager().bucket
+    limit.spend(request_points(payload["type"]))     # It waits for nobody, but the others make room.
     with requests.Session() as client:
         client.trust_env = False
         response = client.post(URL, json=payload, timeout=(1, 2), allow_redirects=False)
+        if response.status_code == 429:
+            limit.report_429()
         if response.status_code != 200:
-            raise ValueError("market data unavailable")
+            raise ValueError(f"HTTP {response.status_code}")
+        limit.report_success()
         return response.json()
+
+
+def why(exc):
+    return str(exc) if type(exc) is ValueError else type(exc).__name__
 
 
 def quote(coin):
@@ -72,7 +80,7 @@ class PaperWatch:
                 try:
                     mids[coin] = future.result()
                 except Exception as exc:
-                    LOG.warning("Paper watch: %s quote unavailable (%s)", coin, type(exc).__name__)
+                    LOG.warning("Paper watch: %s quote unavailable (%s)", coin, why(exc))
             stamp = clock_provider.unix_ms()
             valid = {s: px for s, (px, t) in mids.items() if -1000 <= stamp - t <= 5000}
             # Still manage the visible legs if another symbol's feed is down.
@@ -104,7 +112,7 @@ class PaperWatch:
                         self.tick(trader, pool)
                     except Exception as exc:
                         LOG.warning("Paper watch: this check failed (%s); no trade opens %d seconds after the last good one",
-                                    type(exc).__name__, STALE)
+                                    why(exc), STALE)
                     if start >= next_log:
                         try:
                             db.set_bot_state("paper_watch_status", {

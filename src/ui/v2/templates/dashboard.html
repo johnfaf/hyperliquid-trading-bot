@@ -38,7 +38,7 @@
     <div><span>Paper cash</span><strong>{{ money(paper.cash) }}</strong><small>Hyperliquid simulator</small></div>
     <div><span>Realized net P&amp;L</span><strong class="{{ 'tone-text-bad' if paper.net is not none and paper.net < 0 else 'tone-text-good' if paper.net else '' }}">{{ money(paper.net, true) }}</strong><small>{{ desk.hours // 24 }}-day window · eligible closes</small></div>
     <div><span>Open positions</span><strong>{{ paper.open if paper.open is not none else "Unavailable" }}</strong><small>Simulated positions</small></div>
-    <div><span>Win rate</span><strong>{{ "{:.1f}%".format(paper.win_rate) if paper.win_rate is not none else "Unavailable" }}</strong><small>{{ paper.closed_count if paper.closed_count is not none else "No verified count for" }} closed trades</small></div>
+    <div><span>Win rate</span><strong>{{ "{:.1f}%".format(paper.win_rate) if paper.win_rate is not none else "—" if paper.closed_count == 0 else "Unavailable" }}</strong><small>{{ paper.closed_count if paper.closed_count is not none else "No verified count for" }} closed trades</small></div>
   </section>
 
   <div class="desk-grid">

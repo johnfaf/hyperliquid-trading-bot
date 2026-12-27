@@ -26,14 +26,14 @@
   {% for alert in report.copy_alerts or [] %}<p class="desk-muted tone-text-bad">{{ alert }}</p>{% endfor %}
   {% if s %}
   <section class="desk-kpis" aria-label="Results">
-    <div><span>Result</span><strong class="{{ tone(s.pnl) }}">{{ money(s.pnl, true) }}</strong><small>{{ s.closed }} finished{% if s.priced < s.closed %}, {{ s.closed - s.priced }} without a result{% endif %}{% if report.funding_incomplete %}, {{ report.funding_incomplete }} without all funding payments{% endif %}</small></div>
+    <div><span>Result</span><strong class="{{ tone(s.pnl) }}">{% if s.closed %}{{ money(s.pnl, true) }}{% else %}—{% endif %}</strong><small>{{ s.closed }} finished{% if s.priced < s.closed %}, {{ s.closed - s.priced }} without a result{% endif %}{% if report.funding_incomplete %}, {{ report.funding_incomplete }} without all funding payments{% endif %}</small></div>
     <div><span>Won</span><strong>{{ "{:.0f}%".format(s.win_rate) if s.win_rate is not none else "—" }}</strong><small>{{ s.wins }} of {{ s.priced }}</small></div>
     <div><span>Average trade</span><strong>{% if s.average is not none %}{{ money(s.average, true) }}{% else %}—{% endif %}</strong><small>{% if s.profit_factor is not none %}{{ money(s.profit_factor) }} won for each $1 lost{% elif s.no_losing_closes %}None lost{% endif %}</small></div>
     <div><span>Fees</span><strong>{% if s.fees is not none %}{{ money(s.fees) }}{% else %}—{% endif %}</strong><small>Already taken off the result{% if s.fee_count < s.closed %} &middot; Known for {{ s.fee_count }}{% endif %}</small></div>
   </section>
   <section class="desk-kpis" aria-label="How sure the results are">
     <div><span>Largest fall on the way</span><strong>{% if s.realized_drawdown is not none %}{{ money(s.realized_drawdown) }}{% else %}—{% endif %}</strong><small>Finished trades only</small></div>
-    <div><span>Without the best trade</span><strong>{% if s.net_without_largest is not none %}{{ money(s.net_without_largest, true) }}{% else %}—{% endif %}</strong><small>{{ verdicts.get(s.evidence, s.evidence) }}</small></div>
+    <div><span>Without the best trade</span><strong>{% if s.net_without_largest is not none %}{{ money(s.net_without_largest, true) }}{% else %}—{% endif %}</strong><small>{{ verdicts.get(s.evidence, s.evidence) if s.closed else "None finished" }}</small></div>
     <div><span>Copies of the same coin and side</span><strong>{{ s.overlap }}</strong><small>At most {{ report.peak or 0 }} at the same time</small></div>
     <div><span>Worst stop-loss</span><strong>{{ "{:.2f}%".format(s.max_gap / 100) if s.max_gap is not none else "—" }}</strong><small>{% if s.gap_count %}Worse than planned &middot; {{ s.gap_count }} measured{% else %}None measured{% endif %}</small></div>
   </section>

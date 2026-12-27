@@ -149,7 +149,7 @@ svg { display: block; vertical-align: middle; }
 .desk-job strong { font-size: 13px; }
 .desk-job > div span { color: var(--desk-muted); font-size: 11px; }
 .desk-job > .desk-badge { flex: none; }
-.desk-grid + .desk-panel, .desk-trades, .settings-jobs { margin-top: 18px; }
+.desk-grid + .desk-panel, .desk-panel + .desk-grid, .desk-trades, .settings-jobs { margin-top: 18px; }
 .desk-text-link { display: inline-flex; gap: 4px; align-items: center; color: var(--desk-good); font-size: 12px; text-decoration: none; flex: none; }
 .desk-text-link:hover { text-decoration: underline; }
 .desk-table-scroll { width: 100%; overflow: auto; }

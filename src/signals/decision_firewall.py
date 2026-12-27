@@ -1171,15 +1171,15 @@ class DecisionFirewall:
         now = clock_provider.unix_now()
         last_trade_ts = self._recent_trades.get(signal.coin, 0)
         if now - last_trade_ts < self.cooldown_seconds:
-            remaining = int(self.cooldown_seconds - (now - last_trade_ts))
             return _reject("rejected_cooldown",
-                          f"Cooldown: {signal.coin} traded {remaining}s ago")
+                          f"Cooldown: {signal.coin} traded {now - last_trade_ts:.0f}s ago, "
+                          f"the wait is {self.cooldown_seconds:.0f}s")
         last_same_side_ts = self._recent_side_trades.get((signal.coin, side_value), 0)
         if now - last_same_side_ts < self.same_side_cooldown_seconds:
-            remaining = int(self.same_side_cooldown_seconds - (now - last_same_side_ts))
             return _reject(
                 "rejected_pyramiding",
-                f"Pyramiding cooldown: {signal.coin} {side_value} traded {remaining}s ago",
+                f"Pyramiding cooldown: {signal.coin} {side_value} traded {now - last_same_side_ts:.0f}s ago, "
+                f"the wait is {self.same_side_cooldown_seconds}s",
             )
 
         # 8. A strategy rests while the coin's own market phase does not suit it, unless it buys after a steep fall
