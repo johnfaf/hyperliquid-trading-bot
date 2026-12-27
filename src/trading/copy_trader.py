@@ -25,7 +25,8 @@ from src.data import hyperliquid_client as hl
 from src.analysis.regime_detector import phase_side
 from src.discovery.wallet_automation_evidence import COPY_OBSERVATION, copy_wallet_receipt
 from src.analysis.trade_analytics import (
-    ONE_TRY_SIZE, _is_trade_tainted, _trade_source_label, may_try_again, money_verdict, return_stats, trade_return,
+    ONE_TRY_SIZE, _is_trade_tainted, _trade_source_label, may_try_again, money_verdict, return_stats, trade_metadata,
+    trade_return,
 )
 from src.backtest.copy_risk_replay import STAGE as COPY_RISK_SNAPSHOT, code_digest as copy_risk_code
 from src.backtest.research_counterfactual import HOUR, SYMBOLS as COPY_RESEARCH_COINS
@@ -235,25 +236,9 @@ class CopyTrader:
 
     @staticmethod
     def _is_copy_trade(trade: Dict) -> bool:
-        meta = trade.get("metadata", {})
-        if isinstance(meta, str):
-            try:
-                meta = json.loads(meta or "{}")
-            except (json.JSONDecodeError, TypeError):
-                meta = {}
-        meta = dict(meta or {})
+        meta = trade_metadata(trade)
         source = str(meta.get("source") or trade.get("source") or "").strip().lower()
         return bool(meta.get("is_copy_trade")) or source.startswith("copy_trade")
-
-    @staticmethod
-    def _copy_trade_metadata(trade: Dict) -> Dict:
-        meta = trade.get("metadata", {})
-        if isinstance(meta, str):
-            try:
-                meta = json.loads(meta or "{}")
-            except (json.JSONDecodeError, TypeError):
-                meta = {}
-        return dict(meta or {})
 
     def _has_open_copy_from_source(
         self,
@@ -271,7 +256,7 @@ class CopyTrader:
         for trade in open_trades or []:
             if not self._is_copy_trade(trade):
                 continue
-            meta = self._copy_trade_metadata(trade)
+            meta = trade_metadata(trade)
             trade_source = str(
                 meta.get("source_trader") or trade.get("trader_address") or ""
             ).strip().lower()
@@ -583,7 +568,7 @@ class CopyTrader:
         gone = set()
         try:
             for trade in db.get_open_paper_trades():
-                meta = self._copy_trade_metadata(trade)
+                meta = trade_metadata(trade)
                 if not meta.get("is_copy_trade") or str(meta.get("source_trader") or "").strip().lower() != address:
                     continue
                 if (trade["coin"].upper(), str(trade["side"]).lower()) in held:

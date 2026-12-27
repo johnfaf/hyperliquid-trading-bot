@@ -6,27 +6,17 @@ live trading is actually enabled and deployable.
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+from src.analysis.trade_analytics import trade_metadata
 from src.data import database as db
 from src.data.hyperliquid_client import get_all_mids
 from src.signals.signal_schema import signal_from_execution_dict
 
 logger = logging.getLogger(__name__)
-
-
-def _trade_metadata(trade: Dict) -> Dict:
-    try:
-        existing_meta = trade.get("metadata", {})
-        if isinstance(existing_meta, str):
-            existing_meta = json.loads(existing_meta or "{}")
-        return dict(existing_meta or {})
-    except Exception:
-        return {}
 
 
 def _is_insufficient_margin_rejection(result) -> bool:
@@ -362,7 +352,7 @@ def sync_shadow_book_to_live(container) -> List[Dict]:
     }
     mirrored = {}
     for trade in db.get_open_paper_trades():
-        meta = _trade_metadata(trade)
+        meta = trade_metadata(trade)
         if meta.get("live_mirror") and not meta.get("synthetic_reconciliation"):
             mirror_venue = meta.get("live_mirror_venue", "hyperliquid")
             if mirror_venue == venue:

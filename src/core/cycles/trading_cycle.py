@@ -646,45 +646,7 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
                 top_strategies.append(synthetic)
             logger.info("  Injected %d Polymarket signals", len(polymarket_signals))
 
-        # Inject high-conviction options flow as synthetic strategies
-        # (Phase 4a2 still handles direct trades; this feeds the decision engine too)
-        if container.options_scanner:
-            convictions = getattr(container.options_scanner, "top_convictions", None) or []
-            injected_options = 0
-            for conv in convictions:
-                if conv.get("conviction_pct", 0) < _OPTIONS_FLOW_MIN_CONVICTION_PCT:
-                    continue
-                side = {"BULLISH": "long", "BEARISH": "short"}.get(str(conv.get("direction", "")).upper())
-                if side is None:
-                    continue
-                confidence = flow_confidence(conv["conviction_pct"], conv.get("total_prints", 0))
-                synthetic = {
-                    "id": None,
-                    "name": f"options_flow_{conv.get('ticker', 'UNK')}_{side}",
-                    "strategy_type": "options_momentum",
-                    "trader_address": "options_flow",
-                    "current_score": confidence,
-                    "confidence": confidence,
-                    "direction": side,
-                    "side": side,
-                    "source": "options_flow",
-                    "parameters": {
-                        "coins": [conv.get("ticker", "BTC")],
-                    },
-                    "metrics": {},
-                    "metadata": {
-                        "net_flow": conv.get("net_flow", 0),
-                        "total_prints": conv.get("total_prints", 0),
-                        "conviction_pct": conv.get("conviction_pct", 0),
-                    },
-                }
-                top_strategies.append(synthetic)
-                injected_options += 1
-            if injected_options:
-                logger.info("  Injected %d options flow signals into decision engine", injected_options)
-
-        # BUG-3 FIX (consumption): drain any whale signals queued by fast_cycle
-        # into the trading pipeline so they actually influence decisions.
+        # Large trades that the fast loop queued.  Options ideas have a route of their own (Phase 4a).
         whale_queue = getattr(container, "_whale_strategy_queue", None)
         if whale_queue:
             top_strategies.extend(whale_queue)

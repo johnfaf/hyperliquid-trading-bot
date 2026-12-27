@@ -21,7 +21,8 @@ def _coerce_float(value, default: float = 0.0) -> float:
         return default
 
 
-def _trade_metadata(trade: Dict) -> Dict:
+def trade_metadata(trade: Dict) -> Dict:
+    """The notes of a trade, which the database may return as text."""
     raw = trade.get("metadata", {})
     if isinstance(raw, dict):
         return dict(raw)
@@ -71,7 +72,7 @@ def _is_trade_tainted(trade: Dict) -> bool:
         "1", "true", "yes", "on",
     }:
         return False
-    meta = _trade_metadata(trade)
+    meta = trade_metadata(trade)
     if meta.get("tainted"):
         return True
     close_reason = str(
@@ -100,7 +101,7 @@ def _normalize_source_label(value) -> str:
 
 
 def _trade_source_label(trade: Dict) -> str:
-    meta = _trade_metadata(trade)
+    meta = trade_metadata(trade)
     return _normalize_source_label(
         meta.get("source_key")
         or meta.get("source")
@@ -112,7 +113,7 @@ def _trade_source_label(trade: Dict) -> str:
 
 def _trade_source_key(trade: Dict) -> str:
     """Return the exact source key, preserving trader/strategy identity."""
-    meta = _trade_metadata(trade)
+    meta = trade_metadata(trade)
     raw = (
         meta.get("source_key")
         or meta.get("source")

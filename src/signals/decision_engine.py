@@ -1,25 +1,6 @@
-"""
-Final Decision Engine
-=====================
-The missing layer identified from production log analysis.
+"""Puts the ideas of a round in order, best first, and logs what was chosen and why.
 
-Problem: SignalProcessor outputs 5 clean strategies, but they go into the
-paper trader loop with no priority ordering, no composite ranking, and no
-clear "FINAL_DECISION" log. This makes it impossible to audit what the
-system actually decided and why.
-
-Solution: Rank the 5 survivors on a composite score, execute in priority
-order up to available position slots, and produce clear decision logs.
-
-Pipeline position:
-  SignalProcessor (5 strategies) → DecisionEngine (ranked + logged) → Paper Trader (execute)
-
-NOT forcing to 1 trade (ChatGPT's suggestion) because:
-  - Portfolio diversification across uncorrelated positions is better risk mgmt
-  - We have 5 position slots, forcing to 1 wastes capacity
-  - The 5 signals are already on different coins after dedup/conflict resolution
-
-Instead: ranked execution with clear priority + decision logging.
+Its place: SignalProcessor (duplicates and opposites) -> DecisionEngine (order) -> PaperTrader (rules, then the trade).
 """
 import logging
 from typing import Dict, List, Optional, Tuple
@@ -27,11 +8,20 @@ from datetime import datetime, timezone
 from collections import deque
 
 from src.analysis.regime_detector import REGIME_STRATEGY_MAP, coin_phase, own_trend
+from src.analysis.trade_analytics import trade_metadata
 from src.core import clock_provider
 from src.core.coin_names import strategy_coins
 from src.signals.strategy_side import strategy_parameters, strategy_side, strategy_type
 
 logger = logging.getLogger(__name__)
+
+
+def trades_of(idea: Dict, trades: List[Dict]) -> List[Dict]:
+    """The trades that this strategy opened or, for an idea that no strategy had (Polymarket, large trades), its source."""
+    number, source = idea.get("id"), str(idea.get("source") or "strategy").lower()
+    if number is not None:
+        return [trade for trade in trades if trade.get("strategy_id") == number]
+    return [trade for trade in trades if trade.get("strategy_id") is None and trade_metadata(trade).get("source") == source]
 
 
 class DecisionEngine:
@@ -90,8 +80,7 @@ class DecisionEngine:
         self._ic_max_w = float(cfg.get(
             "ic_max_weight", getattr(_gcfg, "MICROSTRUCTURE_IC_MAX_WEIGHT", 1.5)))
 
-        # Max trades to execute per cycle (independent of position slots)
-        self.max_trades_per_cycle = cfg.get("max_trades_per_cycle", 3)
+        # Only this many ideas go on to the rules, which cost requests to the exchange
         self.max_prescreen_candidates = cfg.get("max_prescreen_candidates", 8)
         self.max_positions = cfg.get("max_positions", 8)
 
@@ -121,9 +110,8 @@ class DecisionEngine:
             open_positions: Currently open paper trades
 
         Returns:
-            Ranked list of strategies with composite scores and decision metadata.
-            Only includes strategies that should be executed (above threshold,
-            within cycle trade limit).
+            The ideas above the threshold, best first, without those that are open already.  They may be more
+            than the free places: the rules that follow refuse most, and then the next best has its turn.
         """
         self._cycle_count += 1
         open_positions = open_positions or []
@@ -217,8 +205,14 @@ class DecisionEngine:
         ranked_refs = {s.get("_coverage_ticket") for s in qualified}
         qualified = self._apply_correlation_cap(qualified, open_positions)
 
-        # ─── Limit by cycle trade cap AND available slots ─
-        max_this_cycle = min(self.max_prescreen_candidates, available_slots)
+        # ─── An idea that is open already would only take the place of another ─
+        for s in qualified:
+            s["_already_open"] = any((t.get("coin"), t.get("side")) == (s["_decision_coin"], s["_decision_side"])
+                                     for t in trades_of(s, open_positions))
+        open_refs = {s.get("_coverage_ticket") for s in qualified if s["_already_open"]}
+        qualified = [s for s in qualified if not s["_already_open"]]
+
+        max_this_cycle = self.max_prescreen_candidates if available_slots else 0
         executions = qualified[:max_this_cycle]
         overflow = qualified[max_this_cycle:]
         qualified_refs = {s.get("_coverage_ticket") for s in qualified}
@@ -227,6 +221,7 @@ class DecisionEngine:
             ref = s.get("_coverage_ticket")
             if ref:
                 reason = ("ranked" if ref in execution_refs else "execution_capacity" if ref in qualified_refs
+                          else "matching_strategy_position_exists" if ref in open_refs
                           else "portfolio_correlation_cap" if ref in ranked_refs
                           else "missing_direction" if s["_decision_side"] not in {"long", "short"}
                           else "below_ranking_threshold")
@@ -472,7 +467,7 @@ class DecisionEngine:
             coin = s.get("_decision_coin", "?")
             side = s.get("_decision_side", "?")
             composite = s.get("_composite_score", 0)
-            marker = " <- PRESCREEN" if s in executions else ""
+            marker = " <- PRESCREEN" if s in executions else " (open already)" if s.get("_already_open") else ""
             logger.info("  #%d %s %s composite=%.4f%s", i + 1, side.upper(), coin, composite, marker)
 
         if executions:
@@ -480,7 +475,7 @@ class DecisionEngine:
         else:
             reason = "no candidates" if not scored else \
                      "below threshold" if not [s for s in scored if s.get("_composite_score", 0) >= self.min_decision_score] else \
-                     "no slots" if available_slots == 0 else "unknown"
+                     "no slots" if available_slots == 0 else "open already, or enough on that side"
             logger.info("-> NO TRADE this cycle (%s)", reason)
 
     def get_stats(self) -> Dict:

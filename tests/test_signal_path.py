@@ -114,6 +114,33 @@ def test_a_decent_signal_becomes_a_paper_trade(bot, route, coin):
     assert meta["source_key"]
 
 
+def test_an_idea_without_a_strategy_leaves_a_copied_trade_alone(bot):
+    """Neither has a strategy number.  The bot took the copy for the idea's own older trade, and wanted to replace it."""
+    copied_wallet(bot)
+    copied = db.get_open_paper_trades()
+    bot.paper_trader.execute_strategy_signals([{
+        "id": None, "name": "polymarket_BTC_long", "strategy_type": "event_driven", "source": "polymarket",
+        "current_score": 0.7, "side": "long", "parameters": {"coins": ["BTC"], "avg_leverage": 2},
+    }], regime_data=dict(CALM))
+    trades = db.get_open_paper_trades()
+    assert [t["coin"] for t in trades] == ["kPEPE", "BTC"], verdicts()
+    assert trades[0]["id"] == copied[0]["id"]
+
+
+def test_the_last_place_goes_to_the_next_idea_when_the_best_is_refused(bot, monkeypatch):
+    """All good ideas go on while one place is free, and the rules still let only one of them have it."""
+    monkeypatch.setattr(bot.firewall, "max_positions", 1)
+    ideas = [{"id": None, "name": coin, "strategy_type": "breakout", "current_score": score, "side": "long",
+              "parameters": {"coins": [coin], "avg_leverage": 2}} for coin, score in (("BTC", 0.9), ("ETH", 0.8), ("kPEPE", 0.7))]
+    chosen = DecisionEngine({"max_positions": 1}).decide(ideas, regime_data=dict(CALM), open_positions=[])
+    assert len(chosen) == 3
+    real = bot.firewall.validate
+    monkeypatch.setattr(bot.firewall, "validate", lambda signal, **kw: (
+        (False, "not this one") if signal.coin == "BTC" else real(signal, **kw)))
+    bot.paper_trader.execute_strategy_signals(chosen, regime_data=dict(CALM))
+    assert [t["coin"] for t in db.get_open_paper_trades()] == ["ETH"], verdicts()
+
+
 @pytest.mark.parametrize("own, whole, side", [
     ("trending_up", "trending_down", "long"), ("trending_down", "trending_up", "short"),
 ])

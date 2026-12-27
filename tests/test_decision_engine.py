@@ -29,7 +29,6 @@ def test_decision_engine_prescreens_more_than_execution_cap():
     engine = DecisionEngine(
         {
             "min_decision_score": 0.0,
-            "max_trades_per_cycle": 1,
             "max_prescreen_candidates": 3,
             "max_positions": 8,
         }
@@ -150,3 +149,46 @@ def test_missing_direction_is_named_as_the_reason(monkeypatch):
     assert engine.decide([undirected, weak], regime_data={"overall_regime": "ranging", "overall_confidence": 0.8},
                          open_positions=[]) == []
     assert told == {"ref0": ("blocked", "missing_direction"), "ref1": ("blocked", "below_ranking_threshold")}
+
+
+def _held(count, **last):
+    """An account with so many open trades: copied ones, and as the last one the given trade."""
+    return [{"id": i, "strategy_id": None, "coin": f"C{i}", "side": "long", "metadata": '{"source": "copy_trade"}'}
+            for i in range(count - 1)] + [{"id": 99, "strategy_id": None, "metadata": "{}", **last}]
+
+
+def _breakouts(*coins):
+    return [{"id": 10 + i, "name": f"s{i}", "strategy_type": "breakout", "current_score": 0.8 - i / 10, "side": "long",
+             "parameters": {"coins": [coin]}} for i, coin in enumerate(coins)]
+
+
+def test_the_last_free_place_is_offered_to_the_next_idea_too(monkeypatch):
+    """With seven of eight places taken only the best idea went on.  It was open already, so the place stayed empty."""
+    from src.data import decision_coverage
+
+    told = {}
+    monkeypatch.setattr(decision_coverage, "expect", lambda _route, items: [f"ref{i}" for i, _ in enumerate(items)])
+    monkeypatch.setattr(decision_coverage, "resolve", lambda ref, state, reason=None, **_: told.update({ref: (state, reason)}))
+    chosen = DecisionEngine().decide(_breakouts("BTC", "ETH", "SOL"),
+                                     open_positions=_held(7, strategy_id=10, coin="BTC", side="long"))
+    assert [idea["_decision_coin"] for idea in chosen] == ["ETH", "SOL"]
+    assert told["ref0"] == ("blocked", "matching_strategy_position_exists")
+    assert DecisionEngine().decide(_breakouts("ETH"), open_positions=_held(8, coin="BTC", side="long")) == []
+
+
+@pytest.mark.parametrize("held, goes_on", [
+    ({"strategy_id": 10, "coin": "BTC", "side": "long"}, False),
+    ({"strategy_id": 10, "coin": "BTC", "side": "short"}, True),    # it has turned round
+    ({"strategy_id": 11, "coin": "BTC", "side": "long"}, True),     # another strategy holds it
+    ({"strategy_id": None, "coin": "BTC", "side": "long"}, True),   # a copied wallet holds it
+])
+def test_only_the_strategys_own_trade_counts_as_open_already(held, goes_on):
+    assert bool(DecisionEngine().decide(_breakouts("BTC"), open_positions=_held(1, **held))) is goes_on
+
+
+@pytest.mark.parametrize("source, goes_on", [("polymarket", False), ("copy_trade", True)])
+def test_an_idea_without_a_strategy_is_compared_with_its_own_source(source, goes_on):
+    idea = {"id": None, "name": "polymarket_BTC_long", "strategy_type": "event_driven", "source": "polymarket",
+            "current_score": 0.7, "side": "long", "parameters": {"coins": ["BTC"]}}
+    held = _held(1, coin="BTC", side="long", metadata='{"source": "%s"}' % source)
+    assert bool(DecisionEngine().decide([idea], open_positions=held)) is goes_on

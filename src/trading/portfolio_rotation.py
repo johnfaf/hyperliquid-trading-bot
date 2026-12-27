@@ -8,7 +8,6 @@ only rotates when a materially better idea appears.
 """
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -16,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import config
 from src.analysis.regime_detector import own_trend
+from src.analysis.trade_analytics import trade_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +189,7 @@ class PortfolioRotationManager:
         regime_data: Optional[Dict] = None,
     ) -> float:
         """Score an incumbent position on a normalized scale (0..1)."""
-        metadata = self._metadata(trade)
+        metadata = trade_metadata(trade)
         confidence = self._clamp(float(metadata.get("confidence", 0.35) or 0.35), 0.0, 1.0)
         source_quality = self._clamp(float(metadata.get("source_accuracy", 0.0) or 0.0), 0.0, 1.0)
         alignment_bonus = self._alignment_bonus(trade.get("coin", ""), trade.get("side", ""), regime_data)
@@ -532,18 +532,6 @@ class PortfolioRotationManager:
             return str(side.value).lower()
         return str(side).lower()
 
-    @staticmethod
-    def _metadata(trade: Dict) -> Dict:
-        metadata = trade.get("metadata", {})
-        if isinstance(metadata, dict):
-            return metadata
-        if isinstance(metadata, str):
-            try:
-                return json.loads(metadata or "{}")
-            except Exception:
-                return {}
-        return {}
-
     def _return_pct(self, trade: Dict) -> float:
         entry = float(trade.get("entry_price", 0) or 0)
         size = float(trade.get("size", 0) or 0)
@@ -618,7 +606,7 @@ class PortfolioRotationManager:
         return max(self.replacement_threshold + self.churn_penalty + cost_penalty, self.replacement_threshold)
 
     def _funding_cost_rate(self, victim_trade: Dict, candidate_signal) -> float:
-        metadata = self._metadata(victim_trade)
+        metadata = trade_metadata(victim_trade)
         funding_rate = self._first_float(
             getattr(candidate_signal, "funding_rate", None),
             getattr(candidate_signal, "coin_funding_rate", None),

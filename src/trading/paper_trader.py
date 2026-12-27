@@ -24,7 +24,7 @@ from src.core import clock_provider
 from src.core.api_manager import Priority
 from src.core.coin_names import exchange_coin, strategy_coins
 from src.analysis.regime_detector import own_trend
-from src.analysis.trade_analytics import ONE_TRY_SIZE, may_try_again, trade_return
+from src.analysis.trade_analytics import ONE_TRY_SIZE, may_try_again, trade_metadata, trade_return
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
@@ -32,6 +32,7 @@ from src.data import hourly_inputs
 from src.data import hyperliquid_client as hl
 from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource, RiskParams
 from src.signals.strategy_side import strategy_side
+from src.signals.decision_engine import trades_of
 from src.signals.decision_firewall import DecisionFirewall, release
 from src.signals.agent_scoring import AgentScorer
 from src.analysis.features import FeatureEngine
@@ -288,16 +289,6 @@ class PaperTrader:
             )
 
     @staticmethod
-    def _trade_metadata(trade: Dict) -> Dict:
-        meta = trade.get("metadata", {})
-        if isinstance(meta, str):
-            try:
-                meta = json.loads(meta or "{}")
-            except (json.JSONDecodeError, TypeError):
-                meta = {}
-        return dict(meta or {})
-
-    @staticmethod
     def _fallback_risk_policy(trade: Dict) -> Dict[str, float]:
         entry_price = float(trade.get("entry_price", 0) or 0)
         leverage = max(float(trade.get("leverage", 1) or 1), 1.0)
@@ -321,7 +312,7 @@ class PaperTrader:
         }
 
     def _resolve_trade_risk_policy(self, trade: Dict) -> Dict[str, float]:
-        meta = self._trade_metadata(trade)
+        meta = trade_metadata(trade)
         risk_policy = meta.get("risk_policy", {})
         if isinstance(risk_policy, dict) and risk_policy.get("stop_roe_pct"):
             return dict(risk_policy)
@@ -421,7 +412,7 @@ class PaperTrader:
     ) -> None:
         """Track MFE/MAE for TP/SL path analytics while a trade is open."""
         try:
-            meta = self._trade_metadata(trade)
+            meta = trade_metadata(trade)
             current_roe = self._price_roe_pct(trade, current_price)
             prev_mfe_roe = float(meta.get("mfe_roe_pct", 0.0) or 0.0)
             prev_mae_roe = float(meta.get("mae_roe_pct", 0.0) or 0.0)
@@ -615,7 +606,7 @@ class PaperTrader:
                         "missing_asset": 0, "other_error": 0}
         for strategy, ref in evaluations:
             try:
-                existing = [t for t in open_trades if t["strategy_id"] == strategy.get("id")]
+                existing = trades_of(strategy, open_trades)
 
                 # Generate signal from strategy
                 signal = self._generate_signal(strategy, mids, regime_data=regime_data)
@@ -649,7 +640,8 @@ class PaperTrader:
                         )
                         continue
 
-                    signal["existing_strategy_trade_id"] = existing[0].get("id")
+                    if strategy.get("id") is not None:      # One strategy holds one trade, so the new one replaces it.
+                        signal["existing_strategy_trade_id"] = existing[0].get("id")
 
                 # Enrich with feature engine data
                 coin = signal["coin"]
@@ -2214,7 +2206,7 @@ class PaperTrader:
             sl_armed = position_age_s >= sl_min_hold_s if sl_min_hold_s > 0 else True
 
             # Check stop loss (using potentially updated SL)
-            hard_stop = float(self._trade_metadata(trade).get("initial_stop_loss") or trade.get("stop_loss") or 0)
+            hard_stop = float(trade_metadata(trade).get("initial_stop_loss") or trade.get("stop_loss") or 0)
             is_long = trade["side"] == "long"
             tightened = sl and hard_stop > 0 and (sl > hard_stop if is_long else sl < hard_stop)
             if tightened and sl_armed and (current_price <= sl if is_long else current_price >= sl):
