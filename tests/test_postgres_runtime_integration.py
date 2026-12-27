@@ -16,11 +16,15 @@ def dsn(tmp_path, monkeypatch):
     dsn = os.getenv("HL_AUDIT_POSTGRES_DSN")
     if not dsn:
         pytest.skip("requires the disposable Postgres integration service")
+    from psycopg import connect
     from psycopg.conninfo import conninfo_to_dict
 
     if conninfo_to_dict(dsn).get("dbname") != "hl_audit_integration":
         pytest.fail("integration test only runs in the dedicated test database")
     postgres._close_pool()
+    with connect(dsn) as pg:        # Every test starts with an empty database.
+        pg.execute("DROP SCHEMA public CASCADE")
+        pg.execute("CREATE SCHEMA public")
     monkeypatch.setattr(config, "POSTGRES_DSN", dsn)
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "bot.db"))
     monkeypatch.setattr(config, "DB_BACKEND", "dualwrite")
@@ -97,6 +101,59 @@ def test_a_wallet_search_leaves_the_same_rows_in_both_databases(dsn):
             (wallets[0], True, 24), (wallets[2], True, 24)]
         assert len(both("SELECT id, wallet_address, coin, side, closed_pnl, is_liquidation FROM wallet_fills ORDER BY id")) == 48
         assert len(both("SELECT id, trader_address, coin FROM position_snapshots ORDER BY id")) == 6
+
+
+def test_a_copy_out_of_step_is_filled_again(dsn, capsys):
+    from psycopg import connect
+
+    from scripts import backfill_postgres, check_dualwrite_parity
+
+    db.init_db()
+    db.init_paper_account(1000.)
+    wallets = ["0x" + digit * 40 for digit in "456"]
+    for wallet in wallets:
+        db.upsert_trader(wallet, total_pnl=1.)
+        db.save_position_snapshot(wallet, "BTC", "long", 1., 100.)
+    with db.get_connection() as conn:
+        for details in ('{"mean": NaN}', "no JSON"):
+            conn.execute("INSERT INTO research_logs (timestamp, cycle_type, summary, details) VALUES ('2026-12-27T10:00:00', 'odd', '', ?)", (details,))
+    with connect(dsn) as pg:        # What an outage and an old copy leave behind.
+        pg.execute("DELETE FROM position_snapshots WHERE trader_address = %s", (wallets[1],))
+        pg.execute("DELETE FROM traders WHERE address = %s", (wallets[1],))
+        pg.execute("INSERT INTO traders (address, first_seen, last_updated) VALUES ('gone', now(), now())")
+        pg.execute("SELECT setval('position_snapshots_id_seq', 1, false)")
+
+    assert check_dualwrite_parity.main([]) == 1
+    assert "  position_snapshots: 3 in SQLite" in capsys.readouterr().out
+    assert backfill_postgres.main() == 0
+    assert check_dualwrite_parity.main([]) == 0
+    assert "Both databases are equal." in capsys.readouterr().out
+    with connect(dsn) as pg:
+        assert [row[0] for row in pg.execute("SELECT address FROM traders ORDER BY address")] == wallets
+        assert [tuple(row) for row in pg.execute("SELECT details, timestamp FROM research_logs ORDER BY id")] == [
+            (details, datetime(2026, 12, 27, 10, tzinfo=timezone.utc)) for details in ({"mean": None}, {})]
+        assert pg.execute("SELECT nextval('position_snapshots_id_seq')").fetchone() == (4,)
+
+
+def test_a_copy_that_fails_leaves_everything_as_it_was(dsn):
+    from psycopg import connect
+
+    from scripts import backfill_postgres
+
+    db.init_db()
+    wallet = "0x" + "7" * 40
+    db.upsert_trader(wallet, total_pnl=1.)
+    db.save_position_snapshot(wallet, "BTC", "long", 1., 100.)
+    with db.get_connection(for_read=True) as conn:       # Only in SQLite: a time that is none.
+        conn.execute("UPDATE position_snapshots SET timestamp = 'at noon'")
+    with connect(dsn) as pg:
+        before = pg.execute("SELECT count(*) FROM traders").fetchone()
+    with pytest.raises(Exception, match="at noon") as error:
+        backfill_postgres.main()
+    assert "position_snapshots" in error.value.__notes__[0]
+    with connect(dsn) as pg:
+        assert pg.execute("SELECT count(*) FROM traders").fetchone() == before
+        assert pg.execute("SELECT count(*) FROM position_snapshots WHERE trader_address = %s", (wallet,)).fetchone() == (1,)
 
 
 def test_funded_close_is_atomic_in_dualwrite(dsn, tmp_path, monkeypatch):
