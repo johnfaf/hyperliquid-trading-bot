@@ -128,9 +128,12 @@ def test_rotation_guardrail_caps_replacements_per_hour():
     victim = _open_trade(1, confidence=0.10, minutes_ago=200, coin="ARB")
     manager.register_replacement(victim, new_coin="ETH", new_side="long")
 
-    decision = manager.decide(MockSignal(confidence=0.95), [victim, _open_trade(2, confidence=0.5, minutes_ago=200)])
+    other = _open_trade(2, confidence=0.5, minutes_ago=200)
+    decision = manager.decide(MockSignal(confidence=0.95), [victim, other])
     assert decision.action == "reject"
     assert "cap hit" in decision.reason
+    # Nothing has to go for a free place, so the cap has no say there.
+    assert manager.decide(MockSignal(confidence=0.95), [other]).action == "open"
 
 
 def test_rotation_tracks_replacement_outcomes():

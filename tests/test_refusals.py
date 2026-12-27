@@ -56,6 +56,17 @@ def test_no_refusal_in_the_code_is_without_a_name():
     ("Source allocator paused copy_trade:0xab (paused)", "source_paused"),
     ("Calibration quarantine for options_flow", "quarantine"),
     ("Paper equity risk: peak_equity_drawdown_limit", "loss_limit"),
+    ("portfolio_equity_risk: paper portfolio risk: daily_equity_loss_limit", "loss_limit"),
+    ("Paper equity risk: equity_quotes_incomplete", "account_unavailable"),  # no loss: a price was missing
+    ("portfolio_equity_risk: paper portfolio risk: equity_snapshot_stale", "account_unavailable"),
+    ("reserved slots held for stronger arrivals (score 0.67 < 0.78)", "last_places"),
+    ("replacement cap hit: 4/4 in last hour", "swapped_enough"),
+    ("ETH in forced-exit cooldown (44m remaining)", "cooldown"),
+    ("blocked immediate round-trip re-entry on ETH (long->short)", "cooldown"),
+    ("watch_rotation_deferred", "no_swap"),
+    ("Claude reject: the trend is over", "model_says_no"),
+    ("HYPE short conflicts with recent bullish SMA24 crossover", "watch_conflict"),
+    ("Memory block: Similar setups lost (WR=10%)", "past_losses"),
     ("Event risk: High-impact release imminent: CPI (12m)", "event_risk"),
     ("improvement 0.02 <= required threshold 0.10", "not_better"),
     ("BTC short is on the per-coin-side blocklist (PER_COIN_SIDE_BLOCKLIST)", "blocklist"),
@@ -73,6 +84,7 @@ def test_an_unknown_reason_keeps_its_words_and_loses_its_numbers():
     rule = refusals.explain("Moon phase 73% > 50% (full moon)")
     assert (rule.name, rule.title) == ("moon_phase", "Moon phase")
     assert "73%" in rule.meaning
+    assert refusals.explain(rule.name).meaning == ""  # only the name is left of it: nothing more to say
     assert refusals.name(None) == refusals.name("") == "unknown"
 
 

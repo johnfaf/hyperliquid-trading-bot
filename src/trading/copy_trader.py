@@ -251,7 +251,7 @@ class CopyTrader:
     ) -> bool:
         source_norm = str(source_trader or "").strip().lower()
         coin_norm = str(coin or "").strip().upper()
-        side_norm = str(side or "").strip().lower()
+        side_norm = str(getattr(side, "value", side) or "").strip().lower()
         if not source_norm or not coin_norm or not side_norm:
             return False
         for trade in open_trades or []:
@@ -783,6 +783,14 @@ class CopyTrader:
                         summary["sides"].add(str(signal.get("side", "?")).lower())
                         reject(blocklist_reason)
                         continue
+                    # After a restart the scan sees every trade of its wallets as new. Those that we hold
+                    # already would take the few places of this round from the others.
+                    if signal["type"] == "copy_open" and self._has_open_copy_from_source(
+                        open_trades, source_trader=signal.get("source_trader", ""),
+                        coin=signal["coin"], side=signal["side"],
+                    ):
+                        reject("copy_already_open_from_source")
+                        continue
                     if (
                         candidate_cap > 0
                         and len(pending_entries) >= candidate_cap
@@ -941,6 +949,10 @@ class CopyTrader:
                     )
                     self._journal_entry_result(trade_signal, "rotation", "rotation_rejected", "rotation_dry_run")
                     continue
+                if config.PAPER_WATCH_ENABLED:
+                    # The watch can still refuse the copy when the old trade is gone already.
+                    self._journal_entry_result(trade_signal, "rotation", "rotation_rejected", "watch_rotation_deferred")
+                    continue
 
             if decision.action == "replace":
                 victim = next(
@@ -1088,9 +1100,10 @@ class CopyTrader:
                         decision.reason,
                     )
             else:
+                rule = signal.get("_refused_by")  # without one, no rule said no: opening the trade failed
                 self._journal_entry_result(
-                    trade_signal, "paper_execution", "paper_open_failed",
-                    signal.get("_open_failure_reason", "open_paper_trade_failed"), firewall_status,
+                    trade_signal, "paper_execution", "risk_rejected" if rule else "paper_open_failed",
+                    rule or signal.get("_open_failure_reason", "open_paper_trade_failed"), firewall_status,
                 )
 
         if executed:
@@ -1195,7 +1208,7 @@ class CopyTrader:
                 "Copy trade %s %s skipped: regime modifier zeroed size",
                 signal.get("side", "?"), signal.get("coin", "?"),
             )
-            signal["_open_failure_reason"] = "invalid_position_size"
+            signal["_refused_by"] = "invalid_position_size"
             return None
 
         size = size_usd / price
@@ -1221,7 +1234,7 @@ class CopyTrader:
                 signal["coin"],
                 signal.get("source_trader", ""),
             )
-            signal["_open_failure_reason"] = "copy_already_open_from_source"
+            signal["_refused_by"] = "copy_already_open_from_source"
             return None
 
         # CRITICAL: No conflicting sides on same asset
@@ -1234,13 +1247,13 @@ class CopyTrader:
             ).strip().lower()
             if t_side_norm and t_side_norm != side_norm:
                 logger.debug(f"Copy skip: conflicting side for {signal['coin']}")
-                signal["_open_failure_reason"] = "conflicting_position_side"
+                signal["_refused_by"] = "conflicting_position_side"
                 return None
 
         # Check basic risk: max 5 copy trades per coin (same direction only)
         coin_copies = sum(1 for t in open_trades if t.get("coin") == signal["coin"])
         if coin_copies >= 5:
-            signal["_open_failure_reason"] = "copy_coin_position_cap"
+            signal["_refused_by"] = "copy_coin_position_cap"
             return None
 
         try:
@@ -1304,7 +1317,7 @@ class CopyTrader:
                 "metadata": metadata,
             }
         except PaperEntryBlocked as exc:
-            signal["_open_failure_reason"] = exc.reason
+            signal["_refused_by"] = exc.reason
             logger.info("Copy trade %s %s not opened: %s", side_norm, signal["coin"], exc)
             return None
         except Exception as e:

@@ -44,6 +44,9 @@ KNOWN = (
     Refusal("signals_disagree", "Signals disagree",
             "Other signals point the other way for the same coin.", IDEA,
             r"conflicting long and short|signal conflict"),
+    Refusal("model_says_no", "Language model said no",
+            "The language model that may look at each idea found a reason against this one.", IDEA,
+            r"claude re(ject|duced)"),
     Refusal("no_trend", "No trend to follow",
             "The strategy follows trends, and this coin has none right now.", IDEA, r"missing direction"),
     Refusal("no_signal", "No idea right now", "The strategy sees nothing to do.", IDEA, r"no signal"),
@@ -60,7 +63,12 @@ KNOWN = (
             "The price is far below its 20-hour average. After such a fall prices rather recover, so no short.", MARKET,
             r"entry too extended"),
     Refusal("watch_conflict", "Short against a fresh rise",  # until December 2026
-            "The price just crossed above its 24-hour average, so no short.", MARKET, r"watch conflict"),
+            "The price just crossed above its 24-hour average, so no short.", MARKET,
+            r"watch conflict|\S+ short conflicts with"),
+    Refusal("ran_far", "Price ran far already",  # until December 2026
+            "The price had risen or fallen a lot, so it was thought to turn.", MARKET, r"exhaustion block"),
+    Refusal("economy", "Economy looked risky",  # until December 2026
+            "The part that watched the whole economy allowed no new trades.", MARKET, r"macro regime blocks"),
     Refusal("costs_too_high", "Costs too much",
             "Fees, spread and funding are too large for what this trade can win.", MARKET, r"costs too high"),
     Refusal("funding_cost", "Funding too dear",
@@ -70,7 +78,7 @@ KNOWN = (
     Refusal("past_losses", "This kind lost money lately",
             "Similar trades lost money. One small paper trade a day may still try again.", RECORD,
             r"recent .*underperforming|(long|short)-side (guardrail|policy)|short (block|confidence)|"
-            r"scoped short-side|similar setups mostly lost"),
+            r"scoped short-side|similar setups mostly lost|(trade )?memory( block)?:"),
     Refusal("source_paused", "Source paused",
             "This source lost money. One small paper trade a day may still try again.", RECORD,
             r"source allocator paused|hard cutoff"),
@@ -78,7 +86,7 @@ KNOWN = (
             "A new or weak source needs more confidence than others.", RECORD, r"source allocator requires"),
     Refusal("quarantine", "Source in quarantine",  # until December 2026
             "Its confidence was far from what it really won. It leaves on its own once that fits again.", RECORD,
-            r"calibration quarantine"),
+            r"calibration quarantine|quarantine ece"),
     Refusal("source_accuracy", "Source wrong too often", "Too few of the source's trades won.", RECORD,
             r"source accuracy"),  # until December 2026
     Refusal("watch_cooldown", "Pause after a loss",
@@ -91,7 +99,8 @@ KNOWN = (
             "The account holds this coin the other way round.", TIMING,
             r"conflict: have|opposing position|conflicting position side"),
     Refusal("cooldown", "Just traded this coin",
-            "A coin rests for some minutes after each trade.", TIMING, r"(pyramiding )?cooldown"),
+            "A coin rests for some minutes after each trade.", TIMING,
+            r"(pyramiding )?cooldown|\S+ in forced-exit cooldown|blocked immediate"),
     Refusal("adds_to_loser", "Would add to a losing trade",
             "The open trade in this coin is losing, so nothing is added.", TIMING, r"losing average-down"),
     Refusal("cycle_cap", "Enough for this round",
@@ -99,11 +108,22 @@ KNOWN = (
             r"cycle cap|copy execution cap|copy candidate cap"),
     Refusal("daily_limit", "Source used up its day",
             "Each source may open only a few trades a day, a new one even fewer.", TIMING, r"source/day cap"),
+    Refusal("last_places", "Last places kept free",
+            "The last free places are only for very sure ideas.", TIMING, r"reserved slots held"),
+    Refusal("swapped_enough", "Swapped enough trades",
+            "Enough open trades had to make room for new ones lately.", TIMING,
+            r"replacement (budget|cap)"),
+    Refusal("no_swap", "Would replace an open trade",
+            "While the price watch runs, no open trade is closed to make room for a new one.", TIMING,
+            r"rotation (disabled|dry run)|watch rotation"),
     Refusal("not_better", "Not better than what is held",
             "All places are taken and the idea does not beat the weakest open trade.", TIMING,
-            r"improvement|all incumbents|replacement budget|reserved high-conviction|incumbent not found|"
-            r"rotation (disabled|dry run)|watch rotation|candidate .* below|.*beats incumbent"),
+            r"improvement|all incumbents|reserved high-conviction|incumbent not found|candidate .* below|.*beats incumbent"),
     # The account's own limits
+    Refusal("account_unavailable", "Account value unknown",
+            "The account's value could not be worked out, mostly because an open trade had no price just then.", DATA,
+            r"(paper|portfolio) equity risk.* equity (snapshot|quotes|baseline|history)|live balance unavailable|"
+            r"(paper|live|account).*(balance|margin|account) unavailable|copy guardrail unavailable"),
     Refusal("position_limit", "All places taken",
             "The account holds as many trades as it may, in total or in this coin.", LIMIT, r"max positions|copy position cap"),
     Refusal("exposure_limit", "Too much money at work",
@@ -130,9 +150,6 @@ KNOWN = (
     Refusal("watch_behind", "Price watch is behind",
             "The quick check of open trades is late. Nothing opens until it has caught up.", DATA,
             r"watch (stale|uncovered)"),
-    Refusal("account_unavailable", "Account value unknown", "The account's balance could not be read.", DATA,
-            r"live balance unavailable|(paper|live|account).*(balance|margin|account) unavailable|"
-            r"copy guardrail unavailable"),
     # Something is wrong
     Refusal("copy_off", "Copy trading is off", "COPY_TRADER_ENABLED is off.", LIMIT, r"copy trader disabled"),
     Refusal("llm_unavailable", "AI filter did not answer", "The AI filter is on, but its service failed.", FAULT,
@@ -162,7 +179,7 @@ def explain(reason) -> Refusal:
             return rule
     words = re.sub(r"\S*\d\S*", " ", re.split(r"[:(]", plain, maxsplit=1)[0])
     words = " ".join(re.findall(r"[a-z][a-z'-]*", words))[:60].strip() or "unknown"
-    return Refusal(words.replace(" ", "_"), words[0].upper() + words[1:], text[:160], IDEA, "")
+    return Refusal(words.replace(" ", "_"), words[0].upper() + words[1:], text[:160] if " " in text else "", IDEA, "")
 
 
 def name(reason) -> str:

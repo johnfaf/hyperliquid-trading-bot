@@ -98,7 +98,7 @@ def test_zero_copy_size_is_journaled_without_closing_incumbent(copy_trader, monk
     assert outcome is not None and not outcome["action_taken"]
 
 
-def test_copy_approval_is_not_execution_when_duplicate_is_skipped(copy_trader):
+def approving(copy_trader):
     def validate(signal, *, dry_run=False, **kwargs):
         if not dry_run:
             decision_journal.update_decision_status(
@@ -107,32 +107,60 @@ def test_copy_approval_is_not_execution_when_duplicate_is_skipped(copy_trader):
         return True, ""
 
     copy_trader.firewall = SimpleNamespace(validate=validate)
+
+
+def ends_of(coin):
+    """(status, reason, what the firewall said) of every refused idea in this coin."""
+    with db.get_connection() as conn:
+        return [tuple(row) for row in conn.execute(
+            "SELECT o.final_status, s.rejection_reason, s.firewall_decision FROM decision_outcomes o "
+            "JOIN decision_snapshots s USING (decision_id) "
+            "WHERE s.coin = ? AND o.action_taken = 0 AND o.paper_trade_id IS NULL ORDER BY s.created_at", (coin,))]
+
+
+@pytest.mark.parametrize("stopped_by, status, reason", [
+    (PaperEntryBlocked("portfolio_equity_risk", "paper portfolio risk: daily_equity_loss_limit"),
+     "risk_rejected", "portfolio_equity_risk: paper portfolio risk: daily_equity_loss_limit"),
+    (RuntimeError("disk full"), "paper_open_failed", "open_error: RuntimeError"),
+])
+def test_what_stops_an_approved_copy_is_named(copy_trader, monkeypatch, stopped_by, status, reason):
+    """The journal called every rule of the paper account a failed opening, and the records page an error."""
+    def stop(**_kwargs):
+        raise stopped_by
+
+    approving(copy_trader)
+    monkeypatch.setattr(db, "open_paper_trade", stop)
+    assert copy_trader.execute_copy_signals([copy_candidate()]) == []
+    assert ends_of("BTC") == [(status, reason, "approved")]
+
+
+def test_copies_that_are_open_already_leave_the_places_of_a_round_to_others(copy_trader):
+    """After a restart the scan sees every trade of its wallets as new, and those came first."""
+    approving(copy_trader)
     assert len(copy_trader.execute_copy_signals([copy_candidate()])) == 1
+    others = [copy_candidate(coin="ETH", source_trader=f"0x{number:040x}") for number in range(10)]
+    opened = copy_trader.execute_copy_signals([copy_candidate(), *others])
+    assert [trade["coin"] for trade in opened] == ["ETH"]
+    assert ends_of("BTC") == [("copy_prescreen_rejected", "copy_already_open_from_source", None)]
+    assert "copy_candidate_cap" not in {reason for _status, reason, _firewall in ends_of("ETH")}
+
+
+@pytest.mark.parametrize("watching", [True, False])
+def test_no_trade_makes_room_for_a_copy_that_the_watch_can_still_refuse(copy_trader, monkeypatch, watching):
+    monkeypatch.setattr(db, "get_open_paper_trades",
+                        lambda: [{"id": 123, "coin": "ETH", "side": "long", "entry_price": 100.0}])
+    monkeypatch.setattr(config, "ROTATION_ENGINE_ENABLED", True)
+    monkeypatch.setattr(config, "ROTATION_DRY_RUN_TELEMETRY", False)
+    monkeypatch.setattr(config, "PAPER_WATCH_ENABLED", watching)
+    monkeypatch.setattr(copy_trader.rotation_manager, "decide", lambda *a, **k: RotationDecision(
+        action="replace", reason="test", candidate_score=0.8, replacement_trade_id=123,
+    ))
+    closed = []
+    monkeypatch.setattr(copy_trader, "_close_trade", lambda trade, **k: closed.append(trade["id"]))
     assert copy_trader.execute_copy_signals([copy_candidate()]) == []
-    with db.get_connection() as conn:
-        outcome = conn.execute(
-            "SELECT * FROM decision_outcomes WHERE final_status = 'paper_open_failed'",
-        ).fetchone()
-        snapshot = conn.execute(
-            "SELECT * FROM decision_snapshots WHERE decision_id = ?", (outcome["decision_id"],),
-        ).fetchone()
-    assert snapshot["firewall_decision"] == "approved"
-    assert snapshot["rejection_reason"] == "copy_already_open_from_source"
-    assert not outcome["action_taken"] and outcome["paper_trade_id"] is None
-
-
-def test_a_guard_that_stops_a_copy_is_named(copy_trader, monkeypatch):
-    """The journal only said ``open_paper_trade_failed``, whichever guard of the paper account had said no."""
-    def blocked(**_kwargs):
-        raise PaperEntryBlocked("portfolio_equity_risk", "paper portfolio risk: daily_equity_loss_limit")
-
-    monkeypatch.setattr(db, "open_paper_trade", blocked)
-    assert copy_trader.execute_copy_signals([copy_candidate()]) == []
-    with db.get_connection() as conn:
-        reason, = conn.execute(
-            "SELECT s.rejection_reason FROM decision_snapshots s JOIN decision_outcomes o USING (decision_id)"
-            " WHERE o.final_status = 'paper_open_failed'").fetchone()
-    assert reason == "portfolio_equity_risk: paper portfolio risk: daily_equity_loss_limit"
+    assert closed == ([] if watching else [123])
+    assert ends_of("BTC")[0][:2] == (
+        ("rotation_rejected", "watch_rotation_deferred") if watching else ("rotation_victim_close_failed", "victim_close_failed"))
 
 
 def test_strategy_entry_persists_capped_size_without_changing_stop(copy_trader, monkeypatch):
