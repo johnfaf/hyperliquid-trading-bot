@@ -27,21 +27,13 @@ class _FakeLogger:
         self.errors.append(msg % args if args else msg)
 
 
-def test_restore_last_discovery_time_logs_and_returns_zero_on_failure(monkeypatch):
+def test_the_time_of_the_last_search_survives_a_restart():
+    main.db.init_db()
     bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
-    bot.logger = _FakeLogger()
-
-    class _BrokenCtx:
-        def __enter__(self):
-            raise RuntimeError("db locked")
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-    monkeypatch.setattr(main.db, "get_connection", lambda: _BrokenCtx())
-
     assert bot._restore_last_discovery_time() == 0.0
-    assert any("Could not restore last discovery timestamp" in msg for msg in bot.logger.warnings)
+    bot._last_discovery = 12345.67
+    bot._save_last_discovery_time()
+    assert bot._restore_last_discovery_time() == 12345.67
 
 
 def test_sleep_with_kill_switch_checks_survives_poll_and_check_errors(monkeypatch):

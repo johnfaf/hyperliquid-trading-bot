@@ -1,21 +1,4 @@
-"""
-Enhanced Telegram Alerts (V6)
-==============================
-Extends base telegram_bot.py with:
-- Daily P&L summary (automated)
-- Top trader movement alerts
-- Weekly performance digest
-- Golden wallet move alerts
-- Portfolio snapshot on demand
-
-Functions:
-- send_daily_pnl_summary() — Daily P&L report with statistics
-- send_trader_move_alert() — Alert on top trader position movements
-- send_weekly_digest() — Weekly strategy and performance review
-- send_golden_wallet_alert() — Golden wallet entry alerts
-- send_portfolio_snapshot() — Current portfolio state on demand
-- send_top_movers_alert() — Multi-trader consensus alerts
-"""
+"""Longer Telegram messages: the day's result, the week's result, the open positions, and a part that failed."""
 
 import logging
 from datetime import datetime, timedelta, timezone
@@ -244,9 +227,6 @@ def send_weekly_digest() -> bool:
     except Exception as e:
         logger.error(f"Failed to send weekly digest: {e}")
         return False
-
-
-# ─── Golden Wallet Alerts ─────────────────────────────────────────
 
 
 # ─── Portfolio Snapshot ────────────────────────────────────────────

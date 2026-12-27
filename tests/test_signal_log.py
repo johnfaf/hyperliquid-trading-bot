@@ -234,8 +234,9 @@ def test_followed_wallets_are_recorded_but_not_failed_lookups(log, clock, monkey
 
 def test_fast_cycle_records_the_copy_scan_once_known_and_the_wallet_list(log, clock, monkeypatch):
     from src.core.cycles import fast_cycle
-    traders = [{"address": WALLET, "total_pnl": 5, "win_rate": 0.6, "metadata": "large"}, {"address": "0xother", "total_pnl": 1}]
-    monkeypatch.setattr("src.data.database.get_copyable_traders", lambda **kwargs: traders)
+    traders = [{"address": "0xlost", "total_pnl": 9, "metadata": '{"copies": 10, "copies_result": -1, "large": 1}'},
+               {"address": WALLET, "total_pnl": 5, "win_rate": 0.6, "metadata": '{"copies": 10, "copies_result": 1}'}]
+    monkeypatch.setattr("src.data.database.get_active_traders", lambda **kwargs: traders)
     trader = SimpleNamespace(_position_cache={WALLET: {"BTC": position()}}, _position_cache_ts={WALLET: (T0 - 5_000) / 1000},
                              scan_top_traders=lambda top_n: [])
     monkeypatch.setattr(fast_cycle, "check_file_kill_switch", lambda container: False)
@@ -252,27 +253,10 @@ def test_fast_cycle_records_the_copy_scan_once_known_and_the_wallet_list(log, cl
     with sqlite3.connect(log.path) as db:
         assert db.execute("SELECT cycles FROM recording_days").fetchall() == [(2,)]
         ((members,),) = db.execute("SELECT members FROM wallet_rosters").fetchall()
-    assert [(m["rank"], m["watched"], m["address"]) for m in json.loads(members)] == [(1, True, WALLET), (2, False, "0xother")]
-
-
-def test_golden_wallets_record_positions_and_every_candidate(log, clock, monkeypatch):
-    from src.discovery import golden_bridge
-    monkeypatch.setattr(golden_bridge, "get_live_golden_wallets", lambda: [{"address": WALLET, "win_rate": 60}])
-    monkeypatch.setattr("src.discovery.golden_wallet.get_all_wallet_reports",
-                        lambda: [{"address": WALLET, "is_golden": 1, "raw_equity_curve": "x" * 999}, {"address": "0xloser", "is_golden": 0}])
-    held = [{"coin": "BTC", **position()}]
-    monkeypatch.setattr(golden_bridge.hl, "get_user_state", lambda address: {"positions": list(held)})
-    for _ in range(3):
-        clock.now += MINUTE
-        assert len(golden_bridge.get_golden_copy_signals(mids={"BTC": 101.0})) == 1
-    held.clear()
-    clock.now += MINUTE
-    golden_bridge.get_golden_copy_signals(mids={"BTC": 102.0})
-
-    assert [(r["side"], r["price"]) for r in rows(log, "golden_copy")] == [("long", 101.0), ("flat", 102.0)]
-    with sqlite3.connect(log.path) as db:
-        ((members,),) = db.execute("SELECT members FROM wallet_rosters").fetchall()
-    assert [m["is_golden"] for m in json.loads(members)] == [1, 0] and "equity" not in members
+    # Those that are not copied are kept too: looking back at the chosen ones alone makes copying look better than it is.
+    assert [(m["rank"], m["watched"], m["copy_score"], m["address"]) for m in json.loads(members)] == [
+        (None, False, -0.05, "0xlost"), (1, True, 0.05, WALLET)]
+    assert "large" not in members
 
 
 def test_whale_prints_are_recorded_once_even_after_a_restart(log, clock):

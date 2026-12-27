@@ -222,8 +222,11 @@ class TTLCache:
 
     def put(self, key: str, value: Any, ttl: Optional[float] = None):
         with self._lock:
-            ttl = ttl if ttl is not None else self.default_ttl
-            self._cache[key] = (value, time.monotonic() + ttl)
+            now = time.monotonic()
+            # Nobody asks twice for a wallet's trades since a certain moment, so old answers would fill the memory.
+            for old in [k for k, (_value, expiry) in self._cache.items() if expiry <= now]:
+                del self._cache[old]
+            self._cache[key] = (value, now + (ttl if ttl is not None else self.default_ttl))
             self._cache.move_to_end(key)
             # Evict oldest if over capacity
             while len(self._cache) > self.max_size:
@@ -262,7 +265,6 @@ _BASE_CACHE_TTLS = {
                                 #   may be queried by discovery + copy trader within 10s)
     "userFills": 30.0,         # Fill history: 30s (doesn't change between cycle phases)
     "userFunding": 120.0,      # Funding payments: 2 min
-    "leaderboard": 300.0,      # Leaderboard: 5 min (only refreshed hourly anyway)
     "candleSnapshot": 60.0,    # Candles: 60s (already minute-level data, 1m freshness is adequate)
     "fundingHistory": 300.0,   # Funding history: 5 min
 }
@@ -283,7 +285,6 @@ REQUEST_PRIORITIES = {
     "userFills": Priority.NORMAL,
     "metaAndAssetCtxs": Priority.NORMAL,
     "l2Book": Priority.NORMAL,
-    "leaderboard": Priority.LOW,
     "meta": Priority.LOW,
     "candleSnapshot": Priority.NORMAL,
     "fundingHistory": Priority.LOW,

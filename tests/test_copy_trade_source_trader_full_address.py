@@ -4,7 +4,7 @@
 User-reported symptom: source allocator kept rejecting copy_trade signals
 with the message "Source allocator requires 45% confidence for
 copy_trade:0x1ee7a73c (got 43%)". The 10-character key was the smoking
-gun -- the signal generators in ws_position_monitor.py and golden_bridge.py
+gun -- the generators of these signals
 were writing `source_trader = address[:10]`. That caused:
 
   1. agent_scorer to fragment scores between full-form and short-form
@@ -32,7 +32,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = [
     "src/notifications/ws_position_monitor.py",
-    "src/discovery/golden_bridge.py",
     "src/trading/copy_trader.py",
 ]
 

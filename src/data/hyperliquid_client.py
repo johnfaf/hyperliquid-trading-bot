@@ -96,18 +96,6 @@ def normalize_fill_side(side: Any, direction: Any = "") -> str:
     return ""
 
 
-def mask_display_name(value: Any) -> Optional[str]:
-    """Return a fixed redaction for human-readable labels from public leaderboards."""
-    if not isinstance(value, str):
-        return None
-    clean = value.strip()
-    if not clean:
-        return None
-    if len(clean) == 1:
-        return f"{clean[0]}***"
-    return f"{clean[0]}***{clean[-1]}"
-
-
 def _warn_invalid_entry_price_once(address: str, coin: str, raw_entry_price: Any) -> None:
     masked_address = address[:10] if isinstance(address, str) else "<unknown>"
     symbol = str(coin or "?")
@@ -362,38 +350,17 @@ def get_user_fills(address: str, start_time: Optional[int] = None, most: int = 1
 # --- Leaderboard -------------------------------------------------
 
 def get_leaderboard():
+    """Every wallet with a sizeable account: its profit and its volume of the day, the week, the month and ever.
+
+    That is about 50,000 rows and 40 MB, and does not count towards the limit.  None if there is no answer.
     """
-    Fetch the Hyperliquid leaderboard from multiple sources.
-    Returns raw data from whichever source responds.
-
-    Note: The info endpoint's {"type": "leaderboard"} returns 422 BAD_PAYLOAD
-    on newer API versions, so we try the stats endpoint first.
-    """
-    # Method 1: Stats data endpoint (used by the frontend - most reliable).  It does not count towards the limit.
     try:
-        resp = requests.get(
-            "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard",
-            timeout=30,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            logger.info(f"Leaderboard from stats endpoint: type={type(data).__name__}")
-            return data
-        logger.warning(f"Stats leaderboard returned {resp.status_code}")
-    except Exception as e:
-        logger.warning(f"Stats leaderboard failed: {e}")
-
-    # Method 2: Fallback to info endpoint (may 422 on newer API versions)
-    try:
-        data = _post({"type": "leaderboard"}, priority=Priority.LOW)
-        if data:
-            logger.info(f"Leaderboard from info endpoint: type={type(data).__name__}, "
-                       f"keys={list(data.keys()) if isinstance(data, dict) else f'list[{len(data)}]'}")
-            return data
-    except Exception as e:
-        logger.debug(f"Info leaderboard fallback failed: {e}")
-
-    return None
+        answer = requests.get("https://stats-data.hyperliquid.xyz/Mainnet/leaderboard", timeout=30)
+        answer.raise_for_status()
+        return answer.json()
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("The exchange sent no leaderboard: %s", exc)
+        return None
 
 
 # --- Order Book & Market Data ------------------------------------

@@ -62,7 +62,7 @@ For new-position signals only, the copy worker records the discovery receipt
 and reference prices before the normal gates run. Classification uses only
 the adaptive receipt available then, no more than seven days old. Except for
 explicit detector flags, capped, thin, or low-confidence history stays
-unverified. Golden-wallet signals, flips, scale-ins, and older signals are
+unverified. Flips, scale-ins, and older signals are
 not relabeled.
 
 - Wallet-to-mid measures adverse price drift from the source position's

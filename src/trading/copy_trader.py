@@ -52,14 +52,12 @@ _FORECAST_SURE = 0.58  # from here on a forecast against a copy refuses it
 #   copy_open:    base 0.50 — new unconfirmed position, moderate conviction
 #   copy_scale_in: base 0.40 — adding to existing position is cautious (less info)
 #   copy_flip:    base 0.60 — reversal implies strong directional conviction
-#   golden_copy:  base 0.55 — golden wallet signal, slightly elevated base
 # Win-rate contribution: +0 to +0.50 depending on trader quality.
 _SIGNAL_CONFIDENCE_MODEL: Dict[str, Dict[str, float]] = {
     "copy_open":    {"base": 0.50, "max": 0.90},
     "copy_scale_in": {"base": 0.40, "max": 0.85},
     "copy_scale_out": {"base": 1.00, "max": 1.00},
     "copy_flip":    {"base": 0.60, "max": 0.95},
-    "golden_copy":  {"base": 0.55, "max": 0.90},
     "copy_close":   {"base": 1.00, "max": 1.00},   # Exit is always full conviction
 }
 
@@ -204,7 +202,6 @@ class CopyTrader:
             "copy_open",
             "copy_scale_in",
             "copy_flip",
-            "golden_copy",
         }:
             return ""
         source_trader = str(signal.get("source_trader", "") or "").strip().lower()
@@ -320,23 +317,7 @@ class CopyTrader:
 
     @staticmethod
     def _calculate_signal_confidence(signal_type: str, trader_win_rate: float) -> float:
-        """
-        Calculate copy signal confidence using the explicit model in
-        _SIGNAL_CONFIDENCE_MODEL.
-
-        The win-rate contribution is capped at 0.5 (a perfect trader at 100% WR
-        adds 0.5 to the base). This avoids inflating confidence to near-1.0 based
-        solely on historical data that may not generalise.
-
-        Defensive unit normalisation: the codebase has two conventions for
-        win_rate -- some modules store it as a fraction [0, 1] and some as a
-        percent [0, 100]. trader_discovery.py:800 writes it as a fraction, so
-        that's the contract here -- but if a future code path ever writes a
-        percent, we want this function to do the right thing instead of
-        silently clamping at the cap. The defensive pattern matches the
-        idiom already used in src/data/database.py:150 and
-        src/analysis/strategy_scorer.py:176.
-        """
+        """The base of this kind of signal (_SIGNAL_CONFIDENCE_MODEL) plus half the wallet's win rate, up to a limit."""
         model = _SIGNAL_CONFIDENCE_MODEL.get(signal_type, {"base": 0.50, "max": 0.90})
         base = model["base"]
         cap = model["max"]
@@ -543,21 +524,6 @@ class CopyTrader:
                 for address, at in list(self._position_cache_ts.items())}
 
     @staticmethod
-    def _shrunk_edge(win_rate, trade_count) -> float:
-        """Beta-binomial shrunk win-rate edge for trader ranking (algo #4).
-
-        Pulls a wallet's win rate toward 0.5 by its trade count, so a 3/3
-        wallet (raw 1.0) ranks below a 45/60 (raw 0.75) once shrunk -- robust
-        trader selection on thin samples. Returns a value in [0, 1]."""
-        k = float(getattr(config, "COPY_TRADER_EDGE_SHRINKAGE", 20.0))
-        wr = CopyTrader._normalise_win_rate(win_rate)
-        try:
-            n = max(0.0, float(trade_count or 0))
-        except (TypeError, ValueError):
-            n = 0.0
-        return (wr * n + k * 0.5) / (n + k)
-
-    @staticmethod
     def _copy_lag_bps(our_price, source_entry, side) -> float:
         """Replication-lag cost in bps: how much worse our copy entry is than the
         source trader's entry, signed so positive = adverse (we chased the move).
@@ -605,79 +571,9 @@ class CopyTrader:
             return True  # fail-open
         return True
 
-    def _rank_traders_by_edge(self, traders: List[Dict], top_n: int) -> List[Dict]:
-        """Re-rank copyable wallets by shrunk all-time win-rate edge (algo #4),
-        or by a recency-weighted FORWARD edge from recent fills when
-        COPY_FORWARD_EDGE_ENABLED (signal #8 PR-B) -- survivorship-resistant, a
-        wallet must keep winning to stay promoted. Drops wallets below
-        COPY_TRADER_MIN_SHRUNK_EDGE, then takes the top N."""
-        min_edge = float(getattr(config, "COPY_TRADER_MIN_SHRUNK_EDGE", 0.50))
-        fwd = bool(getattr(config, "COPY_FORWARD_EDGE_ENABLED", False))
-        now_ms = None
-        if fwd:
-            try:
-                from src.core import clock_provider
-                now_ms = clock_provider.unix_ms()
-            except Exception:
-                fwd = False
-        scored = []
-        for t in traders:
-            edge = None
-            if fwd:
-                # Forward (recency-weighted) edge from the wallet's own recent
-                # closed fills; falls back to the all-time shrunk edge when there
-                # isn't recent evidence. Defensive -- never breaks ranking.
-                try:
-                    from src.learning.forward_edge import (
-                        recency_weighted_edge, wallet_recent_outcomes,
-                    )
-                    outs = wallet_recent_outcomes(
-                        config.DB_PATH, t.get("address", ""), now_ms,
-                        lookback_days=float(getattr(config, "COPY_FORWARD_EDGE_LOOKBACK_DAYS", 60.0)),
-                    )
-                    if outs:
-                        edge, _ = recency_weighted_edge(
-                            outs,
-                            half_life_days=float(getattr(config, "COPY_FORWARD_EDGE_HALF_LIFE_DAYS", 14.0)),
-                        )
-                except Exception:
-                    edge = None
-            if edge is None:
-                n = t.get("trade_count", t.get("count", t.get("total_trades", 0)))
-                edge = self._shrunk_edge(t.get("win_rate", 0), n)
-            scored.append((edge, t))
-        scored.sort(key=lambda x: x[0], reverse=True)
-        kept = [t for edge, t in scored if edge >= min_edge]
-        logger.info(
-            "Copy edge-rank (%s): %d/%d wallets clear edge >= %.2f (keeping top %d)",
-            "forward" if fwd else "shrunk", len(kept), len(traders), min_edge,
-            min(len(kept), top_n),
-        )
-        return kept[:top_n]
-
     def scan_top_traders(self, top_n: int = 10) -> List[Dict]:
-        """
-        Scan the top N traders by PnL, detect new/changed positions,
-        and return copy-trade signals.
-
-        Stale position-cache entries for traders that have dropped out of the
-        top-N are evicted after _POSITION_CACHE_TTL_SECONDS so memory doesn't
-        grow unboundedly over long run times.
-        """
-        # Copy sources must clear the minimum-evidence bar (>= N realized
-        # closed trades AND non-zero realized PnL/ROI).  This excludes the
-        # thin/degenerate "100% winrate / 0% ROI" rows from ever becoming
-        # live copy sources -- they are not branded bots, just not yet
-        # actionable, and re-enter automatically once they have a real
-        # track record.
-        traders = db.get_copyable_traders(
-            valid_only=True, quarantine_invalid=True
-        )
-        if getattr(config, "COPY_TRADER_EDGE_RANK_ENABLED", False):
-            # algo #4: re-rank by shrunk realized edge instead of raw PnL order.
-            traders = self._rank_traders_by_edge(traders, top_n)
-        else:
-            traders = traders[:top_n]
+        """Looks at what the N best wallets hold now, and returns a signal for every change since the last look."""
+        traders = db.get_copyable_traders(valid_only=True, quarantine_invalid=True)[:top_n]
         if not traders:
             return []
 
@@ -1031,7 +927,7 @@ class CopyTrader:
                                               reason=reason if closed else "source_exit_not_executed")
                     continue
 
-                if signal["type"] in ("copy_open", "copy_scale_in", "copy_flip", "golden_copy"):
+                if signal["type"] in ("copy_open", "copy_scale_in", "copy_flip"):
                     signal = dict(signal)
                     signal["evaluation_ref"] = ref
                     trade_signal = signal_from_copy_trade(
@@ -1455,8 +1351,6 @@ class CopyTrader:
             "regime": signal.get("regime", ""),
             "risk_policy": risk_policy,
             "is_copy_trade": True,
-            "is_golden": signal.get("is_golden", False),
-            "golden_wallet": signal.get("is_golden", False),
             "source": "copy_trade",
             "execution_role": execution_role,
             "maker_fee_bps": config.PAPER_TRADING_MAKER_FEE_BPS,

@@ -18,6 +18,7 @@ STEP_ROWS = 2_000
 WORK_S = 10.0           # At most this long at a time.  The rest waits for the next run.
 SOURCE_HEALTH_DAYS = 2  # The database check reads the newest row of each source.
 SCORE_DAYS = 30         # The scorer reads the newest 30 of each strategy, which is a few hours.
+HOLDINGS_DAYS = 30      # What the wallets held at each daily search.  The dashboard shows the last look.
 
 
 def _rules(now):
@@ -26,7 +27,8 @@ def _rules(now):
         return now - timedelta(days=days)
 
     rules = [("data_source_health_history", "id", "observed_at", ago(SOURCE_HEALTH_DAYS).isoformat()),
-             ("strategy_scores", "id", "timestamp", ago(SCORE_DAYS).isoformat())]
+             ("strategy_scores", "id", "timestamp", ago(SCORE_DAYS).isoformat()),
+             ("position_snapshots", "id", "timestamp", ago(HOLDINGS_DAYS).isoformat())]
     days = config.POLYMARKET_HISTORY_RETENTION_DAYS
     if days > 0:
         oldest = int(ago(days).timestamp() * 1000)

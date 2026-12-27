@@ -147,7 +147,6 @@ class Reporter:
             "perform well get higher scores, while underperformers are automatically "
             "deactivated."
         )
-        report.append(f"- **Score decay rate:** {config.SCORE_DECAY_RATE} per day")
         report.append(f"- **Minimum active score:** {config.MIN_STRATEGY_SCORE}")
         report.append("")
 

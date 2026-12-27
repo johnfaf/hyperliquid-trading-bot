@@ -32,6 +32,8 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import config
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_FIXTURE_PATH = "fixtures/replay_strategy_pool.json"
@@ -168,11 +170,11 @@ def build_traders_from_fills(fills_db_path: str) -> List[SeedTrader]:
     """Build copyable SeedTraders from the wallets in a fills DB's wallet_fills.
 
     For a COPY backtest the trader pool must BE the wallets the position oracle
-    can serve.  Otherwise copy_trader scans the discovery top-N (ranked by PnL),
-    which barely overlaps the tracked-copy wallets, so it never queries the
+    can serve.  Otherwise copy_trader scans the best wallets of the search, which
+    barely overlap the tracked-copy wallets, so it never queries the
     oracle's wallets and no copy signals fire.  Each wallet is emitted as an
-    active, evidence-bar-clearing trader ranked by fill activity (so the most
-    active copy sources sort into copy_trader's top-N scan).
+    active trader that may be copied, ranked by fill activity (so the most active
+    copy sources sort into copy_trader's top-N scan).
     """
     out: List[SeedTrader] = []
     p = Path(fills_db_path)
@@ -194,12 +196,12 @@ def build_traders_from_fills(fills_db_path: str) -> List[SeedTrader]:
         cnt = int(n or 0)
         out.append(SeedTrader(
             address=a,
-            total_pnl=float(max(1, cnt)),     # positive => clears the evidence bar; ranks by activity
+            total_pnl=float(max(1, cnt)),
             roi_pct=0.10,
             win_rate=0.55,
-            trade_count=max(10, cnt),          # >= TRADER_MIN_CLOSED_TRADES (default 10)
+            trade_count=max(10, cnt),
             active=1,
-            metadata={"source": "replay_fills"},
+            metadata={"source": "replay_fills", "copies": config.TRADER_MIN_CLOSED_TRADES, "copies_result": cnt},   # Ranks by activity.
         ))
     return out
 

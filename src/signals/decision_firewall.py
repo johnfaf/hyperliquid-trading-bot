@@ -278,8 +278,7 @@ class DecisionFirewall:
             self.max_positions = min(self.max_positions, self.canary_max_positions)
 
         # Portfolio-level aggregate exposure limit
-        # With 2000 traders scanned and golden wallets auto-connected,
-        # we need a hard cap on total notional exposure across ALL positions
+        # A hard cap on total notional exposure across ALL positions
         # Exposure cap: 8% position × 5x leverage = 40% notional per trade.
         # Two concurrent trades = 80%.  60% cap allows 1–2 leveraged positions.
         # Raised from 0.80 → 1.50: for paper trading, the 80% cap combined

@@ -9,7 +9,7 @@ Slim orchestrator.  All heavy logic lives in domain modules:
   src/core/health_registry.py    — per-subsystem health states
   src/core/task_runner.py        — supervised background threads
   src/core/cycles/               — research, trading, fast, reporting cycles
-  cli.py                         — CLI entrypoints (backtest, bootstrap, etc.)
+  cli.py                         — the command-line options
 
 Usage:
     python main.py              # Run the full bot loop
@@ -17,7 +17,6 @@ Usage:
     python main.py --core-only  # Run with fundable-core profile only
     python main.py --report     # Generate a report and exit
     python main.py --status     # Print current status and exit
-    python main.py --bootstrap  # Cold-start DB seeding
 """
 import os
 import signal
@@ -80,8 +79,6 @@ from src.data.database import backup_to_json
 
 from cli import (
     build_parser,
-    bootstrap_seed_data,
-    run_cli_backtest,
     run_candle_backtest,
     run_cache_list,
     run_diagnose_cli,
@@ -451,35 +448,10 @@ class HyperliquidResearchBot:
     # ── Discovery timer persistence ───────────────────────────
 
     def _save_last_discovery_time(self):
-        try:
-            with db.get_connection() as conn:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS bot_state "
-                    "(key TEXT PRIMARY KEY, value TEXT)"
-                )
-                conn.execute(
-                    "INSERT INTO bot_state (key, value) VALUES (?, ?) "
-                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                    ("last_discovery_ts", str(self._last_discovery)),
-                )
-        except Exception:
-            pass
+        db.set_bot_state("last_wallet_search", self._last_discovery)
 
     def _restore_last_discovery_time(self) -> float:
-        try:
-            with db.get_connection() as conn:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS bot_state "
-                    "(key TEXT PRIMARY KEY, value TEXT)"
-                )
-                row = conn.execute(
-                    "SELECT value FROM bot_state WHERE key = ?",
-                    ("last_discovery_ts",),
-                ).fetchone()
-            return float(row["value"]) if row else 0.0
-        except Exception as exc:
-            self.logger.warning("Could not restore last discovery timestamp: %s", exc)
-            return 0.0
+        return db.get_bot_state("last_wallet_search", 0.0)
 
     # ── Scheduling loops ──────────────────────────────────────
 
@@ -1032,11 +1004,6 @@ def main():
         }, indent=2))
         return
 
-    if args.bootstrap:
-        logger = setup_logging()
-        bootstrap_seed_data(logger, days=args.bootstrap_days)
-        return
-
     if args.reset_paper:
         init_database(setup_logging())
         balance = args.reset_balance or config.PAPER_TRADING_INITIAL_BALANCE
@@ -1087,10 +1054,6 @@ def main():
 
     if args.candle_backtest:
         run_candle_backtest(setup_logging(), args)
-        return
-
-    if args.backtest:
-        run_cli_backtest(setup_logging(), args)
         return
 
     # Commands that need the bot

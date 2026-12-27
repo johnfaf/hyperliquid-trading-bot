@@ -27,7 +27,7 @@ The bot runs on three clocks:
 
 - **Every minute:** checks open trades against their stop and target, looks for new trades of the best wallets.
 - **Every 15 minutes:** reads the market phase of each coin, scores strategies, and sends every idea through the [signal pipeline](#signal-pipeline).
-- **Once a day:** goes through the 2,000 best traders of the leaderboard, sorts out bots, and works out how the others trade.
+- **Once a day:** goes through the exchange's leaderboard, looks at the 500 best wallets that trade as much as a person can, tests what copying each would have paid, and works out how they trade.
 
 Most ideas are refused, on purpose. Each one has to pass checks on its data, its size, the limits for losses and open trades, waiting times, funding, and the coin's own trend. [Which price rules are used, and how they did on real prices since 2020](docs/entry-rules.md). Every refusal has a name: the dashboard page **Refusals** counts them and shows an hour later whether each kind was right.
 
@@ -95,12 +95,12 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── polymarket_scanner.py    # Fast moves in Polymarket's crypto questions
 │   │   └── db/                      # The optional copy in Postgres
 │   ├── discovery/
-│   │   ├── trader_discovery.py      # Goes through the leaderboard
+│   │   ├── trader_discovery.py      # Finds wallets of people who make money
 │   │   ├── adaptive_bot_detector.py # Sorts out bots
-│   │   └── golden_wallet.py         # Tests wallets on 90 days of their fills, with costs
+│   │   └── golden_wallet.py         # What copying a wallet for the last 60 days would have paid
 │   ├── analysis/
 │   │   ├── strategy_identifier.py   # Works out how a wallet trades
-│   │   ├── strategy_scorer.py       # Five numbers per strategy, fading with time
+│   │   ├── strategy_scorer.py       # Five numbers per strategy
 │   │   ├── regime_detector.py       # Market phase of each coin
 │   │   ├── refused_signals.py       # Plays refused ideas to their end
 │   │   └── features.py              # Numbers from candles
@@ -151,11 +151,10 @@ python main.py --once             # Single discovery + trading cycle, then exit
 python main.py --core-only        # Minimal profile (no optional scanners)
 python main.py --report           # Generate a report and exit
 python main.py --status           # Print current status
-python main.py --bootstrap        # Cold-start DB seeding from Hyperliquid API
 python main.py --reset-paper      # Wipe paper trades, reset to $10k balance
 
 # Backtester
-python -m src.backtest.backtester --all-golden                  # Backtest all golden wallets
+python -m src.backtest.backtester --all-golden                  # Backtest the wallets whose copies would have paid
 python -m src.backtest.backtester --wallet 0xabc123...          # Backtest a specific wallet
 python -m src.backtest.backtester --all-golden --sweep           # Parameter sweep
 python -m src.backtest.backtester --all-golden --stop-loss 0.03 # Custom SL
@@ -182,8 +181,6 @@ python -m scripts.polymarket_rewards close         # Pull all offers, sell every
 python scripts/seed_and_replay.py              # Seed sample data + backtest
 python scripts/seed_and_replay.py --seed-only  # Just populate DB
 python scripts/seed_and_replay.py --sweep      # Seed + parameter sweep
-python scripts/prune_low_evidence_traders.py             # Dry-run: list 0-evidence/0-ROI trader rows
-python scripts/prune_low_evidence_traders.py --apply --i-understand-the-risks  # Apply (backs up, reversible)
 python scripts/replay_decision_cycle.py        # Replay recent approve/reject outcomes
 python scripts/run_crash_monte_carlo.py        # Crash stress test
 python scripts/run_rotation_shadow_mode.py     # 7-day rotation shadow mode
@@ -245,8 +242,6 @@ Each of them has tests, but nobody has shown yet that it makes the results bette
 
 | Setting | What it would do |
 |---------|------------------|
-| `COPY_TRADER_EDGE_RANK_ENABLED` | Picks the wallets to copy by how often they win, careful with short records, instead of by profit |
-| `COPY_FORWARD_EDGE_ENABLED` | The same, but recent trades count more. Needs the one above |
 | `COPY_SUBBOOK_EDGE_ENABLED` | Copies a wallet only in coins and directions in which copying it paid |
 | `DECISION_EV_FIRST_ENABLED` | Ranks ideas by what they should earn after costs instead of by the mixed score |
 | `MICROSTRUCTURE_IC_WEIGHT_ENABLED` | Trusts a source more when its confidence predicted results. Needs the one above |
@@ -310,12 +305,11 @@ All settings live in `config.py` and most are overridable via environment variab
 ### Key Settings
 
 ```python
-# Trader discovery
-MAX_TRACKED_TRADERS = 2000
+# Wallet search
+MAX_TRACKED_TRADERS = 500            # How many wallets it looks at once a day
 MIN_TRADES_FOR_STRATEGY = 10
 
 # Scoring
-SCORE_DECAY_RATE = 0.95              # per day
 MAX_STRATEGIES_PER_CYCLE = 15
 
 # Paper trading
@@ -339,8 +333,8 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `DISCOVERY_CYCLE_INTERVAL` | `86400` | Discovery cycle interval (seconds) |
 | `MAX_ACTIVE_STRATEGIES` | `25` | Max strategies in DB |
 | `MAX_STRATEGIES_PER_CYCLE` | `15` | Max strategies per trading cycle |
-| `BOT_HARD_CUTOFF_TRADES` | `80` | Trades/day for instant bot rejection |
-| `BOT_THRESHOLD` | `3` | Signal score for bot classification |
+| `BOT_HARD_CUTOFF_TRADES` | `80` | A wallet with more trades a day is taken for a bot |
+| `BOT_THRESHOLD` | `3` | A stored score from here on means bot. Strategies found in such a wallet are not used |
 | `KELLY_MULTIPLIER` | `0.25` | Fraction of full Kelly (0.25 = quarter) |
 | `FUNDING_RISK_ENABLED` | `true` | Block trades against expensive funding |
 | `POLYMARKET_ENABLED` | `true` | Enable Polymarket sentiment scanner |
@@ -441,12 +435,12 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 
 Everything is in one SQLite file. The tables that matter most:
 
-**traders** — Top 2000 tracked traders (address, PnL, win rate, bot status).
+**traders** — The wallets that the daily search looked at (address, PnL, win rate, bot status).
 **strategies** — Detected strategies with 5-dimension scores.
 **paper_trades** — Simulated trades with full SL/TP/trailing stop tracking.
 **paper_account** — Single-row account state (balance, total PnL, trade count).
-**golden_wallets** — Evaluated wallets with penalised equity curves.
-**wallet_fills** — Historical fills for golden wallets (penalised prices, fees).
+**golden_wallets** — What copying each wallet for the last 60 days would have paid, with our costs.
+**wallet_fills** — The trades of those wallets, as they were and at the worse price that we would have got.
 **audit_trail** — Immutable INSERT-only trade journal.
 **decision_snapshots / decision_stage_events / decision_outcomes** — Per-decision journal (why-entered/rejected, stage breadcrumbs, realised outcome) powering the why-not-trading and per-source-PnL rollups.
 **experiments** — Backtest results with full config and metrics.
@@ -473,7 +467,7 @@ docker run -p 127.0.0.1:8080:8080 -v "$(pwd)/data:/data" -e HL_BOT_DB=/data/bot.
 
 **"Passed: 0 | Rejected: N signals"** — Open **Refusals** in the dashboard: it names every reason in plain words, how often it was given, and whether refusing turned out to be right.
 
-**"No fills found"** — The golden wallet pipeline hasn't run yet. Run `python main.py --bootstrap` or seed with `python scripts/seed_and_replay.py`.
+**"No fills found"** — No wallet search has finished yet. The bot starts one by itself, it takes about 40 minutes. For made-up data run `python scripts/seed_and_replay.py`.
 
 **"MISSING websocket, eth_account"** — Install production deps: `pip install websocket-client eth-account`. These are only needed for the live bot loop, not for backtesting.
 

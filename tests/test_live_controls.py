@@ -1,12 +1,8 @@
 import logging
 import json
-import os
-import sqlite3
 import sys
-import tempfile
 import threading
 import types
-from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -3288,39 +3284,6 @@ def test_copy_trade_preserves_precise_stops_for_low_priced_assets(monkeypatch):
     signal = signal_from_execution_dict(trade)
     assert abs(signal.risk.stop_loss_pct - (0.04 / leverage)) < 1e-12
     assert abs(signal.risk.take_profit_pct - (0.10 / leverage)) < 1e-12
-
-
-def test_discovery_time_persistence_round_trips_through_db_context(monkeypatch):
-    fd, raw_path = tempfile.mkstemp(prefix="bot_state_", suffix=".db", dir=os.getcwd())
-    os.close(fd)
-    db_path = os.path.abspath(raw_path)
-
-    @contextmanager
-    def fake_get_connection():
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
-    monkeypatch.setattr(main.db, "get_connection", fake_get_connection)
-
-    try:
-        bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
-        bot._last_discovery = 12345.67
-
-        bot._save_last_discovery_time()
-        restored = bot._restore_last_discovery_time()
-
-        assert restored == 12345.67
-    finally:
-        if os.path.exists(db_path):
-            os.remove(db_path)
 
 
 def test_check_file_kill_switch_cancels_live_orders_and_stops(tmp_path, monkeypatch):

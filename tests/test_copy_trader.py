@@ -111,7 +111,6 @@ class TestBuildTradeMetadata:
             "_source_key": "copy_trade:0xabc123",
             "source_accuracy": 0.8,
             "regime": "bullish",
-            "is_golden": True,
             "price": 50000.0,
         }
         meta = CopyTrader._build_trade_metadata(signal, {"stop_loss_pct": 0.04}, "taker")
@@ -119,8 +118,6 @@ class TestBuildTradeMetadata:
         assert meta["source_trader"] == "0xabc123"
         assert meta["confidence"] == 0.75
         assert meta["is_copy_trade"] is True
-        assert meta["is_golden"] is True
-        assert meta["golden_wallet"] is True
         assert meta["source"] == "copy_trade"
         assert meta["execution_role"] == "taker"
         assert meta["risk_policy"] == {"stop_loss_pct": 0.04}
@@ -130,7 +127,6 @@ class TestBuildTradeMetadata:
         meta = CopyTrader._build_trade_metadata(signal, {}, "maker")
         assert meta["source_trader"] == ""
         assert meta["confidence"] == 0
-        assert meta["is_golden"] is False
         assert meta["regime"] == ""
 
     def test_intended_entry_price_from_signal(self):

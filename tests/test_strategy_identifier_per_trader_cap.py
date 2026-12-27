@@ -44,12 +44,7 @@ from src.analysis.strategy_identifier import StrategyIdentifier
 
 
 @pytest.fixture
-def identifier(monkeypatch):
-    """Build a StrategyIdentifier without touching the network."""
-    monkeypatch.setattr(
-        StrategyIdentifier, "_refresh_market_context",
-        lambda self: None,
-    )
+def identifier():
     return StrategyIdentifier()
 
 

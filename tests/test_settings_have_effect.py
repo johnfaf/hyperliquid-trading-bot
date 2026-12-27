@@ -46,14 +46,27 @@ def test_every_setting_is_set_once_and_read():
     assert {name for name in settings if not name.startswith("_")} - used == set()
 
 
-def test_the_readme_names_the_real_defaults():
+@pytest.fixture(scope="module")
+def real():
+    """The numbers in config.py as they are if nobody sets anything."""
     clean = {key: value for key, value in os.environ.items() if key in ("PATH", "HOME", "SYSTEMROOT")}
     out = subprocess.run(
         [sys.executable, "-c", "import json, config; print(json.dumps({k: v for k, v in vars(config).items()"
          " if k.isupper() and isinstance(v, (int, float))}))"],
         cwd=ROOT, env={**clean, "PYTHON_DOTENV_DISABLED": "1"}, capture_output=True, text=True, check=True, timeout=60,
     ).stdout
-    real = json.loads(out.strip().splitlines()[-1])
+    return json.loads(out.strip().splitlines()[-1])
+
+
+def test_a_number_that_makes_no_sense_falls_back_to_the_default(real):
+    checks = next(node.value for node in ast.walk(ast.parse((ROOT / "config.py").read_text(encoding="utf-8")))
+                  if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "rules")
+    rows = [[eval(compile(ast.Expression(part), "config.py", "eval")) for part in row.elts] for row in checks.elts]
+    assert len(rows) > 100
+    assert {name: (fallback, real[name]) for name, _low, _high, fallback in rows if fallback != pytest.approx(real[name])} == {}
+
+
+def test_the_readme_names_the_real_defaults(real):
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     said = re.findall(r"^\| `([A-Z][A-Z0-9_]+)` \| `(true|false|-?[\d_.]+)` \|", text, re.M)
     said += re.findall(r"^([A-Z][A-Z0-9_]+) = (-?[\d_.]+)", text, re.M)

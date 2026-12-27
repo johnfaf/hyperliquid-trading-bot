@@ -12,17 +12,19 @@
       <p class="desk-muted" style="overflow-wrap: anywhere">{{ w.address }}</p></div>
     <div class="desk-actions">
       {% if w.left_out %}{{ badge("Left out", "warn") }}<button type="button" class="desk-link-button" id="follow" data-open="change">Follow it again</button>
-      {% elif not w.active %}{{ badge("Skipped as a bot", "bad") }}
+      {% elif not w.active %}{{ badge("No longer found") if w.gone else badge("Skipped as a bot", "bad") }}
       {% else %}{{ badge("Copied now", "good") if w.copied else badge("Not copied") }}<button type="button" class="desk-link-button" id="leave" data-open="change">Leave it out</button>{% endif %}
     </div>
   </header>
-  {% if w.left_out %}<section class="desk-panel"><p class="desk-decision-empty">You left this wallet out on {{ w.left_out.at }}: {{ w.left_out.why }}. The bot neither copies it nor trades what it learned from it.</p></section>{% endif %}
+  {% if w.left_out %}<section class="desk-panel"><p class="desk-decision-empty">You left this wallet out on {{ w.left_out.at }}: {{ w.left_out.why }}. The bot neither copies it nor trades what it learned from it.</p></section>
+  {% elif w.gone %}<section class="desk-panel"><p class="desk-decision-empty">The daily search no longer finds it: it trades too little or too much now, or others earn more. The bot does not follow it.</p></section>{% endif %}
 
   <section class="desk-kpis" aria-label="What it earned">
-    <div><span>Its profit</span><strong class="{{ tone(w.profit) }}">{{ money(w.profit, true) }}</strong><small>{% if w.orders %}From its last {{ "{:,}".format(w.orders) }} orders{% if w.capped %}. The exchange shows no older ones{% endif %}{% endif %}</small></div>
-    <div><span>Per $100 traded</span><strong>{{ money(w.per_100, true) }}</strong><small>A copy pays about $0.15 for every $100</small></div>
-    <div><span>Won</span><strong>{{ "{:.0%}".format(w.won) }}</strong><small>Of {{ "{:,}".format(w.closed) }} closed trades{% if not w.enough %}. Too few to learn from it{% endif %}</small></div>
-    <div><span>Copied with our costs</span><strong{% if w.test %} class="{{ tone(w.test.penalised_pnl) }}"{% endif %}>{% if w.test %}{{ money(w.test.penalised_pnl, true) }}{% else %}Not tested{% endif %}</strong><small>{% if w.test %}Its last {{ w.test.total_fills }} orders on a $10,000 account, a little later and with fees{% else %}The bot tests the best wallets once a day{% endif %}</small></div>
+    <div><span>Its profit</span><strong class="{{ tone(w.profit) }}">{{ money(w.profit, true) }}</strong><small>{% if w.capped %}From {{ "{:,}".format(w.orders) }} orders, it makes more than that{% elif w.orders %}From its {{ "{:,}".format(w.orders) }} orders of the last 60 days{% endif %}</small></div>
+    <div><span>Per $100 traded</span><strong>{{ money(w.per_100, true) }}</strong><small>{% if w.lifetime_per_100 %}Since it started {{ money(w.lifetime_per_100, true) }}. {% endif %}A copy pays about $0.15 in costs</small></div>
+    <div><span>Won</span><strong>{{ "{:.0%}".format(w.won) }}</strong><small>Of {{ "{:,}".format(w.closed) }} closed trades</small></div>
+    <div><span>Average copy after costs</span>{% if w.tested and w.finished %}<strong class="{{ tone(w.together) }}">{{ "{:+.2%}".format(w.average) }}</strong><small>{{ w.finished }} position{{ "" if w.finished == 1 else "s" }} finished in 60 days{% if w.enough %}. With $1,000 in each: {{ money(w.together, true) }}{% else %}, too few to judge it{% endif %}</small>
+      {% else %}<strong>Not tested</strong><small>{{ "It finished no position in 60 days" if w.tested else "Only wallets that the bot may copy are tested" }}</small>{% endif %}</div>
   </section>
 
   <div class="desk-grid desk-settings-grid">
@@ -35,7 +37,8 @@
         {{ row("Average win", money(w.average_win, true) if w.average_win) }}
         {{ row("Average loss", money(w.average_loss, true) if w.average_loss) }}
         {{ row("Liquidated orders", w.liquidations) }}
-        {% if w.test %}{{ row("Largest fall of the copy", "{:.1f}%".format(w.test.penalised_max_drawdown_pct)) }}{% endif %}
+        {{ row("Profit since it started", money(w.lifetime, true) if w.lifetime) }}
+        {% if w.tested and w.fall %}{{ row("Largest fall of the copies", "{:.1f}%".format(w.fall)) }}{% endif %}
         {{ row("Known since", w.first_seen) }}
       </dl>
     </section>
@@ -47,7 +50,7 @@
         {% if w.bot_score is not none %}<div><dt>All together</dt><dd style="min-width: 150px">{{ bar(w.bot_score, w.bot_limit) }}</dd></div>{% endif %}
       </dl>
       {% if w.bot_limit %}<p class="desk-decision-empty">From {{ "{:.0%}".format(w.bot_limit) }} on, the bot skips the wallet.</p>{% endif %}
-      {% else %}<p class="desk-decision-empty">No signs were stored for this wallet yet.</p>{% endif %}
+      {% else %}<p class="desk-decision-empty">{{ w.bot_reason ~ ". No person does that." if w.bot_reason else "No signs were stored for this wallet yet." }}</p>{% endif %}
     </section>
   </div>
 
@@ -79,7 +82,7 @@
 
   {% if w.fills %}
   <section class="desk-panel" id="orders">
-    <div class="desk-panel-heading"><div><h2>Its latest orders</h2><p>Up to the last daily test</p></div></div>
+    <div class="desk-panel-heading"><div><h2>Its latest orders</h2><p>Up to the last search</p></div></div>
     <div class="desk-table-scroll" tabindex="0" aria-label="Its latest orders">
       <table class="desk-table"><thead><tr><th scope="col">Time (UTC)</th><th scope="col">Coin</th><th scope="col">What</th><th scope="col">Amount</th><th scope="col">Price</th><th scope="col">Result</th></tr></thead>
         <tbody>{% for f in w.fills %}

@@ -1,9 +1,11 @@
 # Signal recorder
 
-Copy trading, options flow, Polymarket, whale prints and the LLM filter cannot be tested on
-past prices, because nothing else keeps what they saw. The recorder keeps
-it from now on, including signals the bot ignored, so the [strategy check](strategy-check.md)
-can judge each source later. It only observes: it never places, changes or blocks a trade.
+Options flow, Polymarket, whale prints and the LLM filter cannot be tested on past prices,
+because nothing else keeps what they saw. The trades of a wallet can be looked up
+([copying wallets](copying-wallets.md)), but not which wallets the bot would have chosen that day.
+The recorder keeps all of it from now on, including signals the bot ignored, so the
+[strategy check](strategy-check.md) can judge each source later. It only observes: it never
+places, changes or blocks a trade.
 
 It is on by default and starts with the bot. There is nothing to run.
 
@@ -35,7 +37,6 @@ position is held until the source wallet was seen to close or halve it, or for
 | Source | What | Good to know |
 |---|---|---|
 | `copy_trade` | Every change in a followed wallet's positions, including exits | Every followed wallet is checked at least once a minute |
-| `golden_copy` | The same for golden wallets | The bot's own golden signals have no exits |
 | `options_flow` | Each scan's net direction for BTC and ETH | Also when below the trading threshold |
 | `polymarket` | Each signal, its market and probability | Raw odds are still deleted after `POLYMARKET_HISTORY_RETENTION_DAYS` |
 | `whale_trade` | Each large print, once | |

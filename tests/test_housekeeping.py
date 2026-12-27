@@ -39,22 +39,24 @@ def fill(path, hours, rows=1):
             conn.execute("INSERT INTO data_source_health_history (observed_at, source_name, status) VALUES (?, 'a', 'UP')",
                          (stamp.isoformat(),))
             conn.execute("INSERT INTO strategy_scores (strategy_id, timestamp, score) VALUES (1, ?, 0.5)", (stamp.isoformat(),))
+            conn.execute("""INSERT INTO position_snapshots (trader_address, timestamp, coin, side, size, entry_price)
+                            VALUES ('0xa', ?, 'BTC', 'long', 1, 1)""", (stamp.isoformat(),))
 
 
 def left(path):
     with sqlite3.connect(path) as conn:
         return [conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in (
-            "polymarket_price_points", "polymarket_market_snapshots", "data_source_health_history", "strategy_scores")]
+            "polymarket_price_points", "polymarket_market_snapshots", "data_source_health_history", "strategy_scores", "position_snapshots")]
 
 
 def test_only_rows_older_than_their_limit_go(store):
     for hours in (24 * 31, 24 * 3, 36, 23, 0):
         fill(store, hours)
 
-    assert housekeeping.tidy() == {"data_source_health_history": 2, "strategy_scores": 1,
+    assert housekeeping.tidy() == {"data_source_health_history": 2, "strategy_scores": 1, "position_snapshots": 1,
                                    "polymarket_price_points": 3, "polymarket_market_snapshots": 3}
-    assert left(store) == [2, 2, 3, 4]
-    assert set(housekeeping.tidy().values()) == {0} and left(store) == [2, 2, 3, 4]
+    assert left(store) == [2, 2, 3, 4, 4]
+    assert set(housekeeping.tidy().values()) == {0} and left(store) == [2, 2, 3, 4, 4]
 
 
 def test_a_large_backlog_goes_in_steps(store, monkeypatch):
@@ -64,24 +66,24 @@ def test_a_large_backlog_goes_in_steps(store, monkeypatch):
 
     assert housekeeping._delete_some("polymarket_price_points", "timestamp_ms", "timestamp_ms", int(NOW.timestamp() * 1000)) == 10
     monkeypatch.setattr(housekeeping, "WORK_S", 0)      # No time left
-    assert housekeeping.tidy() == {} and left(store) == [20, 30, 30, 30]
+    assert housekeeping.tidy() == {} and left(store) == [20, 30, 30, 30, 30]
     monkeypatch.setattr(housekeeping, "WORK_S", 10)
     housekeeping.tidy()
-    assert left(store) == [5, 5, 5, 5]
+    assert left(store) == [5, 5, 5, 5, 5]
 
 
 def test_zero_days_keeps_every_price(store, monkeypatch):
     fill(store, 24 * 400)
     monkeypatch.setattr(config, "POLYMARKET_HISTORY_RETENTION_DAYS", 0)
     housekeeping.tidy()
-    assert left(store) == [1, 1, 0, 0]
+    assert left(store) == [1, 1, 0, 0, 0]
 
 
 def test_one_broken_table_does_not_stop_the_others(store, monkeypatch, caplog):
     fill(store, 24 * 40)
     with sqlite3.connect(store) as conn:
         conn.execute("ALTER TABLE data_source_health_history RENAME COLUMN observed_at TO seen_at")
-    assert housekeeping.tidy() == {"strategy_scores": 1, "polymarket_price_points": 1, "polymarket_market_snapshots": 1}
+    assert housekeeping.tidy() == {"strategy_scores": 1, "position_snapshots": 1, "polymarket_price_points": 1, "polymarket_market_snapshots": 1}
     assert "data_source_health_history were not deleted" in caplog.text
 
 

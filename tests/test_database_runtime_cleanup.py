@@ -79,12 +79,6 @@ def test_quarantine_contaminated_runtime_data_disconnects_fixture_sources(tmp_pa
             active INTEGER DEFAULT 1,
             metadata TEXT DEFAULT '{}'
         );
-        CREATE TABLE golden_wallets (
-            address TEXT PRIMARY KEY,
-            bot_score INTEGER DEFAULT 0,
-            is_golden INTEGER DEFAULT 0,
-            connected_to_live INTEGER DEFAULT 0
-        );
         CREATE TABLE strategies (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
@@ -102,14 +96,6 @@ def test_quarantine_contaminated_runtime_data_disconnects_fixture_sources(tmp_pa
     conn.execute(
         "INSERT INTO traders (address, first_seen, last_updated, active, metadata) VALUES (?, ?, ?, ?, ?)",
         ("0xalpha_momentum_001", "2026-01-01", "2026-01-01", 1, "{}"),
-    )
-    conn.execute(
-        "INSERT INTO golden_wallets (address, bot_score, is_golden, connected_to_live) VALUES (?, ?, ?, ?)",
-        ("0xalpha_momentum_001", 0, 1, 1),
-    )
-    conn.execute(
-        "INSERT INTO golden_wallets (address, bot_score, is_golden, connected_to_live) VALUES (?, ?, ?, ?)",
-        (valid_wallet, 0, 1, 1),
     )
     conn.execute(
         """
@@ -153,7 +139,6 @@ def test_quarantine_contaminated_runtime_data_disconnects_fixture_sources(tmp_pa
     summary = db.quarantine_contaminated_runtime_data()
 
     assert summary["invalid_traders"] == ["0xalpha_momentum_001"]
-    assert summary["invalid_golden_wallets"] == ["0xalpha_momentum_001"]
     assert [item["name"] for item in summary["invalid_strategies"]] == ["alpha_momentum_btc"]
 
     active = db.get_active_strategies()
@@ -161,17 +146,12 @@ def test_quarantine_contaminated_runtime_data_disconnects_fixture_sources(tmp_pa
 
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
-    bad_wallet = conn.execute(
-        "SELECT is_golden, connected_to_live, bot_score FROM golden_wallets WHERE address = ?",
-        ("0xalpha_momentum_001",),
-    ).fetchone()
     bad_strategy = conn.execute(
         "SELECT active, current_score FROM strategies WHERE name = ?",
         ("alpha_momentum_btc",),
     ).fetchone()
     conn.close()
 
-    assert dict(bad_wallet) == {"is_golden": 0, "connected_to_live": 0, "bot_score": 10}
     assert dict(bad_strategy) == {"active": 0, "current_score": 0.0}
 
 

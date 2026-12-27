@@ -12,8 +12,7 @@ def position(coin, side="long", size=1.0, entry=100.0, profit=5.0):
 
 
 @pytest.fixture
-def finder(monkeypatch):
-    monkeypatch.setattr(StrategyIdentifier, "_refresh_market_context", lambda self: None)
+def finder():
     found = StrategyIdentifier()
     found.market_context = {coin: {"mark_price": 102.0, "oracle_price": 102.0} for coin in ("BTC", "ETH", "SOL", "XRP")}
     return found

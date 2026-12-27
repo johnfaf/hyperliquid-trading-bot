@@ -505,8 +505,6 @@ def _wallets_to_follow(copy_trader) -> list:
 
     scanned = max(10, int(config.COPY_TRADER_SCAN_TOP_N or 10))
     ranked = db.get_copyable_traders(valid_only=True)
-    if config.COPY_TRADER_EDGE_RANK_ENABLED:
-        ranked = copy_trader._rank_traders_by_edge(ranked, scanned + MAX_WALLETS)
     covered = {trader["address"].lower() for trader in ranked[:scanned]}
     rows = {trader["address"].lower(): trader for trader in ranked[scanned:scanned + MAX_WALLETS]}
 
@@ -535,9 +533,11 @@ def _record_copy_wallets(copy_trader) -> None:
         from src.data import database as db
 
         fields = ("address", "total_pnl", "roi_pct", "win_rate", "trade_count", "account_value")
+        rank = {trader["address"]: place for place, trader in enumerate(db.get_copyable_traders(valid_only=True), 1)}
         return [
-            {"rank": rank, "watched": trader["address"] in seen_at, **{k: trader.get(k) for k in fields}}
-            for rank, trader in enumerate(db.get_copyable_traders(valid_only=True), 1)
+            {"rank": rank.get(trader["address"]), "watched": trader["address"] in seen_at,
+             "copy_score": db.copy_score(trader), **{k: trader.get(k) for k in fields}}
+            for trader in db.get_active_traders(valid_only=True)
         ]
     signal_log.daily_roster("copy_trade", roster)
 

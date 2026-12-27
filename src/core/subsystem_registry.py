@@ -43,7 +43,7 @@ FULL_PROFILE = FUNDABLE_CORE | {
     "kelly_sizer", "trade_memory", "calibration",
     "llm_filter", "risk_policy_engine", "signal_processor", "decision_engine",
     "alpha_arena", "position_monitor", "dashboard", "telegram",
-    "cross_venue_hedger", "shadow_tracker", "adaptive_bot_detector",
+    "cross_venue_hedger", "shadow_tracker",
     "exchange_aggregator",
     "lstm_agent", "rl_sizer", "whale_scanner",
 }
@@ -120,7 +120,6 @@ class SubsystemContainer:
     signal_processor: Any = None
     decision_engine: Any = None
     arena: Any = None
-    adaptive_bot_detector: Any = None
     lstm_agent: Any = None
     rl_sizer: Any = None
     whale_scanner: Any = None
@@ -960,13 +959,6 @@ def build_subsystems(
         if getattr(c, "rl_sizer", None) is not None:
             c.rl_sizer.shadow_tracker = c.shadow_tracker
 
-    # ─── Bot detector + regime filter ─────────────────────────
-    if "adaptive_bot_detector" in profile:
-        from src.discovery.adaptive_bot_detector import AdaptiveBotDetector
-        c.adaptive_bot_detector = _safe_init(
-            "adaptive_bot_detector", AdaptiveBotDetector, health, affects_trading=False,
-        )
-
     # ─── Position monitor (WebSocket) ─────────────────────────
     # The fast cycle tells it which wallets to follow.
     if "position_monitor" in profile and c.copy_trader:
@@ -1049,7 +1041,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "lighter_live_trader":    "lighter_live_trader",
     "cross_venue_hedger":     "cross_venue_hedger",
     "shadow_tracker":         "shadow_tracker",
-    "adaptive_bot_detector":  "adaptive_bot_detector",
     "position_monitor":       "position_monitor",
     "lstm_agent":             "lstm_agent",
     "rl_sizer":               "rl_sizer",

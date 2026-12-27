@@ -53,17 +53,7 @@ def many(count, word, words=None):
 
 # ── Where ideas come from ────────────────────────────────────────
 
-def cost_tests():
-    """What the wallets' last trades would have earned us, with our costs and delay."""
-    try:
-        with closing(read_sqlite(Path(config.DB_PATH))) as conn:
-            rows = conn.execute("SELECT * FROM golden_wallets").fetchall()
-    except sqlite3.Error:   # The table comes with the first test.
-        return {}
-    return {row["address"].lower(): dict(row) for row in rows}
-
-
-def copied_wallets(tested):
+def copied_wallets():
     """The wallets whose trades the bot copies now, with the last look at each."""
     bot, now, found = get_components(), time.time(), {}
     for part in (bot.copy_trader, bot.position_monitor):
@@ -75,17 +65,13 @@ def copied_wallets(tested):
         for address, look in looks.items():
             if now - look["at"] < 900 and not look.get("exits_only"):   # The scan keeps a wallet it dropped for an hour.
                 found[address] = look
-    if bot.copy_trader:
-        for address, test in tested.items():
-            if test["is_golden"] and test["connected_to_live"]:
-                found.setdefault(address, {"at": None, "positions": None})
     return found
 
 
 def _strategies(bot, facts):
     looked = f"It searches once a day, last {ago(facts['searched'])}."
     if not facts["strategies"]:
-        return WAITING, "No strategy found yet. A search takes about an hour. " + looked
+        return WAITING, "No strategy found yet. A search takes about 40 minutes. " + looked
     return ON, f"{many(facts['strategies'], 'strategy', 'strategies')} from {many(facts['traders'], 'wallet')}. {looked}"
 
 
@@ -93,9 +79,9 @@ def _copies(bot, facts):
     copy = bot.copy_trader
     if not copy.enabled:
         return OFF, "COPY_TRADER_ENABLED is false."
-    wallets = len(copied_wallets(cost_tests()))
+    wallets = len(copied_wallets())
     if not wallets:
-        return WAITING, f"No wallet to copy yet. It copies the {config.COPY_TRADER_SCAN_TOP_N} with the most profit."
+        return WAITING, "No wallet to copy now. Copies of what it did in the last 60 days must have paid, after our costs."
     guard = copy.get_stats()["guardrail"]
     text = f"Copies {many(wallets, 'wallet')}."
     if guard["status"] in ("blocked", "paused", "trial"):
@@ -325,7 +311,7 @@ def _facts(path, feeds, now):
         "traders": "SELECT COUNT(*) FROM traders WHERE active = 1",
         "strategies": "SELECT COUNT(*) FROM strategies WHERE active = 1",
         "outcomes": "SELECT COUNT(*) FROM calibration_records",
-        "searched": "SELECT CAST(value AS REAL) FROM bot_state WHERE key = 'last_discovery_ts'",
+        "searched": "SELECT CAST(value AS REAL) FROM bot_state WHERE key = 'last_wallet_search'",
     }
     facts = {"feeds": feeds, **dict.fromkeys(questions)}
     try:

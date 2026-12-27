@@ -86,10 +86,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
     except ImportError:
         report_exporter = None
     try:
-        from src.discovery.golden_bridge import get_stats as golden_stats
-    except ImportError:
-        golden_stats = None
-    try:
         from src.data.hyperliquid_client import get_api_stats
     except ImportError:
         get_api_stats = None
@@ -143,17 +139,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
                 hedge_stats["total_hedges_placed"], hedge_stats["total_hedges_closed"],
                 hedge_stats["active_hedges_count"],
                 "DRY" if hedge_stats["dry_run"] else "LIVE",
-            )
-    except Exception:
-        pass
-
-    # ── Golden wallet stats ──
-    try:
-        gs = golden_stats() if golden_stats else None
-        if gs and gs["total_evaluated"] > 0:
-            logger.info(
-                "  Golden Wallets: %d golden / %d evaluated, %d connected",
-                gs["golden_wallets"], gs["total_evaluated"], gs["live_connected"],
             )
     except Exception:
         pass

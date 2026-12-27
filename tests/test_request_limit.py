@@ -2,7 +2,7 @@
 import pytest
 
 from src.core import api_manager
-from src.core.api_manager import APIManager, Priority, TokenBucket, answer_points, request_points
+from src.core.api_manager import APIManager, Priority, TTLCache, TokenBucket, answer_points, request_points
 
 
 @pytest.fixture
@@ -49,6 +49,17 @@ def test_what_is_urgent_does_not_wait_for_what_can_wait(clock):
     began = clock.now
     assert bucket.acquire(Priority.CRITICAL, points=1) and clock.now == began       # An order never waits
     assert not bucket.acquire(Priority.HIGH, timeout=5, points=2) and clock.now == pytest.approx(began + 5, abs=0.1)
+
+
+def test_an_old_answer_leaves_the_memory_even_if_nobody_asks_again(clock):
+    cache = TTLCache()
+    cache.put("the trades of one wallet", [0] * 2000, ttl=2)
+    clock.sleep(1)
+    cache.put("the trades of another", [0] * 2000, ttl=2)
+    assert cache.get("the trades of one wallet") and len(cache._cache) == 2
+    clock.sleep(1.5)
+    cache.put("prices", {"BTC": 1})
+    assert set(cache._cache) == {"the trades of another", "prices"}
 
 
 def test_long_answers_and_second_tries_are_counted(clock, monkeypatch):

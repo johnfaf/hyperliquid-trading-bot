@@ -1288,16 +1288,6 @@ def _run_copy_trading(container, regime_data):
         container.copy_trader.scan_top_traders(top_n=_copy_top_n) if container.copy_trader else []
     )
 
-    try:
-        from src.discovery.golden_bridge import get_golden_copy_signals, auto_connect_golden_wallets
-        auto_connect_golden_wallets()
-        golden_signals = get_golden_copy_signals()
-        if golden_signals:
-            logger.info("  Golden bridge: %d signals", len(golden_signals))
-            copy_signals = golden_signals + copy_signals
-    except Exception as exc:
-        logger.debug("  Golden bridge skipped: %s", exc)
-
     if copy_signals and container.copy_trader:
         copy_executed = container.copy_trader.execute_copy_signals(
             copy_signals,

@@ -1,152 +1,18 @@
 """
 CLI Entrypoints
 ===============
-All command-line parsing, bootstrap, backtest, cache management, and
-paper-trade reset logic.  Keeps ``main.py`` focused on orchestration.
-
-Extracted from the bottom ~400 lines of the old monolithic main.py.
+The command-line options, and the commands that do not need the running bot:
+backtest on candles, candle cache, database check and repair, diagnosis.
 """
 import argparse
 import json
-from datetime import datetime
 
 import config
-from src.data import database as db
-from src.data.database import init_db, backup_to_json
 
 
 # ---------------------------------------------------------------------------
 # CLI commands
 # ---------------------------------------------------------------------------
-
-def bootstrap_seed_data(logger, days: int = 14):
-    """Cold-start bootstrap: seed DB with top trader data."""
-    from src.discovery.golden_wallet import init_golden_tables
-    from src.discovery.trader_discovery import TraderDiscovery
-
-    logger.info("Bootstrap mode: seeding DB with last %d days of top trader data…", days)
-    init_db()
-    init_golden_tables()
-
-    discovery = TraderDiscovery()
-    logger.info("Step 1/3: Discovering top traders…")
-    discovery_result = discovery.run_discovery_cycle()
-    humans = discovery_result.get("human_like", 0)
-    logger.info("Discovery found %d human-like traders", humans)
-    if humans == 0:
-        logger.warning("No human-like traders found. Try running again later.")
-        return
-
-    logger.info("Step 2/3: Running golden wallet evaluation…")
-    from src.discovery.golden_wallet import run_golden_scan
-    summary = run_golden_scan(max_wallets=30)
-    golden = summary.get("golden", 0)
-    logger.info("Golden scan: %d golden wallets found", golden)
-
-    logger.info("Step 3/3: Initializing paper trading account…")
-    account = db.get_paper_account()
-    if not account:
-        db.create_paper_account(config.PAPER_TRADING_INITIAL_BALANCE)
-        logger.info("Paper account created: $%s", f"{config.PAPER_TRADING_INITIAL_BALANCE:,.0f}")
-
-    backup_to_json()
-    logger.info("Bootstrap complete: %d traders, %d golden wallets, DB backed up", humans, golden)
-
-
-def run_cli_backtest(logger, args):
-    """Run backtest on golden wallet data."""
-    from src.backtest.backtester import BacktestEngine, BacktestConfig, BacktestFill
-    from src.discovery.golden_wallet import _get_db as gw_get_db
-    import csv as _csv
-
-    logger.info("Running CLI backtest…")
-    cfg = BacktestConfig()
-    conn = gw_get_db()
-    try:
-        query = "SELECT * FROM wallet_fills WHERE 1=1"
-        params = []
-        if args.bt_coins:
-            coins = [c.strip().upper() for c in args.bt_coins.split(",")]
-            placeholders = ",".join("?" * len(coins))
-            query += f" AND coin IN ({placeholders})"
-            params.extend(coins)
-        if args.bt_start:
-            start_ms = int(datetime.strptime(args.bt_start, "%Y-%m-%d").timestamp() * 1000)
-            query += " AND time_ms >= ?"
-            params.append(start_ms)
-        if args.bt_end:
-            end_ms = int(datetime.strptime(args.bt_end, "%Y-%m-%d").timestamp() * 1000)
-            query += " AND time_ms <= ?"
-            params.append(end_ms)
-        query += " ORDER BY time_ms ASC"
-        rows = conn.execute(query, params).fetchall()
-    finally:
-        conn.close()
-
-    if not rows:
-        logger.warning("No fills found matching filters")
-        print("No fills found. Run a golden wallet scan first.")
-        return
-
-    fills = []
-    for r in rows:
-        r = dict(r)
-        fills.append(BacktestFill(
-            wallet_address=r.get("wallet_address", ""),
-            coin=r.get("coin", ""), side=r.get("side", ""),
-            price=float(r.get("price", 0)),
-            original_price=float(r.get("original_price", r.get("price", 0))),
-            size=float(r.get("size", 0)),
-            time_ms=int(r.get("time_ms", 0)),
-            closed_pnl=float(r.get("closed_pnl", 0)),
-            direction=r.get("direction", ""),
-            is_liquidation=bool(r.get("is_liquidation", False)),
-        ))
-
-    logger.info("Loaded %d fills for backtest", len(fills))
-    engine = BacktestEngine(cfg)
-    result = engine.run(fills)
-
-    print(f"\n{'='*60}")
-    print("  BACKTEST RESULTS")
-    print(f"{'='*60}")
-    print(f"  Trades:           {result.total_trades}")
-    print(f"  Win Rate:         {result.win_rate:.1f}%")
-    print(f"  Total PnL:        ${result.total_pnl:+,.2f}")
-    print(f"  Max Drawdown:     {result.max_drawdown_pct:.1f}%")
-    print(f"  Sharpe Ratio:     {result.sharpe_ratio:.3f}")
-    print(f"  Sortino Ratio:    {result.sortino_ratio:.3f}")
-    print(f"  Profit Factor:    {result.profit_factor:.2f}")
-    print(f"  Calmar Ratio:     {result.calmar_ratio:.3f}")
-    print(f"  Expectancy:       {result.expectancy:.4f}")
-    print(f"  Avg Hold (h):     {result.avg_hold_hours:.1f}")
-    print(f"  Max Consec Loss:  {result.max_consecutive_losses}")
-    if result.coin_breakdown:
-        print("\n  Per-Coin Breakdown:")
-        for coin, data in sorted(result.coin_breakdown.items(), key=lambda x: x[1]["pnl"], reverse=True):
-            print(f"    {coin:>6}: {data['trades']:>3} trades, "
-                  f"PnL=${data['pnl']:+,.2f}, WR={data.get('win_rate', 0):.0f}%")
-    print(f"{'='*60}\n")
-
-    if args.bt_export and result.trades:
-        import csv as _csv
-        with open(args.bt_export, "w", newline="") as f:
-            writer = _csv.writer(f)
-            writer.writerow([
-                "coin", "side", "entry_price", "exit_price", "size", "leverage",
-                "entry_time", "exit_time", "pnl", "pnl_pct", "exit_reason",
-                "source_wallet", "hold_hours",
-            ])
-            for t in result.trades:
-                writer.writerow([
-                    t.coin, t.side, t.entry_price, t.exit_price, t.size, t.leverage,
-                    datetime.utcfromtimestamp(t.entry_time_ms / 1000).isoformat(),
-                    datetime.utcfromtimestamp(t.exit_time_ms / 1000).isoformat(),
-                    round(t.pnl, 2), round(t.pnl_pct, 6), t.exit_reason,
-                    t.source_wallet, round(t.hold_time_hours, 2),
-                ])
-        print(f"Exported {len(result.trades)} trades to {args.bt_export}")
-
 
 def run_candle_backtest(logger, args):
     """Run candle-based backtest."""
@@ -508,9 +374,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--once", action="store_true", help="Run a single cycle then exit")
     parser.add_argument("--report", action="store_true", help="Generate a report and exit")
     parser.add_argument("--status", action="store_true", help="Print current status and exit")
-    parser.add_argument("--bootstrap", action="store_true",
-                        help="Cold start: seed DB with top trader data")
-    parser.add_argument("--bootstrap-days", type=int, default=14)
     parser.add_argument("--reset-paper", action="store_true",
                         help="Clear all paper trades and reset balance")
     parser.add_argument("--reset-balance", type=float, default=None)
@@ -519,11 +382,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow destructive maintenance commands while live trading is enabled",
     )
-    parser.add_argument("--backtest", action="store_true")
-    parser.add_argument("--bt-coins", type=str, default=None)
-    parser.add_argument("--bt-start", type=str, default=None)
-    parser.add_argument("--bt-end", type=str, default=None)
-    parser.add_argument("--bt-strategy", type=str, default=None)
     parser.add_argument("--bt-export", type=str, default=None)
     parser.add_argument("--candle-backtest", action="store_true")
     parser.add_argument("--cbt-coin", type=str, default="BTC")

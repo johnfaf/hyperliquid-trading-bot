@@ -28,13 +28,6 @@ from src.core.coin_names import PER_THOUSAND, strategy_coins
 
 logger = logging.getLogger(__name__)
 _TRADER_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
-_FIXTURE_ADDRESS_MARKERS = (
-    "alpha_momentum",
-    "bravo_reversion",
-    "charlie_swing",
-    "sample_data",
-    "seed_",
-)
 _FIXTURE_STRATEGY_MARKERS = (
     "alpha_momentum",
     "bravo_reversion",
@@ -110,13 +103,6 @@ def _loads_json_dict(raw) -> dict:
         return dict(parsed) if isinstance(parsed, dict) else {}
     except Exception:
         return {}
-
-
-def _looks_like_fixture_address(address) -> bool:
-    text = str(address or "").strip().lower()
-    if not text:
-        return True
-    return any(marker in text for marker in _FIXTURE_ADDRESS_MARKERS)
 
 
 def _strategy_parameters(strategy: dict) -> dict:
@@ -200,6 +186,8 @@ def strategy_quarantine_reason(strategy: dict) -> Optional[str]:
         bot_threshold = 3.0
     if bot_score >= bot_threshold:
         return "source_wallet_bot_like"
+    if params.get("replaced"):
+        return "not_found_again"
     if not strategy_coins(params):
         return "names_no_coin"  # it can never be traded, and would hold a place that another strategy could use
     return None
@@ -228,6 +216,29 @@ def get_connection(*, for_read: bool = False):
     """
     with _routed_connection(for_read=for_read) as conn:
         yield conn
+
+
+def delete_on_each(sql: str, params=()) -> int:
+    """Runs a DELETE here and in the copy in Postgres, each on its own.  Returns how many rows went here.
+
+    Through the mirrored connection it would be undone in the copy whenever the two hold a different number of such rows.
+    """
+    both = config.DB_BACKEND == "dualwrite"
+    with get_connection(for_read=both) as conn:     # Then only here.
+        count = conn.execute(sql, params).rowcount
+    if both:
+        try:
+            from src.data.db import postgres
+
+            conn = postgres.get_connection()
+            try:
+                conn.execute(sql.replace("?", "%s"), params)
+                conn.commit()
+            finally:
+                postgres.return_connection(conn)
+        except Exception as exc:
+            logger.warning("Rows were not deleted from the copy in Postgres: %s", exc)
+    return count
 
 
 def _insert_and_get_id(conn, sql: str, params):
@@ -546,6 +557,7 @@ def upsert_trader(address, total_pnl=0, roi_pct=0, account_value=0,
 
 
 LEFT_OUT = "excluded_by_hand"
+NOT_FOUND = "not_found"             # The daily search does not come across it any more.
 
 
 def _left_out(metadata) -> dict:
@@ -566,10 +578,9 @@ def leave_trader_out(address, why) -> bool:
             conn.execute("UPDATE traders SET active = ?, metadata = ? WHERE address = ?",
                          (False, json.dumps(metadata), row["address"]))
         if rows:
-            found = conn.execute("SELECT id, parameters FROM strategies WHERE active = ?", (True,)).fetchall()
-            for strategy in found:
+            for strategy in conn.execute("SELECT id, parameters FROM strategies").fetchall():
                 if source_wallet(strategy) == wallet:
-                    conn.execute("UPDATE strategies SET active = ? WHERE id = ?", (False, strategy["id"]))
+                    _stop_using(conn, strategy, now)
     return bool(rows)
 
 
@@ -594,6 +605,21 @@ def traders_left_out() -> list[dict]:
         rows = conn.execute("SELECT * FROM traders WHERE active = ?", (False,)).fetchall()
     found = [{**dict(row), **by_hand} for row in rows if (by_hand := _left_out(row["metadata"]))]
     return sorted(found, key=lambda row: row["left_out_at"] or "", reverse=True)
+
+
+def retire_traders(since) -> int:
+    """Stops following the wallets that no search has judged since then.  They are no bots, and may come back."""
+    with get_connection(for_read=True) as conn:
+        rows = conn.execute("SELECT address, metadata, last_updated < ? AS old FROM traders WHERE active = ?", (since, True)).fetchall()
+    gone = 0
+    for row in rows:
+        metadata = _loads_json_dict(row["metadata"])
+        if row["old"] or not ("copies" in metadata or "venue" in metadata):     # An earlier version did not test the copies.
+            with get_connection() as conn:
+                conn.execute("UPDATE traders SET active = ?, metadata = ? WHERE address = ?",
+                             (False, json.dumps({**metadata, "status": NOT_FOUND}), row["address"]))
+            gone += 1
+    return gone
 
 
 def quarantine_invalid_traders() -> list[str]:
@@ -625,49 +651,6 @@ def quarantine_invalid_traders() -> list[str]:
             len(invalid),
         )
     return invalid
-
-
-def quarantine_invalid_golden_wallets() -> list[str]:
-    """Disconnect malformed or fixture golden-wallet rows from live use."""
-    if not table_exists("golden_wallets"):
-        return []
-    quarantined: list[str] = []
-    with get_connection() as conn:
-        try:
-            rows = conn.execute(
-                "SELECT address FROM golden_wallets "
-                "WHERE is_golden = ? OR connected_to_live = ?",
-                (True, True),
-            ).fetchall()
-        except Exception as exc:
-            logger.debug("quarantine_invalid_golden_wallets skipped: %s", exc)
-            return []
-
-        for row in rows:
-            address = str(row["address"] if hasattr(row, "keys") else row[0] or "").strip()
-            if _is_valid_trader_address(address) and not _looks_like_fixture_address(address):
-                continue
-            try:
-                conn.execute(
-                    "UPDATE golden_wallets "
-                    "SET connected_to_live = ?, is_golden = ?, bot_score = ? "
-                    "WHERE address = ?",
-                    (False, False, 10, address),
-                )
-            except Exception:
-                conn.execute(
-                    "UPDATE golden_wallets SET connected_to_live = ?, is_golden = ? "
-                    "WHERE address = ?",
-                    (False, False, address),
-                )
-            quarantined.append(address)
-
-    if quarantined:
-        logger.warning(
-            "Quarantined %d invalid/fixture golden wallet row(s) from live use",
-            len(quarantined),
-        )
-    return quarantined
 
 
 def quarantine_invalid_strategies() -> list[dict]:
@@ -715,17 +698,12 @@ def quarantine_contaminated_runtime_data() -> dict:
     """Run all runtime data quarantines used before strategy/live selection."""
     summary = {
         "invalid_traders": [],
-        "invalid_golden_wallets": [],
         "invalid_strategies": [],
     }
     try:
         summary["invalid_traders"] = quarantine_invalid_traders()
     except Exception as exc:
         logger.debug("Invalid trader quarantine skipped: %s", exc)
-    try:
-        summary["invalid_golden_wallets"] = quarantine_invalid_golden_wallets()
-    except Exception as exc:
-        logger.debug("Invalid golden-wallet quarantine skipped: %s", exc)
     try:
         summary["invalid_strategies"] = quarantine_invalid_strategies()
     except Exception as exc:
@@ -869,55 +847,29 @@ def get_trader(address):
     return dict(row) if row else None
 
 
-def trader_meets_evidence_bar(row, min_closed_trades=None) -> bool:
-    """True if a trader row has enough realized history to be actionable.
+def copy_score(row) -> Optional[float]:
+    """What an average copy of this wallet earned in the last 60 days, after our costs.
 
-    Bar: ``trade_count >= min_closed_trades`` AND non-zero realized
-    PnL/ROI.  A row that fails this is NOT a bot -- it just has too
-    little (or degenerate, e.g. ``$0 pnl / 0% roi``) realized history to
-    copy or to show as a meaningful source.  Used by the dashboard and
-    the copy pool so the "100% winrate / 0% ROI" junk is hidden without
-    branding those wallets as bots (discovery still re-evaluates them).
+    Ten copies that earned nothing are mixed in, so that a few lucky ones do not count for much.  None if the wallet
+    finished fewer than TRADER_MIN_CLOSED_TRADES positions, or if no search has tested it yet.
     """
-    if min_closed_trades is None:
-        try:
-            min_closed_trades = int(getattr(config, "TRADER_MIN_CLOSED_TRADES", 10))
-        except (TypeError, ValueError):
-            min_closed_trades = 10
+    meta = _loads_json_dict(row.get("metadata"))
     try:
-        trade_count = int(row.get("trade_count", 0) or 0)
-    except (TypeError, ValueError):
-        trade_count = 0
-    if trade_count < min_closed_trades:
-        return False
-    try:
-        total_pnl = float(row.get("total_pnl", 0) or 0)
-    except (TypeError, ValueError):
-        total_pnl = 0.0
-    try:
-        roi_pct = float(row.get("roi_pct", 0) or 0)
-    except (TypeError, ValueError):
-        roi_pct = 0.0
-    # Degenerate $0-pnl / 0%-roi rows are junk even with a trade_count.
-    if total_pnl == 0.0 and roi_pct == 0.0:
-        return False
-    return True
+        copies, result = int(meta["copies"]), float(meta["copies_result"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return result / (copies + 10) if copies >= config.TRADER_MIN_CLOSED_TRADES else None
 
 
-def get_copyable_traders(*, valid_only: bool = False,
-                          quarantine_invalid: bool = False,
-                          min_closed_trades=None):
-    """Active traders that clear :func:`trader_meets_evidence_bar` and earned something.
+def get_copyable_traders(*, valid_only: bool = False, quarantine_invalid: bool = False):
+    """The wallets that are worth a copy, the best first: copies of what they did in the last 60 days would have paid.
 
-    The copy pool draws its sources from here.  Rows that fail are not
-    deactivated: discovery evaluates them again, so a trader who later
-    builds a real track record returns automatically.  A wallet that lost
-    money is never worth a copy, however few better ones are known.
+    What a wallet earned itself, how often it won and what it has made since it started said nothing about later copies
+    in a test on 900 wallets.  Its earlier copies said a little (docs/copying-wallets.md).
     """
-    traders = get_active_traders(
-        valid_only=valid_only, quarantine_invalid=quarantine_invalid
-    )
-    return [t for t in traders if trader_meets_evidence_bar(t, min_closed_trades) and float(t.get("total_pnl") or 0) > 0]
+    traders = get_active_traders(valid_only=valid_only, quarantine_invalid=quarantine_invalid)
+    found = [(score, row) for row in traders if (score := copy_score(row) or 0) > 0]
+    return [row for _score, row in sorted(found, key=lambda pair: pair[0], reverse=True)]
 
 
 def _trader_metadata_status(meta) -> str:
@@ -934,32 +886,15 @@ def _trader_metadata_status(meta) -> str:
     return ""
 
 
-def get_known_bot_addresses() -> set:
-    """
-    Get all addresses previously detected as bots (active=0).
-    Used by trader_discovery to skip known bots entirely on subsequent scans,
-    persisting across redeploys since the data lives in SQLite.
+def get_known_bot_addresses(since=None) -> set:
+    """The inactive wallets: taken for bots, left out by hand, or with a malformed address.  Only those judged since then, if given.
 
-    Rows deactivated purely for *insufficient evidence*
-    (``metadata.status == "low_evidence"``) are NOT bots and are
-    deliberately excluded here so discovery keeps re-evaluating them --
-    a thin trader who later builds a real track record must be able to
-    return to the active/copyable set automatically.
+    Those that merely have too little history, or that no search finds any more, are no bots.
     """
     with get_connection() as conn:
-        rows = conn.execute(
-            "SELECT address, metadata FROM traders WHERE active = ?",
-            (False,),
-        ).fetchall()
-    bots = set()
-    for r in rows:
-        try:
-            if _trader_metadata_status(r["metadata"]) == "low_evidence":
-                continue
-        except Exception:
-            pass
-        bots.add(r["address"])
-    return bots
+        rows = conn.execute("SELECT address, metadata FROM traders WHERE active = ?" + (" AND last_updated >= ?" if since else ""),
+                            (False, since) if since else (False,)).fetchall()
+    return {row["address"] for row in rows if _trader_metadata_status(row["metadata"]) not in ("low_evidence", NOT_FOUND)}
 
 
 def get_all_traders_including_bots():
@@ -1001,22 +936,42 @@ def save_strategy(name, description, strategy_type, parameters=None,
               now, total_pnl, trade_count, win_rate, sharpe_ratio))
 
 
-def save_strategies_batch(strategies_data):
-    """Batch insert multiple strategies in a single transaction."""
+def _stop_using(conn, strategy, now) -> None:
+    """Marked like this, a strategy stays away until a search finds it again, even when others run short."""
+    parameters = _strategy_parameters(dict(strategy))
+    if not parameters.get("replaced"):
+        conn.execute("UPDATE strategies SET active = ?, parameters = ? WHERE id = ?",
+                     (False, json.dumps({**parameters, "replaced": now}), strategy["id"]))
+
+
+def replace_found_strategies(found) -> list[int]:
+    """Stores what the newest search found in wallets, and stops using what earlier ones found.
+
+    A wallet's strategy of the same kind keeps its row, so that the trades made with it stay with it.
+    """
     now = datetime.now(timezone.utc).isoformat()
-    saved_ids = []
-    with get_connection() as conn:
-        for s in strategies_data:
-            saved_ids.append(_insert_and_get_id(conn, """
-                INSERT INTO strategies
-                (name, description, strategy_type, parameters, discovered_at,
-                 total_pnl, trade_count, win_rate, sharpe_ratio)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (s["name"], s["description"], s["strategy_type"],
-                  json.dumps(s.get("parameters") or {}),
-                  now, s.get("total_pnl", 0), s.get("trade_count", 0),
-                  s.get("win_rate", 0), s.get("sharpe_ratio", 0))))
-    return saved_ids
+    with get_connection(for_read=True) as conn:
+        rows = [dict(row) for row in conn.execute("SELECT id, strategy_type, parameters FROM strategies ORDER BY id")]
+    rows = [row for row in rows if source_wallet(row) and "venue" not in _strategy_parameters(row)]     # Another exchange has its own search.
+    known, ids = {(source_wallet(row), row["strategy_type"]): row["id"] for row in rows}, []
+    for new in found:
+        values = {"name": new["name"], "description": new["description"], "strategy_type": new["strategy_type"],
+                  "parameters": json.dumps(new["parameters"]), "discovered_at": now, "active": True,
+                  **{key: new[key] for key in ("total_pnl", "trade_count", "win_rate", "sharpe_ratio")}}
+        place = known.get((source_wallet(new), new["strategy_type"]))
+        with get_connection() as conn:
+            if place is None:
+                place = _insert_and_get_id(conn, f"INSERT INTO strategies ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                                           tuple(values.values()))
+            else:
+                conn.execute(f"UPDATE strategies SET {', '.join(f'{key} = ?' for key in values)} WHERE id = ?", (*values.values(), place))
+        ids.append(place)
+    kept = set(ids)
+    for row in rows:
+        if row["id"] not in kept:
+            with get_connection() as conn:
+                _stop_using(conn, row, now)
+    return ids
 
 
 def get_active_strategies(validated_only: bool = True):
@@ -1911,9 +1866,6 @@ def backup_to_json(filepath: str = None):
         try:
             with get_connection() as conn:
                 if table_exists("golden_wallets"):
-                    include_curves = bool(
-                        getattr(config, "HL_BOT_BACKUP_INCLUDE_EQUITY_CURVES", False)
-                    )
                     columns = [
                         "address",
                         "bot_score",
@@ -1930,14 +1882,7 @@ def backup_to_json(filepath: str = None):
                         "best_coin",
                         "worst_coin",
                         "evaluated_at",
-                        "connected_to_live",
                     ]
-                    if include_curves:
-                        columns.extend([
-                            "raw_equity_curve",
-                            "penalised_equity_curve",
-                            "equity_timestamps",
-                        ])
                     max_wallets = int(
                         getattr(config, "HL_BOT_BACKUP_MAX_GOLDEN_WALLETS", 200) or 0
                     )
@@ -2106,8 +2051,8 @@ def restore_from_json(filepath: str = None):
                     "(address, penalised_pnl, raw_pnl, sharpe_ratio, "
                     "max_drawdown_pct, penalised_max_drawdown_pct, "
                     "win_rate, trades_per_day, is_golden, coins_traded, "
-                    "best_coin, evaluated_at, connected_to_live) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "best_coin, evaluated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT (address) DO NOTHING"
                 )
                 with get_connection() as conn:
@@ -2126,7 +2071,6 @@ def restore_from_json(filepath: str = None):
                                 gw.get("coins_traded", ""),
                                 gw.get("best_coin", ""),
                                 gw.get("evaluated_at", datetime.now(timezone.utc).isoformat()),
-                                gw.get("connected_to_live", 0),
                             ))
                             golden_count += 1
                         except Exception as e:

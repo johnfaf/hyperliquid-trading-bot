@@ -243,7 +243,7 @@ def init_database(logger: logging.Logger) -> None:
     from src.data.database import init_db, restore_from_json
     from src.discovery.golden_wallet import init_golden_tables
     init_db()
-    init_golden_tables()  # every cycle reads them, the first scan that filled them ends hours later
+    init_golden_tables()  # The dashboard reads them, and the first search that fills them takes a while.
     if restore_from_json():
         logger.info("Restored DB from backup (post-deploy recovery)")
     if not getattr(config, "DB_SAFE_AUTO_REPAIR_ON_BOOT", True):

@@ -1,111 +1,52 @@
-"""Minimum-evidence gate: hide thin/degenerate "100% winrate / 0% ROI"
-traders from the dashboard + copy pool without branding them bots.
-
-Covers:
-  - db.trader_meets_evidence_bar (the predicate)
-  - db.get_copyable_traders (active set minus thin rows)
-  - db.get_known_bot_addresses excludes the low_evidence tag (so
-    discovery keeps re-evaluating thin traders -- they are NOT bots)
-  - the traders dashboard payload hides them and reports the count
-"""
-from __future__ import annotations
-
-import contextlib
+"""Which of the stored wallets are worth a copy, and which are taken for bots."""
 import json
 
+import pytest
+
+import config
 import src.data.database as db
 
 
-def _row(addr, *, trade_count, total_pnl=1.0, roi_pct=1.0):
-    return {
-        "address": addr,
-        "trade_count": trade_count,
-        "total_pnl": total_pnl,
-        "roi_pct": roi_pct,
-        "win_rate": 1.0,
-    }
+def _row(address, copies=None, result=None, **changes):
+    tested = {} if copies is None else {"copies": copies, "copies_result": result}
+    return {"address": address, "trade_count": 500, "total_pnl": 1.0, "win_rate": 1.0, "metadata": json.dumps(tested), **changes}
 
 
-# ─── predicate ────────────────────────────────────────────────────
-
-def test_evidence_bar_rejects_thin_history():
-    assert db.trader_meets_evidence_bar(_row("0xa", trade_count=3), 10) is False
-
-
-def test_evidence_bar_rejects_zero_pnl_zero_roi_even_with_trades():
-    # The classic "100% winrate / 0% ROI" junk row.
-    row = _row("0xb", trade_count=25, total_pnl=0.0, roi_pct=0.0)
-    assert db.trader_meets_evidence_bar(row, 10) is False
-
-
-def test_evidence_bar_accepts_real_track_record():
-    row = _row("0xc", trade_count=30, total_pnl=412.5, roi_pct=18.0)
-    assert db.trader_meets_evidence_bar(row, 10) is True
+@pytest.mark.parametrize("row, score", [
+    (_row("too few copies", 9, 5.0), None),
+    (_row("ten are enough", 10, 1.0), 0.05),
+    (_row("a loss says something too", 40, -2.0), -0.04),
+    (_row("found by an earlier version"), None),
+    (_row("cannot be read", metadata="?"), None),
+])
+def test_a_wallet_is_judged_by_its_finished_copies(row, score):
+    assert db.copy_score(row) == score
 
 
-def test_evidence_bar_accepts_losing_trader_with_real_history():
-    # A net-losing trader still has actionable evidence (not junk).
-    row = _row("0xd", trade_count=40, total_pnl=-120.0, roi_pct=-9.0)
-    assert db.trader_meets_evidence_bar(row, 10) is True
+def test_the_setting_says_how_many_are_enough(monkeypatch):
+    monkeypatch.setattr(config, "TRADER_MIN_CLOSED_TRADES", 12)
+    assert [db.copy_score(_row("0xe", copies, 0.0)) for copies in (11, 12)] == [None, 0.0]
 
 
-def test_evidence_bar_default_threshold_from_config():
-    # No explicit threshold -> uses config.TRADER_MIN_CLOSED_TRADES (10).
-    assert db.trader_meets_evidence_bar(_row("0xe", trade_count=9)) is False
-    assert db.trader_meets_evidence_bar(_row("0xf", trade_count=10)) is True
-
-
-# ─── get_copyable_traders ────────────────────────────────────────
-
-def test_get_copyable_traders_filters_active(monkeypatch):
-    active = [
-        _row("0x1", trade_count=50, total_pnl=900.0, roi_pct=30.0),  # keep
-        _row("0x2", trade_count=2, total_pnl=5.0, roi_pct=1.0),      # thin
-        _row("0x3", trade_count=99, total_pnl=0.0, roi_pct=0.0),     # junk
-        _row("0x4", trade_count=1996, total_pnl=-27_734.0, roi_pct=-0.007),  # lost money
+def test_the_wallet_whose_average_copy_paid_most_comes_first(monkeypatch):
+    wallets = [
+        _row("one lucky copy", 10, 0.5, total_pnl=9e6, win_rate=0.1),       # 2.5% on average, after the ten empty ones
+        _row("best", 90, 4.0, total_pnl=-10.0),                             # 4%
+        _row("too few", 3, 9.0), _row("lost", 400, -0.1, total_pnl=9e6), _row("earned nothing", 30, 0.0), _row("never tested"),
     ]
-    monkeypatch.setattr(db, "get_active_traders", lambda **kw: list(active))
-    out = db.get_copyable_traders()
-    addrs = {t["address"] for t in out}
-    assert addrs == {"0x1"}
+    monkeypatch.setattr(db, "get_active_traders", lambda **_which: list(wallets))
+    assert [row["address"] for row in db.get_copyable_traders()] == ["best", "one lucky copy"]
 
 
-# ─── get_known_bot_addresses excludes low_evidence ───────────────
-
-def test_trader_metadata_status_parses_all_shapes():
-    assert db._trader_metadata_status(json.dumps({"status": "Low_Evidence"})) == "low_evidence"
-    assert db._trader_metadata_status({"status": "bot_detected"}) == "bot_detected"
-    assert db._trader_metadata_status(None) == ""
-    assert db._trader_metadata_status("") == ""
-    assert db._trader_metadata_status("not-json{") == ""
-    assert db._trader_metadata_status(json.dumps({"bot_score": 5})) == ""
-
-
-def test_known_bots_excludes_low_evidence_tag(monkeypatch):
-    """A row deactivated for thin evidence must NOT be treated as a bot,
-    so discovery keeps re-evaluating it. Real bots/quarantined rows stay
-    in the set. (Connection monkeypatched -- conftest's lean test DB has
-    no traders table; this exercises the real exclusion logic.)"""
-    rows = [
-        {"address": "0xBOT", "metadata": json.dumps({"status": "bot_detected"})},
-        {"address": "0xQUAR", "metadata": json.dumps({"status": "quarantined"})},
-        {"address": "0xNOMETA", "metadata": None},
-        {"address": "0xLOWEV", "metadata": json.dumps({"status": "low_evidence"})},
-    ]
-
-    class _Cur:
-        def fetchall(self):
-            return rows
-
-    class _Conn:
-        def execute(self, *a, **k):
-            return _Cur()
-
-    @contextlib.contextmanager
-    def _fake_conn(*a, **k):
-        yield _Conn()
-
-    monkeypatch.setattr(db, "get_connection", _fake_conn)
-    known = db.get_known_bot_addresses()
-    assert known == {"0xBOT", "0xQUAR", "0xNOMETA"}
-    assert "0xLOWEV" not in known
+def test_only_bots_and_wallets_left_out_by_hand_are_skipped_by_the_search(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "bot.db"))
+    monkeypatch.setattr(db, "_DB_PATH", config.DB_PATH)
+    db.init_db()
+    states = {"1": "bot_detected", "2": db.LEFT_OUT, "3": "low_evidence", "4": db.NOT_FOUND, "5": None}
+    for digit, status in states.items():
+        db.upsert_trader("0x" + digit * 40, is_active=False, metadata={"status": status} if status else None)
+    db.upsert_trader("0x" + "6" * 40, metadata={"status": "active_candidate"})
+    assert {address[-1] for address in db.get_known_bot_addresses()} == {"1", "2", "5"}
+    with db.get_connection() as conn:
+        conn.execute("UPDATE traders SET last_updated = '2026-11-01T00:00:00+00:00' WHERE address = ?", ("0x" + "1" * 40,))
+    assert {address[-1] for address in db.get_known_bot_addresses("2026-11-27T00:00:00+00:00")} == {"2", "5"}

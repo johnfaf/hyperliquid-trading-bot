@@ -98,7 +98,6 @@ def export_html_report(output_dir: str = None) -> str:
     - Trade History Table: last 50 closed trades
     - Strategy Type Breakdown: pie chart by count
     - Top Traders Tracked: top 20 traders
-    - Golden Wallets: summary (if available)
     - Risk Metrics: max drawdown, avg leverage, concentration
 
     Returns: filepath to generated HTML

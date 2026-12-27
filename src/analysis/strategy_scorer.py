@@ -1,8 +1,7 @@
 """
 Strategy Scoring & Self-Improvement System
-Tracks strategy performance over time and automatically adjusts confidence
-scores, applying time-decay to outdated strategies and boosting consistently
-profitable ones. This is the "learning" core of the bot.
+Ranks the strategies that the last search found in wallets by what those
+wallets earned.  Each search replaces the strategies of the one before.
 """
 import logging
 import numpy as np
@@ -54,13 +53,10 @@ def _binomial_pvalue_two_sided(k: int, n: int, p: float = 0.5) -> float:
 class StrategyScorer:
     """
     Scores and ranks strategies based on multiple performance dimensions.
-    Implements time-decay so older results matter less, and strategies that
-    keep performing well rise to the top over time.
     """
 
     def __init__(self):
         self.weights = config.SCORING_WEIGHTS
-        self.decay_rate = config.SCORE_DECAY_RATE
 
     def _recover_underfilled_active_pool(self) -> Dict:
         """Recover valid inactive rows when the active pool is too narrow."""
@@ -252,24 +248,6 @@ class StrategyScorer:
                             wins, trade_count, win_rate, pvalue, significance_penalty,
                         )
                     composite *= significance_penalty
-
-        # Apply time decay based on when strategy was last scored
-        last_scored = strategy.get("last_scored")
-        if last_scored:
-            try:
-                last_dt = datetime.fromisoformat(last_scored)
-                if last_dt.tzinfo is None:
-                    last_dt = last_dt.replace(tzinfo=timezone.utc)
-                days_since = (datetime.now(timezone.utc) - last_dt).days
-                # Accelerated decay: gentle for first 7 days, aggressive after
-                if days_since <= 7:
-                    decay_factor = self.decay_rate ** days_since
-                else:
-                    # After 7 days: base decay + accelerated component
-                    decay_factor = (self.decay_rate ** 7) * (0.85 ** (days_since - 7))
-                composite *= decay_factor
-            except (ValueError, TypeError):
-                pass
 
         score_breakdown = {
             "composite": round(composite, 4),

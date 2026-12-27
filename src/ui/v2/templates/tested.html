@@ -16,7 +16,7 @@
     <div class="desk-actions"><a class="desk-text-link" href="/research">Studies still running {{ icon("arrow", 15) }}</a></div>
   </header>
   <section class="desk-kpis" aria-label="Tests at a glance">
-    <div><span>Strategy tests passed</span><strong>1 of 41</strong><small>The crash buyer</small></div>
+    <div><span>Strategy tests passed</span><strong>1 of 42</strong><small>The crash buyer</small></div>
     <div><span>Entry rules in use</span><strong>{{ in_use|length }} of {{ rules.rows|length }}</strong><small>The others were removed or never built</small></div>
     <div><span>Hours in which a side is refused</span><strong>{{ "{:.0%}".format(rules.refused.today.one) }}</strong><small>It was {{ "{:.0%}".format(rules.refused.before.one) }} before the test</small></div>
     <div><span>Ideas recorded for later tests</span><strong>{{ "{:,}".format(recorded.ideas) if recorded and not recorded.broken else 0 if not recorded else "Not readable" }}</strong><small>{% if recorded and recorded.days %}In {{ recorded.days }} day{{ "" if recorded.days == 1 else "s" }}{% else %}The bot writes them down as they come{% endif %}</small></div>
@@ -33,7 +33,8 @@
             ("10 arena strategies", "Ten coins, December 2025 to November 2026", "From −52.1% (momentum short) down to −82.9% (funding).", "Failed", "bad"),
             ("Trading against forced sales", "14 coins, 2022 to November 2026", "−14% to −21%. It is no longer in the bot.", "Failed", "bad"),
             ("The three strongest coins bought, the three weakest shorted", "14 coins, 2020 to November 2026", "−0.08% a day after costs, a loss in every year since 2022. It is no longer in the bot.", "Failed", "bad"),
-            ("Copy trading, options traders, Polymarket odds", "Nobody publishes what they said in the past", "The bot writes down every idea, so this can be tested later.", "Not yet", "neutral")) %}
+            ("Copying other wallets", "613 wallets, 60 days to 27 December 2026", "−0.34% per copy. If the wallet's earlier copies had paid: −0.18%.", "Failed", "bad"),
+            ("Options traders, Polymarket odds", "Nobody publishes what they said in the past", "The bot writes down every idea, so this can be tested later.", "Not yet", "neutral")) %}
           <tr><th scope="row">{{ name }}<small>{{ tried }}</small></th><td>{{ result }}</td><td>{{ badge(verdict, tone) }}</td></tr>{% endfor %}
         </tbody></table>
     </div>

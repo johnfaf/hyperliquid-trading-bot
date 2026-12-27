@@ -238,9 +238,6 @@ FEATURE_STORE_BACKFILL_1D_DAYS = int(os.environ.get("FEATURE_STORE_BACKFILL_1D_D
 # hundreds-of-MB JSON file on every reporting cycle.  Set 0 to disable capping.
 HL_BOT_BACKUP_MAX_WALLET_FILLS = int(os.environ.get("HL_BOT_BACKUP_MAX_WALLET_FILLS", 5000))
 HL_BOT_BACKUP_MAX_GOLDEN_WALLETS = int(os.environ.get("HL_BOT_BACKUP_MAX_GOLDEN_WALLETS", 200))
-HL_BOT_BACKUP_INCLUDE_EQUITY_CURVES = os.environ.get(
-    "HL_BOT_BACKUP_INCLUDE_EQUITY_CURVES", "false"
-).lower() in ("true", "1", "yes")
 
 # Dynamic risk policy engine
 RISK_POLICY_DEFAULT_REWARD_MULTIPLE = float(
@@ -337,38 +334,15 @@ RISK_POLICY_SHORT_CAUTION_BREAKEVEN_AT_R = float(
     os.environ.get("RISK_POLICY_SHORT_CAUTION_BREAKEVEN_AT_R", 0.65)
 )
 
-# ─── Trader Discovery ─────────────────────────────────────────
-# Maximum number of top traders to track at any time
-MAX_TRACKED_TRADERS = 2000  # Scan top 2000 — bots are skipped via DB, APIManager handles rate limits
+# ─── Wallet search ────────────────────────────────────────────
+# How many wallets the daily search looks at, those with the most profit per dollar traded first.  500 take about 40 minutes.
+MAX_TRACKED_TRADERS = 500
 
-# ─── Bot Detection (tunable thresholds) ──────────────────────
-# ★ AUDIT FIX (May 2026): hard cutoff tightened from 100 -> 80
-# trades/day.  Observed cases with 100-150 trades/day classified as
-# "Uncertain" instead of bot; 80/day is still aggressive but well
-# above human plausibility (a discretionary human placing manual
-# orders 10 hours/day at peak attention does ~30-40 trades).  Elevated
-# frequency signal threshold dropped 50 -> 30 to align.
-BOT_HARD_CUTOFF_TRADES = int(os.environ.get("BOT_HARD_CUTOFF_TRADES", 80))    # >N trades/day = instant bot
-BOT_THRESHOLD = int(os.environ.get("BOT_THRESHOLD", 3))                        # signal score >= N = bot
-BOT_ELEVATED_FREQ = int(os.environ.get("BOT_ELEVATED_FREQ", 30))              # trades/day for elevated freq signal
-# Statistical-anomaly separation (catches accounts the frequency-based
-# detectors miss): a ~100% win rate sustained over a meaningful closed
-# sample is statistically implausible for a real directional trader -- it
-# is wash trading, a vault/MM, or "selective close" (never realizes a
-# loss). Such accounts (and zero-evidence junk wallets) are uncopyable and
-# must be separated from humans rather than displayed at "100% winrate".
-BOT_PERFECT_WINRATE = float(os.environ.get("BOT_PERFECT_WINRATE", 0.98))       # win rate >= N (with min trades) = anomaly
-BOT_PERFECT_WINRATE_MIN_TRADES = int(
-    os.environ.get("BOT_PERFECT_WINRATE_MIN_TRADES", 15)
-)  # min closed trades before a perfect/near-perfect record counts as a bot signal
-# Minimum statistical evidence for a trader to be "copyable" (shown on the
-# dashboard, eligible as a copy source).  A trader below this bar is NOT a
-# bot -- it just has too little realized history to act on, so it is hidden
-# as insufficient-evidence (and stays re-discoverable: discovery re-evaluates
-# it and it returns automatically once it has a real track record).  Bar:
-# >= TRADER_MIN_CLOSED_TRADES realized closed trades AND non-zero realized
-# PnL/ROI (a $0-pnl/0%-ROI row is degenerate junk, e.g. the trivial
-# "100% winrate / 0% ROI" accounts).
+# ─── Bot detection ────────────────────────────────────────────
+# Someone who trades by hand for ten hours a day makes 30 to 40 trades.
+BOT_HARD_CUTOFF_TRADES = int(os.environ.get("BOT_HARD_CUTOFF_TRADES", 80))    # More trades a day than that: a bot.
+BOT_THRESHOLD = int(os.environ.get("BOT_THRESHOLD", 3))     # A stored score from here on means "bot"; its strategies are not used.
+# A wallet that finished fewer positions in 60 days is not a bot, but says too little about itself to be copied.
 TRADER_MIN_CLOSED_TRADES = int(os.environ.get("TRADER_MIN_CLOSED_TRADES", 10))
 
 # ─── Strategy Analysis ────────────────────────────────────────
@@ -376,8 +350,6 @@ TRADER_MIN_CLOSED_TRADES = int(os.environ.get("TRADER_MIN_CLOSED_TRADES", 10))
 MIN_TRADES_FOR_STRATEGY = 10
 
 # ─── Strategy Scoring ─────────────────────────────────────────
-# Weight decay factor for older strategy scores (per day)
-SCORE_DECAY_RATE = 0.95
 # Minimum composite score for a strategy to remain active. 0.05 was effectively
 # a no-op (every strategy passed); 0.20 forces real selectivity while still
 # leaving a comfortable margin above noise.
@@ -966,31 +938,7 @@ LIVE_MIRROR_PROVEN_MIN_SAMPLES = float(
 LIVE_MIRROR_PROVEN_MIN_EDGE = float(
     os.environ.get("LIVE_MIRROR_PROVEN_MIN_EDGE", "0.50")
 )
-# ── Copy-trader edge-ranked selection (algo #4, default OFF) ──
-# scan_top_traders takes the top-N copyable wallets by raw PnL. When enabled,
-# re-rank the candidate pool by a SHRUNK win-rate edge -- beta-binomial
-# shrinkage toward 0.5 by trade_count, so a 3/3 wallet can't outrank a 45/60
-# one -- and drop wallets below COPY_TRADER_MIN_SHRUNK_EDGE. Concentrates
-# copying on robustly-good traders. OFF => legacy top-N-by-PnL.
-COPY_TRADER_EDGE_RANK_ENABLED = os.environ.get(
-    "COPY_TRADER_EDGE_RANK_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-COPY_TRADER_EDGE_SHRINKAGE = float(
-    os.environ.get("COPY_TRADER_EDGE_SHRINKAGE", "20.0")
-)
-COPY_TRADER_MIN_SHRUNK_EDGE = float(
-    os.environ.get("COPY_TRADER_MIN_SHRUNK_EDGE", "0.50")
-)
-# ── Forward (recency-weighted) trader edge (signal #8 / PR-B, default OFF) ──
-# Rank copy wallets by a recency-weighted edge from their recent fills instead
-# of all-time win-rate -- survivorship-resistant, so a wallet must KEEP winning
-# to stay promoted. OFF => legacy all-time shrunk edge.
-COPY_FORWARD_EDGE_ENABLED = os.environ.get(
-    "COPY_FORWARD_EDGE_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-COPY_FORWARD_EDGE_LOOKBACK_DAYS = float(
-    os.environ.get("COPY_FORWARD_EDGE_LOOKBACK_DAYS", "60")
-)
+# Recent results of a wallet's coin and side count more.  After this many days a result counts half.
 COPY_FORWARD_EDGE_HALF_LIFE_DAYS = float(
     os.environ.get("COPY_FORWARD_EDGE_HALF_LIFE_DAYS", "14")
 )
@@ -2006,7 +1954,7 @@ def _validate_config_bounds() -> None:
         ("STRATEGY_RECOVERY_TARGET_ACTIVE_VALID", 1, 500, 15),
         ("PAPER_TRADING_MAX_LEVERAGE", 1.0, 25.0, 5.0),
         ("PAPER_TRADING_STOP_LOSS_PCT", 0.001, 1.0, 0.15),
-        ("PAPER_TRADING_TAKE_PROFIT_PCT", 0.001, 5.0, 0.75),
+        ("PAPER_TRADING_TAKE_PROFIT_PCT", 0.001, 5.0, 0.375),
         ("LIVE_MIN_ORDER_USD", 10.0, 1_000_000.0, 11.0),
         ("LIVE_MAX_ORDER_USD", 10.0, 1_000_000.0, 150.0),
         ("LIVE_MAX_POSITION_SIZE_USD", 10.0, 10_000_000.0, 150.0),
@@ -2103,18 +2051,14 @@ def _validate_config_bounds() -> None:
         ("KELLY_MULTIPLIER", 0.0, 1.0, 0.25),
         ("MONTE_CARLO_PATHS", 100, 200_000, 5000),
         # Previously unvalidated float/int env vars:
-        ("PAPER_TRADING_MAKER_FEE_BPS", 0.0, 100.0, 0.2),
-        ("PAPER_TRADING_TAKER_FEE_BPS", 0.0, 100.0, 2.5),
-        ("BOT_MM_PNL_THRESHOLD", -1e6, 1e6, 0.0),
+        ("PAPER_TRADING_MAKER_FEE_BPS", 0.0, 100.0, 1.5),
+        ("PAPER_TRADING_TAKER_FEE_BPS", 0.0, 100.0, 4.5),
         ("BOT_HARD_CUTOFF_TRADES", 1, 100_000, 80),
         ("BOT_THRESHOLD", 1, 100, 3),
-        ("BOT_ELEVATED_FREQ", 1, 100_000, 30),
-        ("BOT_PERFECT_WINRATE", 0.50, 1.0, 0.98),
-        ("BOT_PERFECT_WINRATE_MIN_TRADES", 1, 100_000, 15),
         ("TRADER_MIN_CLOSED_TRADES", 0, 100_000, 10),
         ("PORTFOLIO_CHURN_PENALTY", 0.0, 1.0, 0.02),
         ("PORTFOLIO_MIN_HOLD_MINUTES", 0, 525_600, 60),
-        ("ROTATION_SHADOW_MODE_DAYS", 0, 365, 7),
+        ("ROTATION_SHADOW_MODE_DAYS", 0, 365, 0),
         ("FORECASTER_CRASH_THRESHOLD", -1.0, 0.0, -0.15),
         ("FUNDING_NEGATIVE_THRESHOLD", -1.0, 0.0, -0.001),
         ("FUNDING_POSITIVE_THRESHOLD", 0.0, 1.0, 0.003),

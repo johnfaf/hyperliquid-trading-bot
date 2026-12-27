@@ -5,36 +5,37 @@
 <div class="desk-content">
   <header class="desk-pagehead">
     <div><div class="desk-kicker">{{ icon("users", 15) }} Main bot</div><h1>Traders</h1>
-      <p class="desk-muted">Wallets on Hyperliquid that the bot learns from. It searches for new ones once a day, and copies the ones with the most profit</p></div>
+      <p class="desk-muted">Wallets on Hyperliquid that the bot learns from. Once a day it looks for those that trade like a person and have made money. It copies the best of those whose copies would have paid</p></div>
     <div class="desk-actions"><a href="/traders" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
   </header>
   {% if not data.available %}
   <section class="desk-panel"><p class="desk-decision-empty">The wallets cannot be read.</p></section>
   {% else %}
   <section class="desk-kpis" aria-label="Wallets">
-    <div><span>Known wallets</span><strong>{{ "{:,}".format(totals.active) }}</strong><small>With at least {{ enough }} closed trades</small></div>
+    <div><span>Known wallets</span><strong>{{ "{:,}".format(totals.active) }}</strong><small>{{ totals.paid }} whose copies would have paid</small></div>
     <div><span>Copied now</span><strong>{{ totals.copied }}</strong><small>What they do is looked at every minute</small></div>
     <div><span>Skipped as bots</span><strong>{{ "{:,}".format(totals.known_bots) }}</strong><small>Too fast or too regular to follow</small></div>
-    <div><span>Too few trades</span><strong>{{ "{:,}".format(totals.low_evidence_hidden) }}</strong><small>Looked at again with every search</small></div>
+    <div><span>Too few trades</span><strong>{{ "{:,}".format(totals.too_few) }}</strong><small>Fewer than {{ enough }} positions finished in 60 days</small></div>
   </section>
 
   <section class="desk-panel" id="wallets">
-    <div class="desk-panel-heading"><div><h2>Wallets</h2><p>From the last orders of each wallet, 2,000 at most</p></div>
+    <div class="desk-panel-heading"><div><h2>Wallets</h2><p>What copies of the positions that they finished in the last 60 days would have earned, after our costs</p></div>
       <a href="/sources#wallet-records" class="desk-text-link">Records by coin {{ icon("arrow", 15) }}</a></div>
     {% if data.rows %}
     <div class="desk-table-scroll" tabindex="0" aria-label="Wallets">
-      <table class="desk-table"><thead><tr><th scope="col">Wallet</th><th scope="col">Copied</th><th scope="col">Closed</th><th scope="col">Won</th><th scope="col">Its profit</th><th scope="col">Per $100 traded</th><th scope="col">Copied with our costs</th><th scope="col">Account</th><th scope="col">Is it a bot?</th></tr></thead>
+      <table class="desk-table"><thead><tr><th scope="col">Wallet</th><th scope="col">Copied</th><th scope="col">Average copy</th><th scope="col">Copies</th><th scope="col">All together</th><th scope="col">Its own profit</th><th scope="col">Account</th><th scope="col">Is it a bot?</th></tr></thead>
         <tbody>{% for w in data.rows %}
           <tr><th scope="row"><a class="desk-table-link" href="/traders/{{ w.address }}">{{ w.short }}</a></th>
-            <td>{{ badge("Now", "good") if w.copied }}</td><td>{{ "{:,}".format(w.closed) }}</td><td>{{ "{:.0%}".format(w.won) }}</td>
+            <td>{{ badge("Now", "good") if w.copied }}</td>
+            <td><span class="{{ 'tone-text-bad' if w.together < 0 else 'tone-text-good' }}">{{ "{:+.2%}".format(w.average) }}</span></td>
+            <td>{{ "{:,}".format(w.finished) }}</td>
+            <td><span class="{{ 'tone-text-bad' if w.together < 0 else 'tone-text-good' }}">{{ money(w.together, true) }}</span></td>
             <td><span class="{{ 'tone-text-bad' if w.profit < 0 else 'tone-text-good' }}">{{ money(w.profit, true) }}</span></td>
-            <td>{{ money(w.per_100, true) }}</td>
-            <td>{% if w.after_costs is not none %}<span class="{{ 'tone-text-bad' if w.after_costs < 0 else 'tone-text-good' }}">{{ money(w.after_costs, true) }}</span>{% else %}Not tested{% endif %}</td>
             <td>{{ money(w.account) }}</td><td>{{ badge(*w.bot) }}</td></tr>
         {% endfor %}</tbody></table>
     </div>
-    <p class="desk-decision-empty">{% if totals.active > data.rows|length %}The {{ data.rows|length }} with the most profit of {{ "{:,}".format(totals.active) }}. {% endif %}“Copied with our costs” is what the wallet's last trades would have made on a $10,000 account that follows a little later and pays the fees.</p>
-    {% else %}<p class="desk-decision-empty">No wallet is good enough yet. A search takes about an hour. <a class="desk-table-link" href="/running">What runs now</a></p>{% endif %}
+    <p class="desk-decision-empty">{% if totals.active > data.rows|length %}The first {{ data.rows|length }} of {{ "{:,}".format(totals.active) }}. {% endif %}“All together” is with $1,000 in each. Good copies in the past are no promise: in a test on 613 wallets, the next copies of such wallets lost 0.18% each, those of all others 0.36%. <a class="desk-table-link" href="/tested">What was tested</a></p>
+    {% else %}<p class="desk-decision-empty">No wallet is good enough yet. A search takes about 40 minutes. <a class="desk-table-link" href="/running">What runs now</a></p>{% endif %}
   </section>
 
   {% if data.left_out %}

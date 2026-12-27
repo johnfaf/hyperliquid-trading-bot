@@ -435,28 +435,20 @@ WALLET, OTHER = "0x" + "aB" * 20, "0x" + "2" * 40
 def wallet(address=WALLET, **changes):
     db.upsert_trader(**{"address": address, "total_pnl": 900.0, "roi_pct": 0.0076, "account_value": 5_000.0, "win_rate": 0.6,
                         "trade_count": 40, "metadata": {"bot_detector": {"method": "adaptive_v1", "score": 0.05, "threshold": 0.45,
-                        "flagged": False, "observations": 400, "signals": {"trade_frequency": 0.05}}}, **changes})
-
-
-def golden(address=WALLET, **changes):
-    from src.discovery import golden_wallet
-
-    golden_wallet.init_golden_tables()
-    row = {"address": address.lower(), "is_golden": 1, "connected_to_live": 0, "sharpe_ratio": 2.0, "penalised_pnl": 120.0,
-           "penalised_max_drawdown_pct": 8.0, "win_rate": 55.0, "total_fills": 80, "evaluated_at": NOW.isoformat(), **changes}
-    with db.get_connection() as conn:
-        conn.execute(f"INSERT INTO golden_wallets ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
+                        "flagged": False, "observations": 400, "signals": {"trade_frequency": 0.05}},
+                        "lifetime_pnl": 25_000.0, "lifetime_volume": 1e6, "copies": 14, "copies_result": 0.35, "raw_fill_count": 400}, **changes})
 
 
 def test_the_wallets_are_counted_and_judged(client):
     wallet()
-    wallet(OTHER, trade_count=3)                                                         # too few trades to say anything
+    wallet(OTHER, metadata={"copies": 3, "copies_result": 0.6})                          # too few copies to say anything
     wallet("0x" + "3" * 40, is_active=False, metadata={"status": "bot_detected"})
-    golden(penalised_pnl=-80.0, is_golden=0)
+    wallet("0x" + "4" * 40, metadata={"copies": 20, "copies_result": -0.1})
     totals = client.get("/api/traders").json()["totals"]
-    assert totals == {"active": 1, "copied": 0, "known_bots": 1, "low_evidence_hidden": 1, "total_tracked": 3}
+    assert totals == {"active": 2, "paid": 1, "copied": 0, "known_bots": 1, "too_few": 1, "total_tracked": 4}
     text = client.get("/traders").text
-    assert "+$0.76" in text and "-$80.00" in text and "No signs of a bot" in text
+    assert "+2.50%" in text and "+$350.00" in text and "+$900.00" in text and "No signs of a bot" in text
+    assert text.index("+2.50%") < text.index("-0.50%") and "-$100.00" in text
     assert OTHER not in text
 
 
@@ -474,21 +466,16 @@ def test_signs_of_a_bot_have_plain_names(meta, words):
 
 
 def test_a_wallet_left_out_by_hand_stays_out_until_it_is_followed_again(client):
-    from src.discovery import golden_bridge
-
     wallet()
-    golden()
     db.save_strategy("found", "", "breakout", {"source_trader": WALLET.lower(), "coins": ["BTC"]})
     db.save_strategy("other", "", "breakout", {"source_trader": OTHER, "coins": ["BTC"]})
-    assert golden_bridge.auto_connect_golden_wallets() == 1 and golden_bridge.get_live_golden_wallets()
 
     assert client.post(f"/api/traders/{WALLET}/leave_out", data={"audit_reason": "no"}).status_code == 400
     assert client.post(f"/api/traders/{OTHER}/leave_out", data={"audit_reason": "it is a vault"}).status_code == 404
     assert client.post(f"/api/traders/{WALLET.lower()}/leave_out", data={"audit_reason": "it is a vault"}).json()["ok"]
 
     wallet(total_pnl=5_000.0)   # a search that was already running
-    golden_bridge.auto_connect_golden_wallets()
-    assert db.get_copyable_traders() == [] and golden_bridge.get_live_golden_wallets() == []
+    assert db.get_copyable_traders() == []
     assert [s["name"] for s in db.get_active_strategies(validated_only=False)] == ["other"]
     assert WALLET in db.get_known_bot_addresses()   # the search skips it
     text = client.get("/traders").text
@@ -497,15 +484,50 @@ def test_a_wallet_left_out_by_hand_stays_out_until_it_is_followed_again(client):
 
     assert client.post(f"/api/traders/{WALLET}/follow").json()["ok"]
     assert [t["address"] for t in db.get_copyable_traders()] == [WALLET]
-    assert golden_bridge.get_live_golden_wallets() and "Left out by hand" not in client.get("/traders").text
+    assert "Left out by hand" not in client.get("/traders").text
     assert client.post(f"/api/traders/{WALLET}/follow").status_code == 404
 
 
 def test_a_detected_bot_cannot_be_followed_by_hand(client):
-    wallet(is_active=False, metadata={"status": "bot_detected"})
+    wallet(is_active=False, metadata={"status": "bot_detected", "bot_detector": {
+        "method": "too_busy", "flagged": True, "reason": "23 positions at a time"}})
     assert client.post(f"/api/traders/{WALLET}/follow").status_code == 404
     text = client.get(f"/traders/{WALLET}").text
-    assert "Skipped as a bot" in text and "Leave it out" not in text
+    assert "Skipped as a bot" in text and "Leave it out" not in text and "Follow it again" not in text
+    assert "23 positions at a time. No person does that." in text
+
+
+def test_a_wallet_that_the_search_no_longer_finds_is_not_called_a_bot(client):
+    wallet()
+    assert db.retire_traders((NOW + timedelta(days=1)).isoformat()) == 1
+    text = client.get(f"/traders/{WALLET}").text
+    assert "No longer found" in text and "Skipped as a bot" not in text and "Leave it out" not in text
+    assert client.get("/api/traders").json()["totals"]["known_bots"] == 0
+
+
+@pytest.mark.parametrize("meta, words", [
+    ({"copies": 14, "copies_result": -0.35}, ["-2.50%", "14 positions finished in 60 days. With $1,000 in each: -$350.00"]),
+    ({"copies": 1, "copies_result": 0.05}, ["+5.00%", "1 position finished in 60 days, too few to judge it"]),
+    ({"copies": 0, "copies_result": 0}, ["Not tested", "It finished no position in 60 days"]),
+    ({"copies": 0, "copies_result": 0, "status": "bot_detected"}, ["Not tested", "Only wallets that the bot may copy are tested"]),
+    ({}, ["Not tested", "Only wallets that the bot may copy are tested"]),
+])
+def test_what_a_copy_would_have_earned_and_how_much_that_says(client, meta, words):
+    wallet(metadata=meta)
+    text = client.get(f"/traders/{WALLET}").text
+    assert all(word in text for word in words)
+
+
+def test_a_wallet_shows_its_own_record(client):
+    from src.discovery import golden_wallet
+
+    golden_wallet.init_golden_tables()
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO golden_wallets (address, penalised_max_drawdown_pct, evaluated_at) VALUES (?, 8.25, 'x')", (WALLET.lower(),))
+    wallet()
+    text = client.get(f"/traders/{WALLET}").text
+    assert "From its 400 orders of the last 60 days" in text and "+$25,000.00" in text and "Since it started +$2.50." in text
+    assert "Largest fall of the copies" in text and "8.2%" in text
 
 
 def test_a_wallet_shows_what_it_holds_and_what_our_copies_earned(client):
@@ -528,7 +550,7 @@ def test_a_wallet_shows_what_it_holds_and_what_our_copies_earned(client):
 
 def test_the_status_counts_the_wallets_that_are_copied():
     running("copy_trader", guardrail={"status": "active"})
-    assert row("Copy trading")["now"] == "No wallet to copy yet. It copies the 10 with the most profit."
+    assert row("Copy trading")["now"].startswith("No wallet to copy now.")
     state.get_components().copy_trader.looks = lambda: {OTHER: {"at": time.time(), "positions": {}}}
     assert row("Copy trading")["state"] == parts.ON and row("Copy trading")["now"] == "Copies 1 wallet."
 
@@ -537,7 +559,7 @@ def test_a_wallet_that_the_scan_dropped_is_no_longer_copied():
     looks = {WALLET.lower(): {"at": time.time() - 1_800, "positions": {}}}
     closing = {OTHER: {"at": time.time(), "positions": {}, "exits_only": True}}
     state.set_components(copy_trader=SimpleNamespace(looks=lambda: looks), position_monitor=SimpleNamespace(looks=lambda: closing))
-    assert parts.copied_wallets({}) == {}
+    assert parts.copied_wallets() == {}
 
 
 # ── Every decision ───────────────────────────────────────────────
@@ -610,7 +632,7 @@ def test_a_stop_of_real_orders_is_kept_and_shown(client):
 
 def test_the_tests_of_the_past_are_shown_with_their_numbers(client):
     page = client.get("/tested").text
-    assert "1 of 41" in page and "12 of 31" in page and "33%" in page
+    assert "1 of 42" in page and "12 of 31" in page and "33%" in page
     for rule in tested.ENTRY_RULES["rows"]:
         assert str(rule["name"]).replace("'", "&#39;") in page, rule
         assert rule["used"] in tested.USED

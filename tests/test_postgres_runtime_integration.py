@@ -57,6 +57,48 @@ def test_old_rows_leave_both_databases(dsn, tmp_path, monkeypatch):
             assert [tuple(row) for row in place.execute(f"SELECT token_id FROM {table}").fetchall()] == [("new",)]
 
 
+def test_a_wallet_search_leaves_the_same_rows_in_both_databases(dsn):
+    from psycopg import connect
+
+    from src.discovery import golden_wallet
+
+    db.init_db()
+    golden_wallet.init_golden_tables()
+    now, wallets = millis(datetime.now(timezone.utc)), ["0x" + digit * 40 for digit in "123"]
+    fills = [{"coin": "BTC", "side": side, "price": price, "size": 1., "time": now - 80 * HOUR + n * HOUR, "start_position": str(n % 2),
+              "closed_pnl": price - 100, "fee": .1, "is_liquidation": False, "direction": ""}
+             for n, (side, price) in enumerate([("buy", 100.), ("sell", 102.)] * 12)]
+    copies = golden_wallet.copied_trades(fills)
+
+    def strategy(wallet, kind):
+        return {"name": kind, "description": "", "strategy_type": kind, "total_pnl": 1., "trade_count": 12, "win_rate": 1., "sharpe_ratio": 1.,
+                "parameters": {"source_wallet": wallet, "coins": ["BTC"], "direction": "long"}}
+
+    for search in (1, 2):
+        for wallet in wallets:
+            db.upsert_trader(wallet, total_pnl=24., trade_count=12, metadata={"copies": len(copies)})
+            db.save_position_snapshot(wallet, "BTC", "long", 1., 100.)
+            golden_wallet.store(wallet, fills, copies, now + search)
+        db.replace_found_strategies([strategy(wallets[0], "breakout"), strategy(wallets[search], "swing_trading")])
+    assert db.leave_trader_out(wallets[2], "it is a vault")
+    assert db.retire_traders(datetime.now(timezone.utc).isoformat()) == 2
+    golden_wallet.forget("address = ?", wallets[1])
+
+    with connect(dsn) as pg, db.get_connection(for_read=True) as conn:
+        def both(question):
+            ours, copy = ([tuple(row) for row in place.execute(question).fetchall()] for place in (conn, pg))
+            assert ours == copy
+            return ours
+
+        assert both("SELECT address, active, trade_count FROM traders ORDER BY address") == [(wallet, False, 12) for wallet in wallets]
+        assert both("SELECT strategy_type, active, id FROM strategies ORDER BY id") == [
+            ("breakout", True, 1), ("swing_trading", False, 2), ("swing_trading", False, 3)]
+        assert both("SELECT address, is_golden, total_fills FROM golden_wallets ORDER BY address") == [
+            (wallets[0], True, 24), (wallets[2], True, 24)]
+        assert len(both("SELECT id, wallet_address, coin, side, closed_pnl, is_liquidation FROM wallet_fills ORDER BY id")) == 48
+        assert len(both("SELECT id, trader_address, coin FROM position_snapshots ORDER BY id")) == 6
+
+
 def test_funded_close_is_atomic_in_dualwrite(dsn, tmp_path, monkeypatch):
     from psycopg import connect
 

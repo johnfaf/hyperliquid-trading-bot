@@ -9,6 +9,8 @@ keys can never leak through again.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 import src.data.hyperliquid_client as hl
@@ -85,19 +87,14 @@ def test_get_user_state_emits_normalized_contract(monkeypatch):
     assert p["leverage"] == pytest.approx(5.0)
 
 
-def test_profitability_consumer_reads_normalized_keys(monkeypatch):
-    """Cross-boundary guard: discovery's 90-day profitability gate must
-    score correctly on the NORMALIZED shape the real client returns
-    (this is exactly what regressed and inverted the seed filter)."""
-    import src.discovery.trader_discovery as td
+def test_the_leaderboard_needs_no_api_session(monkeypatch):
+    board = {"leaderboardRows": [{"ethAddress": ADDR, "accountValue": "123.45"}]}
+    answer = SimpleNamespace(raise_for_status=lambda: None, json=lambda: board)
+    monkeypatch.setattr(hl.requests, "get", lambda url, timeout: answer)
+    assert hl.get_leaderboard() == board
 
-    norm = (
-        [{"direction": "Open Long", "closed_pnl": -0.01, "fee": 0.01},
-         {"direction": "Close Long", "closed_pnl": 3.0, "fee": 0.02}] * 12
-    )
-    monkeypatch.setattr(td.hl, "get_user_fills", lambda *a, **k: norm)
-    v = td.evaluate_trader_profitability_window(
-        ADDR, window_days=90, min_trades=10, min_net_pnl_usd=0.0
-    )
-    assert v["verdict"] == "profitable"
-    assert v["net_pnl"] > 0
+    def refused():
+        raise hl.requests.HTTPError("503")
+
+    answer.raise_for_status = refused
+    assert hl.get_leaderboard() is None
