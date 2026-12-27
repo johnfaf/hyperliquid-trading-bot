@@ -50,37 +50,27 @@ def test_funding_context_is_normalized_to_eight_hours(monkeypatch):
     assert DecisionFirewall()._get_funding_rate("BTC") == .004
 
 
-@pytest.mark.parametrize("route", ["options_flow", "arena"])
 @pytest.mark.parametrize("policy", ["missing", "reject", "derisk"])
-def test_every_direct_route_has_final_admission_and_stop_budget(monkeypatch, route, policy):
+def test_the_direct_route_has_final_admission_and_stop_budget(monkeypatch, policy):
     opened, validations = [], []
-    signal = {"coin": "BTC", "side": "long", "price": 100., "confidence": .8, "leverage": 2,
-              "stop_loss": 97., "take_profit": 110., "features": {"setup_type": "reversal"},
-              "agent_id": "a", "agent_name": "alpha", "agent_fitness": 1., "agent_elo": 1100, "strategy_type": "scalping"}
     def validate(candidate, **kwargs):
         validations.append(kwargs)
         candidate.position_pct *= .25
         candidate.size *= .25
         candidate.leverage = 1
         return policy != "reject", "test_rejection"
-    arena = SimpleNamespace(run_cycle=lambda **k: None, get_champion_signals=lambda **k: [signal],
-                            get_stats=lambda: {"active_agents": 1, "champions": 1, "total_arena_pnl": 0})
     container = SimpleNamespace(live_trader=None, firewall=None if policy == "missing" else SimpleNamespace(validate=validate),
-                                arena=arena, agent_scorer=None, kelly_sizer=None, rl_sizer=None, trade_memory=None, llm_filter=None,
+                                agent_scorer=None, kelly_sizer=None, trade_memory=None, llm_filter=None,
                                 options_scanner=SimpleNamespace(top_convictions=[{
                                     "ticker": "BTC", "direction": "BULLISH", "conviction_pct": 80, "net_flow": 50000., "total_prints": 2}]))
     monkeypatch.setattr(cycle, "is_live_trading_active", lambda _: False)
     monkeypatch.setattr(cycle, "get_execution_open_positions", lambda _: [])
-    monkeypatch.setattr(cycle, "_fetch_arena_candle_universe", lambda: {"BTC": [{}]*40})
     monkeypatch.setattr(db, "get_paper_account", lambda: {"balance": 1000.})
     monkeypatch.setattr(db, "open_paper_trade", lambda **k: opened.append(k) or 1)
     monkeypatch.setattr(cycle.decision_journal, "record_paper_opened", lambda *a, **k: None)
     monkeypatch.setattr("src.data.hyperliquid_client.get_all_mids", lambda: {"BTC": 100.})
     monkeypatch.setattr("src.notifications.telegram_bot.is_configured", lambda: False)
-    if route == "arena":
-        cycle._run_alpha_arena(container, {})
-    else:
-        cycle._execute_options_flow_trades(container, {})
+    cycle._execute_options_flow_trades(container, {})
     if policy != "derisk":
         assert not opened
     else:

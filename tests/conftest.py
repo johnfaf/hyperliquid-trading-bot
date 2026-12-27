@@ -31,7 +31,6 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 _RESET_TABLES = (
     "decision_stage_events",
     "decision_outcomes",
-    "shadow_trades",
     "paper_trades",
     "agent_scores",
     "bot_state",

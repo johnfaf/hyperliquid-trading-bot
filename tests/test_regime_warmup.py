@@ -21,9 +21,8 @@ def _warmup_env(monkeypatch):
     import config as _cfg
     monkeypatch.setattr(_cfg, "XGBOOST_REGIME_WARMUP_ENABLED", True, raising=False)
     monkeypatch.setattr(_cfg, "XGBOOST_REGIME_WARMUP_EVERY_N_CYCLES", 5, raising=False)
-    monkeypatch.setattr(_cfg, "XGBOOST_REGIME_WARMUP_COINS", "", raising=False)
+    monkeypatch.setattr(_cfg, "XGBOOST_REGIME_WARMUP_COINS", "BTC,ETH,SOL", raising=False)
     monkeypatch.setattr(_cfg, "XGBOOST_REGIME_WARMUP_MAX_COINS", 5, raising=False)
-    monkeypatch.setattr(_cfg, "ARENA_COIN_UNIVERSE", ["BTC", "ETH", "SOL"], raising=False)
     yield
 
 
@@ -40,7 +39,7 @@ def _forecaster():
 # ── _warmup_regime_coins ────────────────────────────────────────
 
 
-def test_coins_default_to_arena_universe():
+def test_coins_default_to_the_three_largest():
     assert rc._warmup_regime_coins() == ["BTC", "ETH", "SOL"]
 
 

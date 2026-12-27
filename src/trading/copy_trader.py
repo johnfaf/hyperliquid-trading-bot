@@ -74,12 +74,10 @@ class CopyTrader:
     def __init__(self, firewall: Optional[DecisionFirewall] = None,
                  agent_scorer: Optional[AgentScorer] = None,
                  kelly_sizer: Optional[KellySizer] = None,
-                 rl_sizer: Optional[object] = None,
                  trade_memory: Optional[TradeMemory] = None,
                  calibration: Optional[CalibrationTracker] = None,
                  regime_forecaster: Optional[object] = None,
-                 risk_policy_engine: Optional[RiskPolicyEngine] = None,
-                 shadow_tracker: Optional[object] = None):
+                 risk_policy_engine: Optional[RiskPolicyEngine] = None):
         # Cache of last-known positions per trader: {address: {coin: position_dict}}
         self._position_cache: Dict[str, Dict[str, Dict]] = {}
         # TTL tracking so stale entries for dropped traders don't accumulate forever
@@ -88,12 +86,10 @@ class CopyTrader:
         self.firewall = firewall
         self.agent_scorer = agent_scorer
         self.kelly_sizer = kelly_sizer
-        self.rl_sizer = rl_sizer
         self.trade_memory = trade_memory
         self.calibration = calibration
         self.regime_forecaster = regime_forecaster
         self.risk_policy_engine = risk_policy_engine
-        self.shadow_tracker = shadow_tracker
         self.rotation_manager = PortfolioRotationManager()
         self._closed_events: List[Dict] = []
         self._sizer_fallback_count = 0
@@ -287,37 +283,6 @@ class CopyTrader:
 
     def _open_copy_trade_count(self, trades: List[Dict]) -> int:
         return sum(1 for trade in (trades or []) if self._is_copy_trade(trade))
-
-    @staticmethod
-    def _drawdown_from_initial_balance(account_balance: float) -> float:
-        baseline = max(float(getattr(config, "PAPER_TRADING_INITIAL_BALANCE", 10_000.0)), 1.0)
-        return max(0.0, (baseline - max(float(account_balance), 0.0)) / baseline)
-
-    def _get_position_sizing(self, signal: Dict, account_balance: float):
-        strategy_key = self._source_key(signal)
-        if self.rl_sizer:
-            regime = "unknown"
-            if self.regime_forecaster:
-                try:
-                    pred = self.regime_forecaster.predict_regime(signal.get("coin", "BTC"))
-                    regime = str(pred.get("regime", "unknown"))
-                except Exception:
-                    regime = "unknown"
-            return self.rl_sizer.get_sizing(
-                strategy_key=strategy_key,
-                account_balance=account_balance,
-                signal_confidence=signal.get("confidence", 0.5),
-                regime=regime,
-                recent_volatility=float(signal.get("volatility", 0.02) or 0.02),
-                drawdown_from_peak=self._drawdown_from_initial_balance(account_balance),
-            )
-        if self.kelly_sizer:
-            return self.kelly_sizer.get_sizing(
-                strategy_key=strategy_key,
-                account_balance=account_balance,
-                signal_confidence=signal.get("confidence", 0.5),
-            )
-        return None
 
     @staticmethod
     def _judge_copies(closed: List[Dict]) -> Dict[str, object]:
@@ -1183,10 +1148,12 @@ class CopyTrader:
     def _open_copy_trade(self, account: Dict, signal: Dict, open_trades: List) -> Optional[Dict]:
         """Open a paper trade based on a copy signal."""
         # Kelly-based position sizing if available, else default 5%
-        if self.kelly_sizer or self.rl_sizer:
+        if self.kelly_sizer:
             try:
-                sizing = self._get_position_sizing(signal, account["balance"])
-                size_usd = sizing.position_usd
+                size_usd = self.kelly_sizer.get_sizing(
+                    strategy_key=self._source_key(signal), account_balance=account["balance"],
+                    signal_confidence=signal.get("confidence", 0.5),
+                ).position_usd
             except Exception as exc:
                 self._sizer_fallback_count += 1
                 logger.warning(
@@ -1513,31 +1480,6 @@ class CopyTrader:
                 )
             except Exception as hook_exc:
                 logger.warning("copy_trader post-close hook 'trade_memory' failed: %s", hook_exc)
-
-        if self.shadow_tracker:
-            try:
-                self.shadow_tracker.record_trade(
-                    {
-                        "signal_source": source_key,
-                        "coin": trade["coin"],
-                        "side": trade.get("side", ""),
-                        "entry_price": trade["entry_price"],
-                        "exit_price": exit_price,
-                        "size": trade["size"],
-                        "entry_ts": trade.get("opened_at") or None,
-                        "exit_ts": datetime.now(timezone.utc).isoformat(),
-                        "pnl": pnl,
-                        "pnl_pct": return_pct * 100,
-                        "regime_at_entry": meta.get("regime") or None,
-                        "confidence": meta.get("confidence", 0),
-                        "metadata": {
-                            "source_trader": meta.get("source_trader", ""),
-                            "signal_id": meta.get("signal_id", ""),
-                        },
-                    }
-                )
-            except Exception as hook_exc:
-                logger.warning("copy_trader post-close hook 'shadow_tracker' failed: %s", hook_exc)
 
         closed_at = datetime.now(timezone.utc)
         decision_id = str(meta.get("decision_id") or trade.get("decision_id") or "").strip()

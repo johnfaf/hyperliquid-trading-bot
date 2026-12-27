@@ -43,7 +43,7 @@ def _calculate_sharpe_ratio(trades: List[Dict]) -> float:
     """Calculate Sharpe ratio from trade history.
 
     ★ H25 FIX: route through canonical helper so dashboard reports show
-    the same Sharpe definition as scoring / arena / replay backtester.
+    the same Sharpe definition as scoring / replay backtester.
     """
     from src.analysis.sharpe import sharpe_per_trade
 

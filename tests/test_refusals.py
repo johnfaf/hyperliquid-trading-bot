@@ -33,7 +33,7 @@ def written_reasons():
 
 def test_no_refusal_in_the_code_is_without_a_name():
     found = dict(written_reasons())
-    assert len(found) > 60  # the walk really finds them
+    assert len(found) > 50  # the walk really finds them
     assert {where: text for text, where in found.items() if text not in ("X1", "X1: X1")
             and not refusals.explain(text).pattern} == {}
 

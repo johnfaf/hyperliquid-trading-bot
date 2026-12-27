@@ -48,15 +48,9 @@ def test_a_mixed_case_coin_reaches_the_paper_trader():
 
 def test_the_cycles_ask_for_the_exchange_spelling(monkeypatch):
     import config
-    from src.core.cycles import reporting_cycle, trading_cycle
+    from src.core.cycles import reporting_cycle
     from src.exchanges.hyperliquid_adapter import HyperliquidAdapter
 
     monkeypatch.setattr(config, "XGBOOST_REGIME_WARMUP_COINS", "btc, KPEPE,,btc", raising=False)
     assert reporting_cycle._warmup_regime_coins() == ["BTC", "kPEPE"]
-    monkeypatch.setattr(config, "XGBOOST_REGIME_WARMUP_COINS", "", raising=False)
-    monkeypatch.setattr(config, "ARENA_COIN_UNIVERSE", ["kpepe", "BTC"], raising=False)
-    assert reporting_cycle._warmup_regime_coins() == ["kPEPE", "BTC"]
-    monkeypatch.setattr(trading_cycle, "_ARENA_COIN_UNIVERSE", ["BTC", "BTC", "kPEPE"])
-    monkeypatch.setattr(trading_cycle, "_ARENA_MAX_COINS", 5)
-    assert trading_cycle._get_arena_coin_universe() == ["BTC", "kPEPE"]
     assert HyperliquidAdapter().normalize_coin_symbol(" kPEPE") == "kPEPE"

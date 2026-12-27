@@ -46,7 +46,7 @@ Once a day it also keeps the full list of wallets that were considered, chosen o
 their statistics that day. Testing only the wallets that were chosen would make copying look
 better than it is.
 
-Ranked strategies are already in the decision journal, and arena agents can be rebuilt from
+Ranked strategies are already in the decision journal, and those of the former Arena can be rebuilt from
 prices, so neither is recorded here.
 
 ## How it stays honest

@@ -79,7 +79,6 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── subsystem_registry.py    # Builds the parts and connects them
 │   │   ├── health_registry.py       # Which parts work
 │   │   ├── api_manager.py           # Shares the exchange's request limit between all parts
-│   │   ├── account_basis.py         # Which balance a trade is sized with
 │   │   ├── build_info.py            # Which version is running
 │   │   ├── task_runner.py           # Background threads
 │   │   └── cycles/                  # Every minute, every 15 minutes, once a day
@@ -115,7 +114,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── agent_scoring.py         # What the trades of each source earned
 │   │   ├── calibration.py           # Does 60% sure mean right in 60% of cases?
 │   │   ├── kelly_sizing.py          # Size
-│   │   ├── alpha_arena.py           # Ten built-in strategies compete
+│   │   ├── alpha_arena.py           # Rules of the former Arena, for tests only
 │   │   ├── crash_dips.py            # When to buy a market-wide crash
 │   │   └── polymarket_offers.py     # Where to rest offers that earn Polymarket's rewards
 │   ├── trading/
@@ -133,7 +132,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   ├── exchanges/                   # Hyperliquid, and a comparison with Lighter
 │   ├── backtest/
 │   │   ├── simulator.py             # One market for all tests: fills, exits, costs, funding
-│   │   ├── strategy_check.py        # Pass or fail for strategies and arena agents
+│   │   ├── strategy_check.py        # Pass or fail for a strategy
 │   │   ├── history.py               # Checked 5-minute prices and funding since 2020
 │   │   ├── backtester.py            # Replays the fills of wallets
 │   │   └── replay/                  # Runs the whole bot on stored prices
@@ -162,7 +161,7 @@ python -m src.backtest.backtester --all-golden --stop-loss 0.03 # Custom SL
 python -m src.backtest.backtester --list-experiments             # List past experiments
 python -m src.backtest.backtester --show-experiment <id>         # View past run
 
-# Does a strategy or arena agent have an edge? See docs/strategy-check.md
+# Does a strategy have an edge? See docs/strategy-check.md
 python -m scripts.strategy_check download --from 2024-01 --to 2026-11
 python -m scripts.strategy_check run --strategies all,agents --holdout 2025-12-24
 python -m scripts.strategy_check recorded    # What copy, options and Polymarket signals have been kept. See docs/signal-recorder.md
@@ -247,13 +246,12 @@ Each of them has tests, but nobody has shown yet that it makes the results bette
 | `MICROSTRUCTURE_IC_WEIGHT_ENABLED` | Trusts a source more when its confidence predicted results. Needs the one above |
 | `META_LABEL_ENABLED` | Larger trades when the chance to win is better, smaller ones when it is worse |
 | `LEVERAGE_EDGE_PROPORTIONAL_ENABLED` | Leverage follows the confidence instead of the copied trader's habit |
-| `RL_SIZER_APPLY_TO_ORDERS` | Lets the learned position sizer change the size. Without it, it only says what it would do |
 | `PORTFOLIO_NET_EXPOSURE_CAP_ENABLED` | At most three trades in the same direction |
 | `ATR_STOP_FLOOR_ENABLED` | Keeps every stop at least a normal move away (`scripts/a1_stop_floor_retro_sweep.py` replays past trades with it) |
 | `LIGHTER_STRATEGY_INJECTION_ENABLED` | Also takes over strategies of traders on the exchange Lighter |
 | `BREAK_EVEN_STOP_ENABLED`, `TRAILING_STOP_ENABLED`, `TIME_DECAY_SL_ENABLED`, `REGIME_FLIP_EXIT_ENABLED` | More ways to close real positions. They cancel the old stop before the new one stands, so for a moment there is none |
 
-Tested on past prices and taken out in December 2026: a strategy that traded against forced selling (-73% to -76% from 2020 to 2026), a brake for high funding (the trades it stopped did better than the others), buying the three strongest coins while shorting the three weakest (-0.08% per day after costs, a loss in every year since 2022), and [a forecast that learned from past prices](docs/strategy-check.md#a-forecast-that-learned-from-past-prices-27-december-2026) (-0.23% per trade).
+Tested on past prices and taken out in December 2026: a strategy that traded against forced selling (-73% to -76% from 2020 to 2026), a brake for high funding (the trades it stopped did better than the others), buying the three strongest coins while shorting the three weakest (-0.08% per day after costs, a loss in every year since 2022), [a forecast that learned from past prices](docs/strategy-check.md#a-forecast-that-learned-from-past-prices-27-december-2026) (-0.23% per trade), and [the Arena](docs/strategy-check.md#the-arena-and-the-learned-trade-size-27-december-2026) with its neural network and the learned trade size (-0.20% per trade; every one of its ten strategies lost money in every year since 2020).
 
 ## Signal Pipeline
 
@@ -290,12 +288,12 @@ Decision Firewall (multi-gate validation)
   │  Sources: trades per day · smaller size until 30 trades have
   │        finished · a pause when they clearly lost money, with one
   │        small try a day
-  │  Live-only: account-basis is the real live wallet, never the
-  │        paper balance (require_live_balance) · cold-start clamps
+  │  Live-only: the size follows the real wallet, never the paper
+  │        balance (require_live_balance) · cold-start clamps
   ▼
 Paper Trader / Live Execution
    Feature enrichment, Kelly sizing, trade memory.
-   Live mirroring re-sizes against the real wallet (account_basis).
+   Live mirroring re-sizes against the real wallet.
 ```
 
 ## Configuration
@@ -414,7 +412,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 - Set `DASHBOARD_AUTH_TOKEN` before exposing the dashboard or using dashboard write actions.
 - When live trading is deployable, exchange positions become the source of truth for exposure, decisioning, and health reporting.
 - The paper ledger remains as a shadow book for reporting and is reconciled back to exchange truth instead of driving live risk.
-- Paper-only paths such as standalone options flow and the arena champion are skipped while live trading is active so capital does not drift from the tracked book.
 
 ## Strategy Types
 
@@ -445,7 +442,7 @@ Everything is in one SQLite file. The tables that matter most:
 
 Stored data that nothing reads any more is deleted while the bot runs (`src/data/housekeeping.py`). Trades and decisions stay for ever. The most important tables are also written to a JSON file, after each round and when the bot stops.
 
-`DB_BACKEND=dualwrite` with `POSTGRES_DSN` keeps a copy in Postgres; SQLite stays the one that counts. `scripts/check_dualwrite_parity.py` compares the two.
+`DB_BACKEND=dualwrite` with `POSTGRES_DSN` keeps a copy in Postgres; SQLite stays the one that counts. `scripts/check_dualwrite_parity.py` compares the two, `scripts/backfill_postgres.py` fills the copy again.
 
 ## Deployment
 

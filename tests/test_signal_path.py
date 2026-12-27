@@ -68,7 +68,7 @@ def bot(monkeypatch):
     firewall = DecisionFirewall({"enable_predictive_derisk": False})
     parts = {"firewall": firewall, "agent_scorer": scorer}
     yield SimpleNamespace(
-        **parts, live_trader=None, kelly_sizer=None, arena=None, exchange_agg=None,
+        **parts, live_trader=None, kelly_sizer=None, exchange_agg=None,
         paper_trader=PaperTrader(**parts), copy_trader=CopyTrader(**parts),
         options_scanner=SimpleNamespace(top_convictions=[{
             "ticker": "ETH", "direction": "BULLISH", "net_flow": 40_000_000.0, "total_prints": 9,

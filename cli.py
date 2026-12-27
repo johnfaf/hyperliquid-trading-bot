@@ -157,7 +157,7 @@ def run_diagnose_cli(args) -> int:
     Output sections (each one is best-effort — a failure in one section does
     NOT prevent the others from rendering):
 
-      [1] Distinct sources in shadow_trades / paper_trades / live fills
+      [1] Distinct sources in paper_trades / live fills
           (with trade counts + win rates + net PnL).
       [2] Calibration ECE per source (top N by sample count).
       [3] Active strategies with their composite scores.
@@ -201,25 +201,6 @@ def run_diagnose_cli(args) -> int:
     except Exception as exc:
         out["paper_sources_error"] = str(exc)
         out["live_sources_error"] = str(exc)
-
-    # Shadow tracker
-    try:
-        from src.analysis.shadow_tracker import ShadowTracker
-        st = ShadowTracker()
-        attribution = st.get_attribution(days=90)
-        shadow = []
-        for src, m in attribution.items():
-            shadow.append({
-                "source": src,
-                "trades": int(m.get("trades", 0)),
-                "win_rate": float(m.get("win_rate", 0.0)),
-                "pnl": float(m.get("pnl", 0.0)),
-                "sharpe": float(m.get("sharpe", 0.0)),
-            })
-        shadow.sort(key=lambda x: -x["trades"])
-        out["shadow_sources"] = shadow
-    except Exception as exc:
-        out["shadow_sources_error"] = str(exc)
 
     # ── [2] Calibration ECE per source ──────────────────────────
     try:
@@ -324,12 +305,6 @@ def _print_diagnose_human(out: dict) -> None:
         out.get("live_sources", [])[:25],
         ["source", "trades", "wins", "losses", "win_rate", "pnl"],
         {"win_rate": lambda v: f"{float(v) * 100:.1f}%", "pnl": lambda v: f"${float(v):+.3f}"},
-    )
-    _section(
-        "Shadow tracker sources (90d)",
-        out.get("shadow_sources", [])[:25],
-        ["source", "trades", "win_rate", "pnl", "sharpe"],
-        {"win_rate": lambda v: f"{float(v) * 100:.1f}%", "pnl": lambda v: f"${float(v):+.2f}"},
     )
     _section(
         "Calibration top sources (by sample count)",

@@ -4,11 +4,9 @@ import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from src.analysis import shadow_tracker as shadow_tracker_module
 from src.data import database as db
 from src.data.db.connection import DualWriteAdapter, _translate_sql
 from src.data.db import migrations as migrations_module
@@ -650,44 +648,6 @@ def test_trade_memory_uses_shared_runtime_database(monkeypatch, tmp_path):
     conn = sqlite3.connect(shared_db)
     try:
         row = conn.execute("SELECT COUNT(*) FROM trade_memory").fetchone()
-        assert row[0] == 1
-    finally:
-        conn.close()
-
-
-def test_shadow_tracker_uses_shared_runtime_database(monkeypatch, tmp_path):
-    shared_db = tmp_path / "shared.db"
-    monkeypatch.setattr(
-        shadow_tracker_module.db,
-        "get_connection",
-        _shared_sqlite_ctx(str(shared_db)),
-    )
-    monkeypatch.setattr(shadow_tracker_module.db, "get_backend_name", lambda: "sqlite")
-    monkeypatch.setattr(shadow_tracker_module.db, "get_db_path", lambda: str(shared_db))
-
-    tracker = shadow_tracker_module.ShadowTracker(db_path=str(tmp_path / "legacy-shadow.db"))
-    entry_ts = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-    exit_ts = datetime.now(timezone.utc).isoformat()
-    tracker.record_trade(
-        {
-            "signal_source": "strategy:momentum",
-            "coin": "ETH",
-            "side": "long",
-            "entry_price": 100.0,
-            "exit_price": 102.5,
-            "size": 1.0,
-            "entry_ts": entry_ts,
-            "exit_ts": exit_ts,
-            "confidence": 0.7,
-        }
-    )
-
-    summary = tracker.get_summary(days=30)
-    assert summary["total_trades"] == 1
-
-    conn = sqlite3.connect(shared_db)
-    try:
-        row = conn.execute("SELECT COUNT(*) FROM shadow_trades").fetchone()
         assert row[0] == 1
     finally:
         conn.close()

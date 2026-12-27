@@ -86,8 +86,6 @@ class TestIntegrationPipeline:
         # Misc
         container.cross_venue_hedger = None
         container.feature_engine = None
-        container.shadow_tracker = None
-        container.arena = None
 
         return container
 

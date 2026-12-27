@@ -12,8 +12,6 @@ import logging
 import math
 
 import config
-from src.core import clock_provider
-from src.core.coin_names import exchange_coins
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
@@ -34,20 +32,6 @@ logger.addHandler(logging.NullHandler())
 _OPTIONS_FLOW_MIN_CONVICTION_PCT = float(
     getattr(config, "OPTIONS_FLOW_MIN_CONVICTION_PCT", 30.0)
 )
-_ARENA_CHAMPION_MIN_FITNESS = float(
-    getattr(config, "ARENA_CHAMPION_MIN_FITNESS", 0.15)
-)
-_ARENA_CHAMPION_MIN_TRADES = int(
-    getattr(config, "ARENA_CHAMPION_MIN_TRADES", 5)
-)
-_ARENA_CHAMPION_MIN_WIN_RATE = float(
-    getattr(config, "ARENA_CHAMPION_MIN_WIN_RATE", 0.45)
-)
-_ARENA_COIN_UNIVERSE = exchange_coins(getattr(config, "ARENA_COIN_UNIVERSE", ["BTC", "ETH", "SOL"]))
-_ARENA_MAX_COINS = int(getattr(config, "ARENA_MAX_COINS", 3))
-_ARENA_INTERVAL = str(getattr(config, "ARENA_INTERVAL", "1h") or "1h").strip() or "1h"
-_ARENA_LOOKBACK_HOURS = int(getattr(config, "ARENA_LOOKBACK_HOURS", 720))
-
 
 def _apply_dynamic_risk_policy(container, trade_signal, regime_data=None):
     engine = getattr(container, "risk_policy_engine", None)
@@ -58,48 +42,6 @@ def _apply_dynamic_risk_policy(container, trade_signal, regime_data=None):
     except Exception as exc:
         logger.debug("  Risk policy apply error for %s: %s", getattr(trade_signal, "coin", "?"), exc)
         return trade_signal
-
-
-def _get_arena_coin_universe():
-    return list(dict.fromkeys(_ARENA_COIN_UNIVERSE or ["BTC"]))[: max(1, _ARENA_MAX_COINS)]
-
-
-def _fetch_arena_candle_universe():
-    from src.core.api_manager import get_manager, Priority
-
-    manager = get_manager()
-    end_ms = int(clock_provider.utc_now().timestamp() * 1000)
-    start_ms = int((clock_provider.utc_now().timestamp() - (_ARENA_LOOKBACK_HOURS * 3600)) * 1000)
-    candle_map = {}
-
-    for coin in _get_arena_coin_universe():
-        try:
-            payload = {
-                "type": "candleSnapshot",
-                "req": {
-                    "coin": coin,
-                    "interval": _ARENA_INTERVAL,
-                    "startTime": start_ms,
-                    "endTime": end_ms,
-                },
-            }
-            raw = manager.post(payload=payload, priority=Priority.NORMAL, timeout=15)
-            if not isinstance(raw, list) or len(raw) < 50:
-                continue
-            candle_map[coin] = [
-                {
-                    "open": float(c.get("o", 0)),
-                    "high": float(c.get("h", 0)),
-                    "low": float(c.get("l", 0)),
-                    "close": float(c.get("c", 0)),
-                    "volume": float(c.get("v", 0)),
-                    "timestamp": int(c.get("t", c.get("time", 0)) or 0),
-                }
-                for c in raw
-            ]
-        except Exception as exc:
-            logger.debug("  Arena candle fetch failed for %s: %s", coin, exc)
-    return candle_map
 
 
 # ---------------------------------------------------------------------------
@@ -353,68 +295,10 @@ def _is_insufficient_margin_rejection(result) -> bool:
     return any("insufficient margin" in msg.lower() for msg in messages)
 
 
-def _drawdown_from_reference(account_balance: float, baseline: float = 10_000.0) -> float:
-    baseline = max(float(baseline), 1.0)
-    return max(0.0, (baseline - max(float(account_balance), 0.0)) / baseline)
-
-
-def _get_dynamic_sizing(container, strategy_key: str, account_balance: float,
-                        signal_confidence: float, regime_data=None, coin: str = "",
-                        volatility: float = 0.02):
-    """Use Kelly by default; RL sizing is shadow-only unless explicitly enabled."""
-    rl_sizer = getattr(container, "rl_sizer", None)
-    rl_apply_enabled = bool(getattr(config, "RL_SIZER_APPLY_TO_ORDERS", False))
-    if rl_sizer and rl_apply_enabled:
-        regime = "unknown"
-        if regime_data:
-            per_coin = dict(regime_data.get("per_coin", {}).get(coin, {}) or {})
-            regime = str(per_coin.get("regime") or regime_data.get("overall_regime") or "unknown")
-            volatility = float(per_coin.get("atr_pct", volatility) or volatility)
-        return rl_sizer.get_sizing(
-            strategy_key=strategy_key,
-            account_balance=account_balance,
-            signal_confidence=signal_confidence,
-            regime=regime,
-            recent_volatility=float(volatility or 0.02),
-            drawdown_from_peak=_drawdown_from_reference(
-                account_balance,
-                float(getattr(config, "PAPER_TRADING_INITIAL_BALANCE", 10_000.0)),
-            ),
-        )
-    elif rl_sizer and not getattr(container, "_rl_sizer_shadow_logged", False):
-        logger.info("  RL sizer is shadow-only; Kelly/default sizing controls live orders")
-        try:
-            container._rl_sizer_shadow_logged = True
-        except Exception:
-            pass
-
-    kelly_sizer = getattr(container, "kelly_sizer", None)
-    if kelly_sizer:
-        return kelly_sizer.get_sizing(
-            strategy_key=strategy_key,
-            account_balance=account_balance,
-            signal_confidence=signal_confidence,
-        )
-    return None
-
-
-def _train_rl_sizer_if_due(container):
-    """Fire-and-forget: RLPositionSizer.train() is non-blocking; it
-    spawns a daemon thread and logs completion from inside the thread."""
-    rl_sizer = getattr(container, "rl_sizer", None)
-    if not rl_sizer:
-        return
-    try:
-        rl_sizer.train()
-    except Exception as exc:
-        logger.warning("  RL sizer training kickoff error: %s", exc)
-
-
 def _execute_signal_live(container, trade_signal, source_label: str, bypass_firewall: bool = True):
     """Execute a TradeSignal directly on the live trader and log the outcome.
 
-    Note: this is the direct-to-live path used by Options Flow and Alpha
-    Arena -- it bypasses both the paper executor and (by default)
+    Note: this is the direct-to-live path used by Options Flow -- it bypasses both the paper executor and (by default)
     the DecisionFirewall. Without the safety brakes below it would skip
     every gate added for the paper->live mirror path. The funding-
     divergence and unknown-source gates are applied here too because
@@ -860,14 +744,6 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
                     c_trade.get("pnl", 0), c_trade.get("reason", ""),
                 )
 
-        # Phase 4c: Feed closed trade outcomes
-        if closed:
-            _process_closed_trades(container, closed)
-        _train_rl_sizer_if_due(container)
-
-        # Phase 5: Alpha Arena
-        _run_alpha_arena(container, regime_data)
-
         logger.info("Trading cycle #%d complete.", cycle_count)
 
         # Why-not-trading rollup: one line per cycle in the log so
@@ -1118,150 +994,86 @@ def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
     except PaperEntryBlocked as exc:
         _direct_entry_refused(container, signal, ref, "paper_admission", exc)
         return None
+    except Exception:
+        release(container.firewall, signal)
+        raise
 
 
 def _execute_options_flow_trades(container, regime_data):
     """Phase 4a: high-conviction options flow → direct trade."""
-    from src.notifications import telegram_bot as tg
     logger.info("Phase 4a: Options Flow Trades")
     try:
-        from src.signals.signal_schema import signal_from_options_flow
         from src.data import hyperliquid_client as hl_client
         convictions = getattr(container.options_scanner, "top_convictions", None) or []
         refs = decision_coverage.expect("options_flow", convictions)
         mids = hl_client.get_all_mids() or {}
-        options_executed = []
-        live_active = is_live_trading_active(container)
-        live_trader = get_live_trader(container) if live_active else None
-        live_account_value = None
-        if live_active and live_trader:
-            get_account_value = getattr(live_trader, "get_account_value", None)
-            if callable(get_account_value):
-                try:
-                    live_account_value = get_account_value()
-                except Exception as exc:
-                    logger.debug("  Options flow live account check failed: %s", exc)
-
+        executed = 0
         for conv, ref in zip(convictions, refs):
-            if conv.get("conviction_pct", 0) < _OPTIONS_FLOW_MIN_CONVICTION_PCT:
-                decision_coverage.resolve(ref, "blocked", reason="below_minimum_conviction")
-                continue
-            flow_signal = signal_from_options_flow(
-                ticker=conv["ticker"], direction=conv["direction"],
-                net_flow=conv["net_flow"], prints=conv["total_prints"],
-                conviction_pct=conv["conviction_pct"],
-            )
-            flow_signal.position_pct = 0.04
-            flow_signal.leverage = 2.0
-            price = float(mids.get(conv["ticker"], 0))
-            if not math.isfinite(price) or price <= 0:
-                decision_coverage.resolve(ref, "blocked", reason="quote_unavailable")
-                continue
-            flow_signal.entry_price = price
-            flow_signal.context = {
-                "features": {},
-                "volatility": None,
-            }
-            flow_signal = _apply_dynamic_risk_policy(container, flow_signal, regime_data=regime_data)
-            decision_coverage.bind_signal(ref, flow_signal)
-
-            if live_active and live_account_value is not None and live_account_value <= 0:
-                logger.warning(
-                    "  Skipping options flow live trade for %s: perps margin unavailable (account_value=%.2f)",
-                    conv["ticker"],
-                    live_account_value,
-                )
-                decision_coverage.resolve(ref, "blocked", reason="live_margin_unavailable")
-                continue
-
             try:
-                paper_account = db.get_paper_account()
-                _paper_balance = (
-                    float(paper_account["balance"]) if paper_account else None
-                )
-            except Exception:
-                _paper_balance = None
-            # Canonical account-basis: single source of truth, identical
-            # precedence to the prior live-else-paper ternary, centralized
-            # so the $102-live-vs-$10k-paper mismatch cannot silently
-            # reappear here. resolve+source is unit-tested for exact
-            # behavioral equivalence.
-            from src.core.account_basis import resolve_account_basis
-
-            _basis = resolve_account_basis(
-                live_active=bool(live_active),
-                live_value=live_account_value,
-                paper_value=_paper_balance,
-            )
-            sizing_balance = _basis.usd if _basis.source == ("live" if live_active else "paper") else None
-            if sizing_balance and (getattr(container, "kelly_sizer", None) or getattr(container, "rl_sizer", None)):
-                try:
-                    sizing = _get_dynamic_sizing(
-                        container,
-                        DecisionFirewall._source_key(flow_signal),
-                        sizing_balance,
-                        flow_signal.confidence,
-                        regime_data=regime_data,
-                        coin=conv["ticker"],
-                        volatility=0.02,
-                    )
-                    if sizing:
-                        flow_signal.position_pct = min(flow_signal.position_pct, sizing.position_pct)
-                except Exception as exc:
-                    logger.debug("  Options flow dynamic sizing failed: %s", exc)
-
-            balance = _admit_direct_entry(container, flow_signal, regime_data, ref)
-            if balance is None:
-                continue
-
-            if live_active:
-                # Final admission above already checked the real wallet and book.
-                live_result = _execute_signal_live(
-                    container,
-                    flow_signal,
-                    "OPTIONS FLOW",
-                    bypass_firewall=True,
-                )
-                if live_result:
-                    options_executed.append(live_result)
-                    if tg.is_configured():
-                        tg.notify_trade_opened(
-                            {"coin": conv["ticker"], "side": flow_signal.side.value, "entry_price": price},
-                            source="options_flow",
-                        )
-                continue
-
-            if balance:
-                side = flow_signal.side.value
-                trade_id = _open_direct_paper_trade(
-                    container, flow_signal, balance, ref, "options_flow", {
-                        "conviction": conv["conviction_pct"],
-                        "net_flow": conv["net_flow"],
-                        "prints": conv["total_prints"],
-                    },
-                )
-                if trade_id is None:
-                    continue
-                decision_journal.record_paper_opened(
-                    decision_journal.resolve_decision_id(flow_signal), trade_id, confidence=flow_signal.confidence,
-                )
-                logger.info(
-                    "  Options flow trade: %s %s @ $%s (conviction: %d%%)",
-                    side.upper(), conv["ticker"], f"{price:,.2f}", conv["conviction_pct"],
-                )
-                options_executed.append({"id": trade_id, "coin": conv["ticker"], "side": side})
-                if tg.is_configured():
-                    tg.notify_trade_opened(
-                        {"coin": conv["ticker"], "side": side, "entry_price": price},
-                        source="options_flow",
-                    )
-            else:
-                decision_coverage.resolve(ref, "blocked", reason="paper_account_unavailable")
-        if options_executed:
-            logger.info("  Executed %d options flow trades", len(options_executed))
+                executed += _follow_options(container, conv, ref, float(mids.get(conv["ticker"], 0)), regime_data)
+            except Exception as exc:                      # One idea that fails must not stop the others.
+                decision_coverage.resolve(ref, "error", reason=type(exc).__name__)
+                logger.warning("  Options flow trade failed for %s (%s: %s)", conv.get("ticker"), type(exc).__name__, exc)
+        if executed:
+            logger.info("  Executed %d options flow trades", executed)
     except Exception as exc:
         decision_coverage.mark_failed()
         logger.warning("  Options flow trading error: %s", exc)
+
+
+def _follow_options(container, conv, ref, price, regime_data) -> bool:
+    """Trade one coin that the options traders bet on; says whether a trade was opened."""
+    from src.notifications import telegram_bot as tg
+    from src.signals.signal_schema import signal_from_options_flow
+
+    if conv.get("conviction_pct", 0) < _OPTIONS_FLOW_MIN_CONVICTION_PCT:
+        decision_coverage.resolve(ref, "blocked", reason="below_minimum_conviction")
+        return False
+    if not math.isfinite(price) or price <= 0:
+        decision_coverage.resolve(ref, "blocked", reason="quote_unavailable")
+        return False
+    signal = signal_from_options_flow(
+        ticker=conv["ticker"], direction=conv["direction"], net_flow=conv["net_flow"],
+        prints=conv["total_prints"], conviction_pct=conv["conviction_pct"],
+    )
+    signal.position_pct = 0.04
+    signal.leverage = 2.0
+    signal.entry_price = price
+    signal.context = {"features": {}, "volatility": None}
+    signal = _apply_dynamic_risk_policy(container, signal, regime_data=regime_data)
+    decision_coverage.bind_signal(ref, signal)
+    kelly_sizer, account = getattr(container, "kelly_sizer", None), _direct_account_balance(container)
+    if kelly_sizer and account:
+        sizing = kelly_sizer.get_sizing(
+            strategy_key=DecisionFirewall._source_key(signal), account_balance=account,
+            signal_confidence=signal.confidence,
+        )
+        signal.position_pct = min(signal.position_pct, sizing.position_pct)
+
+    balance = _admit_direct_entry(container, signal, regime_data, ref)
+    if balance is None:
+        return False
+    side = signal.side.value
+    if is_live_trading_active(container):                 # The admission above already checked the real wallet and book.
+        if not _execute_signal_live(container, signal, "OPTIONS FLOW", bypass_firewall=True):
+            release(container.firewall, signal)
+            return False
+    else:
+        trade_id = _open_direct_paper_trade(
+            container, signal, balance, ref, "options_flow", {
+                "conviction": conv["conviction_pct"], "net_flow": conv["net_flow"], "prints": conv["total_prints"],
+            },
+        )
+        if trade_id is None:
+            return False
+        decision_journal.record_paper_opened(
+            decision_journal.resolve_decision_id(signal), trade_id, confidence=signal.confidence,
+        )
+        logger.info("  Options flow trade: %s %s @ $%s (conviction: %d%%)",
+                    side.upper(), conv["ticker"], f"{price:,.2f}", conv["conviction_pct"])
+    if tg.is_configured():
+        tg.notify_trade_opened({"coin": conv["ticker"], "side": side, "entry_price": price}, source="options_flow")
+    return True
 
 
 def _run_copy_trading(container, regime_data):
@@ -1323,176 +1135,3 @@ def _collect_closed_trade_events(container, initial_closed):
             logger.debug("  Failed draining %s close events: %s", trader_name, exc)
 
     return merged
-
-
-def _process_closed_trades(container, closed):
-    """Phase 4c: tell the arena's agents how trades of their kind ended.
-
-    Source scores, sizing, calibration, memory and attribution were told by the trader that closed the position.
-    Telling them here again counted every trade twice, for sizing even under a second name.
-    """
-    if not container.arena:
-        return
-    for trade in closed:
-        try:
-            meta = trade.get("metadata") or {}
-            if isinstance(meta, str):
-                meta = json.loads(meta)
-            if meta.get("synthetic_reconciliation") or trade.get("reason") == "live_reconciled_closed":
-                continue
-            pnl = float(trade.get("pnl") or 0.0)
-            # P&L includes leverage, so the money behind it must as well.
-            notional = (trade.get("entry_price", 1) * max(trade.get("size", 0), 1e-8)
-                        * max(trade.get("leverage", 1), 1))
-            container.arena.record_trade_for_strategy(
-                str(trade.get("strategy_type") or meta.get("strategy_type") or "unknown").strip().lower(),
-                pnl, pnl / max(notional, 1e-8), metadata=trade,
-            )
-        except Exception as exc:
-            logger.warning("Arena did not learn from trade %s (%s): %s",
-                           trade.get("trade_id"), trade.get("coin"), exc)
-
-
-def _run_alpha_arena(container, regime_data):
-    """Phase 5: Alpha Arena cycle."""
-    if not container.arena:
-        return
-    logger.info("Phase 5: Alpha Arena")
-    try:
-        arena_candle_map = _fetch_arena_candle_universe()
-        container.arena.run_cycle(historical_candles=arena_candle_map)
-        stats = container.arena.get_stats()
-        logger.info(
-            "  Arena: %d active, %d champions, %d signal-qualified, PnL=$%.2f",
-            stats["active_agents"],
-            stats["champions"],
-            stats.get("qualified_signal_agents", 0),
-            stats["total_arena_pnl"],
-        )
-
-        # Champion signals → paper trading
-        eligible_candles = {
-            coin: candles[-100:]
-            for coin, candles in (arena_candle_map or {}).items()
-            if len(candles) >= 30
-        }
-        if eligible_candles:
-            try:
-                from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource, RiskParams
-                champion_signals = container.arena.get_champion_signals(
-                    current_candles=eligible_candles,
-                    min_fitness=_ARENA_CHAMPION_MIN_FITNESS,
-                    min_trades=_ARENA_CHAMPION_MIN_TRADES,
-                    min_win_rate=_ARENA_CHAMPION_MIN_WIN_RATE,
-                )
-                refs = decision_coverage.expect("arena", champion_signals or [])
-                if champion_signals:
-                    logger.info("  Arena champions: %d signals", len(champion_signals))
-                    for sig, ref in zip(champion_signals, refs):
-                        stage = "candidate"
-                        try:
-                            price = float(sig.get("price", 0))
-                            if not math.isfinite(price) or price <= 0:
-                                decision_coverage.resolve(ref, "blocked", reason="quote_unavailable")
-                                continue
-                            side = sig["side"]
-                            conf = sig["confidence"]
-                            risk = RiskParams(stop_loss_pct=0.05, take_profit_pct=0.25)
-                            live_signal = TradeSignal(
-                                coin=sig["coin"],
-                                side=SignalSide(side),
-                                confidence=conf,
-                                source=SignalSource.ARENA_CHAMPION,
-                                reason=f"Arena champion: {sig['agent_name']}",
-                                strategy_type=sig["strategy_type"],
-                                entry_price=price,
-                                leverage=2,
-                                position_pct=0.05 * conf,
-                                risk=risk,
-                                context={
-                                    "features": {},
-                                    "atr_pct": sig.get("atr_pct", 0.0),
-                                    "volatility": sig.get("atr_pct", 0.0),
-                                    "failure_cases": list(sig.get("failure_cases") or []),
-                                    "invalidation_price": sig.get("invalidation_price"),
-                                    "validation_warnings": list(sig.get("validation_warnings") or []),
-                                    "arena_validation_passed": bool(sig.get("validation_passed", False)),
-                                },
-                                regime=regime_data.get("overall_regime", "") if regime_data else "",
-                            )
-                            live_signal = _apply_dynamic_risk_policy(container, live_signal, regime_data=regime_data)
-                            decision_coverage.bind_signal(ref, live_signal)
-                            position_pct = live_signal.position_pct
-                            live_active = is_live_trading_active(container)
-                            account_balance = _direct_account_balance(container)
-                            if account_balance is None:
-                                decision_coverage.resolve(ref, "blocked", reason="account_balance_unavailable")
-                                continue
-                            account_balance = float(account_balance)
-                            if getattr(container, "kelly_sizer", None) or getattr(container, "rl_sizer", None):
-                                try:
-                                    sizing = _get_dynamic_sizing(
-                                        container,
-                                        DecisionFirewall._source_key(live_signal),
-                                        account_balance,
-                                        conf,
-                                        regime_data=regime_data,
-                                        coin=sig["coin"],
-                                        volatility=sig.get("atr_pct", 0.02),
-                                    )
-                                    if sizing:
-                                        position_pct = min(position_pct, sizing.position_pct)
-                                except Exception as exc:
-                                    logger.debug("  Arena champion sizing failed: %s", exc)
-                            live_signal.position_pct = position_pct
-                            stage = "firewall"
-                            account_balance = _admit_direct_entry(container, live_signal, regime_data, ref)
-                            if account_balance is None:
-                                continue
-                            if live_active:
-                                stage = "live_route"
-                                _execute_signal_live(container, live_signal, "ARENA")
-                                continue
-                            if account_balance:
-                                stage = "paper_admission"
-                                trade_id = _open_direct_paper_trade(
-                                    container, live_signal, account_balance, ref, "arena_champion", {
-                                        "agent_id": sig["agent_id"],
-                                        "evidence_rule_inputs": sig.get("evidence_rule_inputs"),
-                                        "agent_name": sig["agent_name"],
-                                        "strategy_type": sig["strategy_type"],
-                                        "agent_fitness": sig["agent_fitness"],
-                                        "agent_elo": sig["agent_elo"],
-                                        "confidence": conf,
-                                        "failure_cases": list(sig.get("failure_cases") or []),
-                                        "invalidation_price": sig.get("invalidation_price"),
-                                        "validation_warnings": list(sig.get("validation_warnings") or []),
-                                        "arena_validation_passed": bool(sig.get("validation_passed", False)),
-                                        "risk_policy": dict((live_signal.context or {}).get("risk_policy", {}) or {}),
-                                    },
-                                )
-                                if trade_id is None:
-                                    continue
-                                stage = "paper_journal"
-                                decision_journal.record_paper_opened(
-                                    decision_journal.resolve_decision_id(live_signal), trade_id, confidence=conf,
-                                )
-                                logger.info(
-                                    "  Champion trade: %s %s @ $%s | agent=%s",
-                                    side.upper(), sig["coin"], f"{price:,.2f}", sig["agent_name"],
-                                )
-                            else:
-                                decision_coverage.resolve(ref, "blocked", reason="paper_account_unavailable")
-                        except Exception as exc:
-                            decision_coverage.resolve(
-                                ref, "error", reason=type(exc).__name__, context={"stage": stage},
-                            )
-                            logger.warning("  Champion trade failed at %s (%s)", stage, type(exc).__name__)
-            except Exception as exc:
-                decision_coverage.mark_failed()
-                logger.debug("  Champion signals error: %s", exc)
-        else:
-            decision_coverage.expect("arena", [])
-    except Exception as exc:
-        decision_coverage.mark_failed()
-        logger.warning("  Arena error: %s", exc)

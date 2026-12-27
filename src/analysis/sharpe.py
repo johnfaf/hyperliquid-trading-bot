@@ -13,7 +13,7 @@ go through one of these helpers:
 
   sharpe_per_trade(returns)
       Per-trade Sharpe.  No annualization.  ddof=1 (sample stdev).
-      Used by replay backtester, agent scoring, alpha arena reports
+      Used by replay backtester, agent scoring
       where the "trade" is the unit of observation.
 
   sharpe_daily(daily_returns, periods_per_year=365)

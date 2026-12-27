@@ -42,10 +42,8 @@ FULL_PROFILE = FUNDABLE_CORE | {
     "predictive_forecaster", "xgboost_forecaster", "multi_scanner", "event_scanner",
     "kelly_sizer", "trade_memory", "calibration",
     "llm_filter", "risk_policy_engine", "signal_processor", "decision_engine",
-    "alpha_arena", "position_monitor", "dashboard", "telegram",
-    "cross_venue_hedger", "shadow_tracker",
-    "exchange_aggregator",
-    "lstm_agent", "rl_sizer", "whale_scanner",
+    "position_monitor", "dashboard", "telegram",
+    "cross_venue_hedger", "exchange_aggregator", "whale_scanner",
 }
 
 # Profile for historical replay (src/backtest/replay/harness.py).
@@ -53,9 +51,8 @@ FULL_PROFILE = FUNDABLE_CORE | {
 #   - REAL subsystems for the post-signal decision pipeline (scorer,
 #     firewall, paper_trader, regime detection, sizing, calibration, etc.)
 #   - DROPS heavy / ML / live-execution / discovery:
-#     lstm_agent, xgboost_forecaster, rl_sizer, live_trader, copy_trader,
-#     llm_filter, position_monitor, dashboard, telegram, discovery,
-#     alpha_arena.
+#     xgboost_forecaster, live_trader, llm_filter, position_monitor,
+#     dashboard, telegram, discovery.
 #   - The harness then OVERWRITES these container slots with neutral stub
 #     subsystems (see src/backtest/replay/stub_subsystems.py):
 #     polymarket, options_flow, event_scanner,
@@ -72,7 +69,6 @@ REPLAY_PROFILE = {
     "regime_detector", "feature_engine", "agent_scorer",
     "decision_engine", "signal_processor", "risk_policy_engine",
     "kelly_sizer", "trade_memory", "calibration",
-    "shadow_tracker",
     # Stub-target slots (built minimally; harness will overwrite):
     "polymarket", "options_flow", "event_scanner",
     "multi_scanner", "exchange_aggregator", "predictive_forecaster",
@@ -118,14 +114,10 @@ class SubsystemContainer:
     risk_policy_engine: Any = None
     signal_processor: Any = None
     decision_engine: Any = None
-    arena: Any = None
-    lstm_agent: Any = None
-    rl_sizer: Any = None
     whale_scanner: Any = None
 
     # Infra
     cross_venue_hedger: Any = None
-    shadow_tracker: Any = None
     dashboard: Any = None
     data_source_registry: Any = None
 
@@ -411,41 +403,6 @@ def build_subsystems(
         )
         _wire_kelly_sizer_from_agent_scorer(c, health)
 
-    if "lstm_agent" in profile and getattr(config, "ENABLE_LSTM_AGENT", False):
-        from src.signals.lstm_agent import LSTMAgent
-        c.lstm_agent = _safe_init(
-            "lstm_agent",
-            lambda: LSTMAgent({
-                "sequence_length": getattr(config, "LSTM_SEQUENCE_LENGTH", 30),
-                "hidden_size": getattr(config, "LSTM_HIDDEN_SIZE", 64),
-                "retrain_interval": getattr(config, "LSTM_RETRAIN_INTERVAL", 21600),
-                "model_dir": getattr(config, "LSTM_MODEL_DIR", "models/lstm_direction"),
-            }),
-            health,
-            affects_trading=False,
-        )
-
-    if "rl_sizer" in profile and getattr(config, "ENABLE_RL_SIZER", False) and c.kelly_sizer:
-        from src.signals.rl_position_sizer import RLPositionSizer
-        c.rl_sizer = _safe_init(
-            "rl_sizer",
-            lambda: RLPositionSizer(c.kelly_sizer, {
-                "model_dir": getattr(config, "RL_SIZER_MODEL_DIR", "models/rl_sizer"),
-                "retrain_interval": getattr(config, "RL_SIZER_RETRAIN_INTERVAL", 43200),
-                "training_episodes": getattr(config, "RL_SIZER_TRAINING_EPISODES", 500),
-                "min_training_trades": getattr(
-                    config, "RL_SIZER_MIN_TRAINING_TRADES", 50
-                ),
-                "use_shadow_data": getattr(config, "RL_SIZER_USE_SHADOW_DATA", True),
-                "shadow_lookback_days": getattr(
-                    config, "RL_SIZER_SHADOW_LOOKBACK_DAYS", 90
-                ),
-                # shadow_tracker is wired after the shadow_tracker subsystem
-                # is built later in this profile.
-            }),
-            health,
-        )
-
     if "trade_memory" in profile:
         from src.trading.trade_memory import TradeMemory
         c.trade_memory = _safe_init("trade_memory", TradeMemory, health, affects_trading=False)
@@ -545,18 +502,6 @@ def build_subsystems(
             health,
         )
 
-    if "alpha_arena" in profile:
-        from src.signals.alpha_arena import AlphaArena
-        c.arena = _safe_init(
-            "alpha_arena",
-            lambda: AlphaArena(
-                lstm_agent=c.lstm_agent,
-                risk_policy_engine=c.risk_policy_engine,
-            ),
-            health,
-            affects_trading=False,
-        )
-
     # ─── Options Flow ─────────────────────────────────────────
     if "options_flow" in profile:
         from src.data.options_flow import OptionsFlowScanner
@@ -626,7 +571,6 @@ def build_subsystems(
                 firewall=c.firewall,
                 agent_scorer=c.agent_scorer,
                 kelly_sizer=c.kelly_sizer,
-                rl_sizer=c.rl_sizer,
                 trade_memory=c.trade_memory,
                 calibration=c.calibration,
                 regime_forecaster=c.predictive_forecaster,
@@ -644,7 +588,6 @@ def build_subsystems(
             agent_scorer=c.agent_scorer,
             feature_engine=c.feature_engine,
             kelly_sizer=c.kelly_sizer,
-            rl_sizer=c.rl_sizer,
             trade_memory=c.trade_memory,
             calibration=c.calibration,
             llm_filter=c.llm_filter,
@@ -752,19 +695,6 @@ def build_subsystems(
             health,
         )
 
-    # ─── Shadow tracker ───────────────────────────────────────
-    if "shadow_tracker" in profile:
-        from src.analysis.shadow_tracker import ShadowTracker
-        c.shadow_tracker = _safe_init(
-            "shadow_tracker", ShadowTracker, health, affects_trading=False,
-        )
-        if c.paper_trader:
-            c.paper_trader.shadow_tracker = c.shadow_tracker
-        if c.copy_trader:
-            c.copy_trader.shadow_tracker = c.shadow_tracker
-        if getattr(c, "rl_sizer", None) is not None:
-            c.rl_sizer.shadow_tracker = c.shadow_tracker
-
     # ─── Position monitor (WebSocket) ─────────────────────────
     # The fast cycle tells it which wallets to follow.
     if "position_monitor" in profile and c.copy_trader:
@@ -835,7 +765,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "risk_policy_engine":     "risk_policy_engine",
     "signal_processor":       "signal_processor",
     "decision_engine":        "decision_engine",
-    "arena":                  "alpha_arena",
     "options_scanner":        "options_flow",
     "polymarket":             "polymarket",
     "multi_scanner":          "multi_scanner",
@@ -845,10 +774,7 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "live_trader":            "live_trader",
     "lighter_live_trader":    "lighter_live_trader",
     "cross_venue_hedger":     "cross_venue_hedger",
-    "shadow_tracker":         "shadow_tracker",
     "position_monitor":       "position_monitor",
-    "lstm_agent":             "lstm_agent",
-    "rl_sizer":               "rl_sizer",
     "whale_scanner":          "whale_scanner",
 }
 

@@ -461,14 +461,10 @@ def test_new_copy_receipt_is_captured_before_pause_without_using_missing_mid(mon
 
 def test_open_copy_trade_logs_sizer_fallback(monkeypatch, caplog):
     class BrokenSizer:
-        pass
+        def get_sizing(self, **_):
+            raise RuntimeError("boom")
 
     ct = CopyTrader(kelly_sizer=BrokenSizer())
-    monkeypatch.setattr(
-        ct,
-        "_get_position_sizing",
-        lambda signal, balance: (_ for _ in ()).throw(RuntimeError("boom")),
-    )
     monkeypatch.setattr(ct, "_resolve_copy_trade_risk", lambda *args, **kwargs: (90.0, 110.0, {}))
     monkeypatch.setattr("src.trading.copy_trader.db.open_paper_trade", lambda **kwargs: 123)
 

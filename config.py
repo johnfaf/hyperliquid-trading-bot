@@ -5,13 +5,6 @@ import os
 import math
 
 
-def _parse_coin_list(raw_value: str) -> list[str]:
-    return [
-        coin.strip().upper()
-        for coin in (raw_value or "").split(",")
-        if coin and coin.strip()
-    ]
-
 # ─── API Endpoints ─────────────────────────────────────────────
 HYPERLIQUID_API_URL = "https://api.hyperliquid.xyz"
 HYPERLIQUID_INFO_URL = f"{HYPERLIQUID_API_URL}/info"
@@ -1217,8 +1210,8 @@ READINESS_ALERT_COOLDOWN_S = int(
     os.environ.get("READINESS_ALERT_COOLDOWN_S", 900)
 )
 
-# ─── Decision-engine signal sources (arena/polymarket/options_flow) ───
-# These three subsystems all log activity but were producing zero signals in
+# ─── Decision-engine signal sources (polymarket/options_flow) ───
+# These two subsystems log activity but were producing zero signals in
 # the May logs because their thresholds were tuned for steady-state, not
 # bootstrap. Defaults below are looser than before but still real filters.
 OPTIONS_FLOW_MIN_NOTIONAL = int(
@@ -1258,7 +1251,7 @@ HEDGER_RATE_LIMIT_MS = int(os.environ.get("HEDGER_RATE_LIMIT_MS", 100))
 # ─── Scheduling ────────────────────────────────────────────────
 # 3-tier scheduling:
 #   Tier 1 — Fast cycle:   position checks, SL/TP, copy-trade scan
-#   Tier 2 — Trading cycle: regime detection, scoring, paper trading, arena
+#   Tier 2 — Trading cycle: regime detection, scoring, paper trading
 #   Tier 3 — Discovery:     leaderboard scan, bot detection, strategy ID
 FAST_CYCLE_INTERVAL = 60           # 1 minute — position management
 TRADING_CYCLE_INTERVAL = int(os.environ.get("TRADING_CYCLE_INTERVAL", 900))   # 15 minutes — regime + trading (was 5 min, too frequent)
@@ -1301,33 +1294,6 @@ LIGHTER_PRICE_DECIMALS_DEFAULT = _safe_env_int("LIGHTER_PRICE_DECIMALS_DEFAULT",
 # ─── Predictive Regime Forecaster ──────────────────────────────
 ENABLE_PREDICTIVE_FORECASTER = os.environ.get("ENABLE_PREDICTIVE_FORECASTER", "true").lower() in ("true", "1", "yes")
 ARKHAM_API_KEY = os.environ.get("ARKHAM_API_KEY")  # Optional: platform.arkhamintelligence.com
-
-# Arena champion bootstrap controls.
-ARENA_CHAMPION_MIN_FITNESS = float(os.environ.get("ARENA_CHAMPION_MIN_FITNESS", 0.15))
-ARENA_CHAMPION_MIN_TRADES = int(os.environ.get("ARENA_CHAMPION_MIN_TRADES", 5))
-ARENA_CHAMPION_MIN_WIN_RATE = float(os.environ.get("ARENA_CHAMPION_MIN_WIN_RATE", 0.45))
-ARENA_COIN_UNIVERSE = _parse_coin_list(os.environ.get("ARENA_COIN_UNIVERSE", "").strip())
-if not ARENA_COIN_UNIVERSE:
-    ARENA_COIN_UNIVERSE = ["BTC", "ETH", "SOL"]
-ARENA_MAX_COINS = int(os.environ.get("ARENA_MAX_COINS", 3))
-ARENA_INTERVAL = os.environ.get("ARENA_INTERVAL", "1h").strip() or "1h"
-ARENA_LOOKBACK_HOURS = int(os.environ.get("ARENA_LOOKBACK_HOURS", 720))
-ARENA_REQUIRE_CONTRARIAN_VALIDATION = _safe_env_bool(
-    "ARENA_REQUIRE_CONTRARIAN_VALIDATION", True
-)
-ARENA_HIGH_CONFIDENCE_THRESHOLD = float(
-    os.environ.get("ARENA_HIGH_CONFIDENCE_THRESHOLD", 0.80)
-)
-ARENA_UNVALIDATED_CONFIDENCE_CAP = float(
-    os.environ.get("ARENA_UNVALIDATED_CONFIDENCE_CAP", 0.74)
-)
-# Total virtual capital allocated across all Alpha Arena agents. Per-agent share
-# is TOTAL / N_active. Default matches the paper trader starting balance so the
-# Arena scoreboard stays consistent with paper equity instead of inflating to
-# $90K against a $10K paper account.
-ARENA_TOTAL_POOL_USD = _safe_env_float(
-    "ARENA_TOTAL_POOL_USD", 10_000.0, lo=10.0, hi=10_000_000.0
-)
 
 # Options-flow conviction gate (0-100).
 OPTIONS_FLOW_MIN_CONVICTION_PCT = float(
@@ -1423,38 +1389,11 @@ XGBOOST_REGIME_WARMUP_ENABLED = os.environ.get(
 XGBOOST_REGIME_WARMUP_EVERY_N_CYCLES = int(
     os.environ.get("XGBOOST_REGIME_WARMUP_EVERY_N_CYCLES", 5)
 )
-# Comma-separated coin list; empty => fall back to ARENA_COIN_UNIVERSE.
-XGBOOST_REGIME_WARMUP_COINS = os.environ.get("XGBOOST_REGIME_WARMUP_COINS", "")
+# Comma-separated coin list.
+XGBOOST_REGIME_WARMUP_COINS = os.environ.get("XGBOOST_REGIME_WARMUP_COINS", "").strip() or "BTC,ETH,SOL"
 # Hard cap so a fat env list can't blow up per-cycle external API calls.
 XGBOOST_REGIME_WARMUP_MAX_COINS = int(
     os.environ.get("XGBOOST_REGIME_WARMUP_MAX_COINS", 5)
-)
-
-# ─── LSTM Alpha Agent ────────────────────────────────────────
-ENABLE_LSTM_AGENT = os.environ.get("ENABLE_LSTM_AGENT", "true").lower() in ("true", "1", "yes")
-LSTM_SEQUENCE_LENGTH = int(os.environ.get("LSTM_SEQUENCE_LENGTH", 30))
-LSTM_HIDDEN_SIZE = int(os.environ.get("LSTM_HIDDEN_SIZE", 64))
-LSTM_RETRAIN_INTERVAL = int(os.environ.get("LSTM_RETRAIN_INTERVAL", 21600))  # 6 hours
-LSTM_MODEL_DIR = os.environ.get("LSTM_MODEL_DIR", "models/lstm_direction")
-
-# ─── RL Position Sizer ──────────────────────────────────────
-ENABLE_RL_SIZER = os.environ.get("ENABLE_RL_SIZER", "true").lower() in ("true", "1", "yes")
-RL_SIZER_APPLY_TO_ORDERS = _safe_env_bool("RL_SIZER_APPLY_TO_ORDERS", False)
-RL_SIZER_RETRAIN_INTERVAL = int(os.environ.get("RL_SIZER_RETRAIN_INTERVAL", 43200))  # 12 hours
-RL_SIZER_TRAINING_EPISODES = int(os.environ.get("RL_SIZER_TRAINING_EPISODES", 500))
-RL_SIZER_MODEL_DIR = os.environ.get("RL_SIZER_MODEL_DIR", "models/rl_sizer")
-# Minimum closed-trade count required before the RL sizer trains. Lowered
-# from 100 to 50 so the model bootstraps faster; shadow trades are added to
-# the dataset (see RL_SIZER_USE_SHADOW_DATA) to widen the sample.
-RL_SIZER_MIN_TRAINING_TRADES = int(os.environ.get("RL_SIZER_MIN_TRAINING_TRADES", 50))
-# When true, shadow_tracker pnl_pct values are concatenated with Kelly's
-# realized returns at training time. This lets the sizer learn from signals
-# the firewall blocked, expanding the dataset without taking risk.
-RL_SIZER_USE_SHADOW_DATA = os.environ.get(
-    "RL_SIZER_USE_SHADOW_DATA", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-RL_SIZER_SHADOW_LOOKBACK_DAYS = int(
-    os.environ.get("RL_SIZER_SHADOW_LOOKBACK_DAYS", 90)
 )
 
 # ─── Kelly Sizing ─────────────────────────────────────────────
@@ -1606,11 +1545,6 @@ def _validate_config_bounds() -> None:
         ("EVENT_RISK_DEGRADE_LOOKAHEAD_MINUTES", 0, 2_880, 60),
         ("EVENT_RISK_SIZE_MULTIPLIER", 0.0, 1.0, 0.60),
         ("FORECASTER_EXTERNAL_DATA_TTL", 10, 86_400, 600),
-        ("ARENA_CHAMPION_MIN_FITNESS", 0.0, 1.0, 0.15),
-        ("ARENA_CHAMPION_MIN_TRADES", 1, 500, 5),
-        ("ARENA_CHAMPION_MIN_WIN_RATE", 0.0, 1.0, 0.45),
-        ("ARENA_MAX_COINS", 1, 100, 3),
-        ("ARENA_LOOKBACK_HOURS", 24, 8760, 720),
         ("OPTIONS_FLOW_MIN_CONVICTION_PCT", 0.0, 100.0, 30.0),
         ("XGBOOST_RETRAIN_INTERVAL", 60, 2_592_000, 86400),
         ("KELLY_MULTIPLIER", 0.0, 1.0, 0.25),
@@ -1663,9 +1597,6 @@ def _validate_config_bounds() -> None:
         ("RISK_POLICY_SHORT_CAUTION_MAX_REWARD_MULTIPLE", 1.0, 20.0, 3.0),
         ("RISK_POLICY_SHORT_CAUTION_TIME_LIMIT_MULTIPLIER", 0.1, 2.0, 0.75),
         ("RISK_POLICY_SHORT_CAUTION_BREAKEVEN_AT_R", 0.1, 5.0, 0.65),
-        ("ARENA_HIGH_CONFIDENCE_THRESHOLD", 0.0, 1.0, 0.80),
-        ("ARENA_UNVALIDATED_CONFIDENCE_CAP", 0.0, 1.0, 0.74),
-        ("ARENA_TOTAL_POOL_USD", 10.0, 10_000_000.0, 10_000.0),
         ("READINESS_STALE_SECONDS", 30, 86_400, 600),
         ("READINESS_DB_WRITE_TTL_S", 1, 3_600, 60),
         ("READINESS_ALERT_COOLDOWN_S", 30, 86_400, 900),

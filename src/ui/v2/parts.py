@@ -102,13 +102,6 @@ def _options(bot, facts):
     return ON, f"Saw {many(data.get('total_trades_seen', 0), 'trade')} at the last look, {data.get('unusual_prints', 0)} of them unusual."
 
 
-def _arena(bot, facts):
-    stats = bot.arena.get_stats()
-    if stats["qualified_signal_agents"]:
-        return ON, f"{stats['qualified_signal_agents']} of {stats['total_agents']} may trade."
-    return WAITING, f"None of the {stats['total_agents']} has earned enough on past prices to trade."
-
-
 def _polymarket(bot, facts):
     seen = facts["feeds"].get("polymarket", {})
     if seen.get("state") == "DOWN":
@@ -132,7 +125,6 @@ IDEAS = (
      "strategy_identifier", _strategies),
     ("copy_trade", "Copy trading", "Opens the same trade when one of the best wallets opens one.", "copy_trader", _copies),
     ("options_flow", "Options traders", "Follows large Bitcoin and Ether option trades on Deribit.", "options_flow", _options),
-    ("arena_champion", "Arena", "Built-in strategies compete on past prices. The best may trade.", "alpha_arena", _arena),
     ("whale_trade", "Large trades", "Follows trades above $100,000 on Crypto.com.", "whale_scanner", _large_trades),
     ("polymarket", "Polymarket odds", "Takes fast moves in crypto questions as a hint. It only reads them.",
      "polymarket", _polymarket),
@@ -214,7 +206,7 @@ def _news(bot, facts):
 def _wallet_feed(bot, facts):
     stats = bot.position_monitor.get_stats()
     if not stats["followed_wallets"] and not stats["exits_only_wallets"]:
-        return WAITING, "No wallet to follow yet."
+        return WAITING, "Follows from the 11th wallet on. The copy scan itself looks at the first ten every minute."
     text = f"Follows {many(stats['followed_wallets'], 'wallet')}, {many(stats['feed_fills'], 'trade')} since the start."
     return (ON if stats["connected"] else LIMITED), text if stats["connected"] else text + " Not connected."
 
@@ -228,13 +220,6 @@ def _recorder(bot, facts):
     seen = signal_log.summary(path)
     entries = sum(row["entries"] or 0 for row in seen["sources"])
     return ON, f"{many(entries, 'idea')} of {many(len(seen['sources']), 'source')} in {many(seen['days'], 'day')}."
-
-
-def _network(name, needs):
-    def look(bot, facts):
-        stats = getattr(bot, name).get_stats()
-        return (ON, "Trained.") if stats["model_available"] else (WAITING, needs)
-    return look
 
 
 def _hedge(bot, facts):
@@ -289,10 +274,6 @@ HELPERS = (
     ("Price watch", "Checks the open paper trades every few seconds.", None, _price_watch),
     ("Loss limits", "Stop new paper trades after a bad day or a long fall.", None, _loss_limits),
     ("Idea recorder", "Writes down every idea, to test it on real prices later.", None, _recorder),
-    ("Neural network", "One of the arena's strategies.", "lstm_agent",
-     _network("lstm_agent", "Not trained yet, or PyTorch is not installed.")),
-    ("Learned trade size", "Learns from finished trades how big the next should be.", "rl_sizer",
-     _network("rl_sizer", "Needs 50 finished trades, and PyTorch.")),
     ("Hedge", "Would bet against the market before a crash.", "cross_venue_hedger", _hedge),
     ("Database", "Holds everything the bot knows. Old prices are deleted.", "bg-housekeeping", _database),
 )

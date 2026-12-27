@@ -1,466 +1,71 @@
-"""
-Alpha Arena — ten fixed trading agents that compete on the same rules
-======================================================================
-  1. TOURNAMENT   — Agents compete in rounds, scored on risk-adjusted returns.
-  2. CAPITAL      — Every agent gets the same share.
-  3. BACKTESTER   — Tests agents on historical data with strict temporal isolation
-                    (walk-forward, no future data leakage)
+"""The built-in rules of the former Arena, kept for tests and studies.  The bot does not trade them.
 
-Agents that did well enough may trade on paper themselves.  They do not vote on the trades of others: a vote knew the
-side and the agents' own records but never looked at the coin, and still cut the confidence of every approved trade.
+Until December 2026 ten agents, one for each rule, competed on the last 30 days of prices, and the best were allowed to
+trade on paper.  On 14 coins from 2020 to 2026 every rule lost money after costs in every year, and rules that had
+lately made money lost more on the next day than the others (docs/strategy-check.md).
+
+``scripts.strategy_check`` judges the rules as "agent:breakout", and the studies of Bitcoin entries
+(``src.backtest.candle_exit_replay``) take their entries from "trend_following".  Three names promise more than there
+is: "contrarian" is the same rule as "mean_reversion", "funding_arb" compares two averages and never looked at funding,
+and "lstm_direction" is what that agent did while its neural network had no opinion.
 """
+from __future__ import annotations
+
 import logging
-import json
-from datetime import datetime, timezone
-from typing import Dict, List, Optional, Any
-from dataclasses import dataclass, field, asdict
-from enum import Enum
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-import config
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src.backtest.simulator import HOUR_MS, Costs, Exits, Limits, Market, Order, simulate
+from src.backtest.simulator import HOUR_MS, Exits, Market, Order
 from src.core.coin_names import exchange_coin
-from src.data import database as db
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal
 
 logger = logging.getLogger(__name__)
 
-
-def _normalize_candle_universe(candles: Optional[Any]) -> Dict[str, List[Dict]]:
-    """Accept either a single candle series or a per-coin candle map."""
-    if candles is None:
-        return {}
-    if isinstance(candles, dict):
-        normalized: Dict[str, List[Dict]] = {}
-        for coin, series in candles.items():
-            if not isinstance(series, list) or not series:
-                continue
-            normalized[exchange_coin(coin)] = series
-        return normalized
-    if isinstance(candles, list) and candles:
-        return {"BTC": candles}
-    return {}
+RULES = (
+    "momentum_long", "momentum_short", "mean_reversion", "breakout", "scalping", "swing_trading", "funding_arb",
+    "trend_following", "contrarian", "lstm_direction",
+)
+PARAMS = {"confidence_threshold": 0.50, "position_pct": 0.05, "stop_loss_pct": 0.05, "take_profit_pct": 0.10,
+          "max_leverage": 2.0}
 
 
 def candle_market(candles: List[Dict]) -> Market:
-    """Execution bars for an arena candle series.  Bars without timestamps are taken as hourly."""
+    """Execution bars for a candle series.  Bars without timestamps are taken as hourly."""
     times = [int(c.get("timestamp") or 0) for c in candles]
     if any(b - a < 60_000 for a, b in zip(times, times[1:])):
         times = [i * HOUR_MS for i in range(len(candles))]
     return Market(times, *([c[k] for c in candles] for k in ("open", "high", "low", "close")))
 
 
-def seed_params(strategy_type: str) -> Dict[str, float]:
-    """Default balanced parameters for a seed agent."""
-    return {
-        "confidence_threshold": 0.50,
-        "position_pct": 0.05,
-        "stop_loss_pct": 0.05,
-        "take_profit_pct": 0.10,
-        "max_leverage": 2.0,
-        "trailing_stop_pct": 0.025,
-        "regime_sensitivity": 0.5,
-        "momentum_weight": 0.5 if "momentum" in strategy_type else 0.3,
-        "mean_reversion_weight": 0.5 if "mean_reversion" in strategy_type else 0.3,
-        "volume_confirmation_required": 0.5,
-        "options_flow_weight": 0.3,
-        "entry_patience": 0.3,
-    }
-
-
-def _select_primary_coin(candle_universe: Dict[str, List[Dict]]) -> Optional[str]:
-    if not candle_universe:
-        return None
-    if "BTC" in candle_universe:
-        return "BTC"
-    return max(candle_universe.items(), key=lambda item: len(item[1]))[0]
-
-
-# ═══════════════════════════════════════════════════════════════
-#  Data Models
-# ═══════════════════════════════════════════════════════════════
-
-class AgentStatus(str, Enum):
-    ACTIVE = "active"           # Currently trading
-    PROBATION = "probation"     # Underperforming, reduced capital
-    INCUBATING = "incubating"   # New/spawned, being tested
-    ELIMINATED = "eliminated"   # Removed from arena
-    CHAMPION = "champion"       # Top performer, max capital
-
-
 @dataclass
 class ArenaAgent:
-    """A competing agent in the Alpha Arena."""
-    agent_id: str                        # Unique identifier
-    name: str                            # Human-readable name
-    strategy_type: str                   # e.g. "momentum_long", "mean_reversion"
-    status: AgentStatus = AgentStatus.INCUBATING
+    """One rule with its settings."""
+    agent_id: str
+    name: str
+    strategy_type: str                   # One of RULES
+    params: Dict[str, Any] = field(default_factory=lambda: dict(PARAMS))
 
-    # Parameters (the DNA that gets mutated)
-    params: Dict[str, Any] = field(default_factory=dict)
-
-    # Performance tracking
-    capital_allocated: float = 1000.0    # Current virtual capital
-    total_pnl: float = 0.0
-    total_trades: int = 0
-    winning_trades: int = 0
-    sharpe_ratio: float = 0.0
-    max_drawdown: float = 0.0
-    win_rate: float = 0.0
-
-    # Arena metadata
-    generation: int = 0                  # 0 = original, 1+ = spawned
-    parent_id: str = ""                  # If spawned, who was the parent
-    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    rounds_survived: int = 0
-    elo_rating: float = 1000.0           # Chess-style rating
-    tournament_rank: int = 0
-
-    # Backtest results (stored separately to avoid leakage)
-    backtest_sharpe: float = 0.0
-    backtest_pnl: float = 0.0
-    backtest_trades: int = 0
-    backtest_win_rate: float = 0.0
-
-    # Trade history for scoring
-    _returns: List[float] = field(default_factory=list, repr=False)
-
-    def to_dict(self) -> Dict:
-        d = asdict(self)
-        d["status"] = self.status.value
-        d.pop("_returns", None)
-        return d
-
-    @property
-    def accuracy(self) -> float:
-        return self.winning_trades / self.total_trades if self.total_trades > 0 else 0
-
-    @property
-    def fitness_score(self) -> float:
-        """Composite fitness used for tournament ranking."""
-        if self.total_trades < 3:
-            return 0.0
-        # Blend of: Sharpe (40%), win_rate (25%), PnL (20%), consistency (15%)
-        sharpe_norm = min(max(self.sharpe_ratio / 3.0, -1), 1)  # -1 to 1
-        pnl_norm = min(max(self.total_pnl / (self.capital_allocated + 1), -1), 1)
-        dd_penalty = max(0, 1 - self.max_drawdown * 5)  # 20% DD = 0 penalty
-        return (
-            0.40 * sharpe_norm +
-            0.25 * self.win_rate +
-            0.20 * pnl_norm +
-            0.15 * dd_penalty
-        )
-
-
-@dataclass
-class TournamentRound:
-    """A single tournament round."""
-    round_id: int
-    started_at: str
-    ended_at: str = ""
-    agents_entered: int = 0
-    agents_eliminated: int = 0
-    agents_promoted: int = 0
-    agents_spawned: int = 0
-    best_agent: str = ""
-    best_fitness: float = 0.0
-    summary: str = ""
-
-
-# ═══════════════════════════════════════════════════════════════
-#  1. TOURNAMENT ENGINE
-# ═══════════════════════════════════════════════════════════════
-
-class TournamentEngine:
-    """
-    Runs competitive rounds where agents are scored and ranked.
-    Bottom performers get eliminated, top performers get promoted.
-    """
-
-    # What % of agents get eliminated each round
-    ELIMINATION_RATE = 0.0    # No elimination; seed agents always compete
-    PROMOTION_RATE = 0.10     # Top 10% become champions
-    MIN_AGENTS = 9            # Minimum scoreable agents needed for a full round
-
-    def __init__(self):
-        self.round_count = 0
-        self.history: List[TournamentRound] = []
-
-    def run_round(self, agents: List[ArenaAgent]) -> TournamentRound:
-        """
-        Run a single tournament round:
-        1. Rank all active agents by fitness
-        2. Eliminate bottom performers
-        3. Promote top performers
-        4. Update ELO ratings
-        """
-        self.round_count += 1
-        rnd = TournamentRound(
-            round_id=self.round_count,
-            started_at=datetime.now(timezone.utc).isoformat(),
-            agents_entered=len(agents),
-        )
-
-        # Only rank agents with enough trades
-        scoreable = [a for a in agents if a.status != AgentStatus.ELIMINATED]
-        active = [a for a in scoreable if a.total_trades >= 3]
-
-        if len(active) < self.MIN_AGENTS:
-            rnd.ended_at = datetime.now(timezone.utc).isoformat()
-            rnd.summary = f"Not enough active agents ({len(active)}) — skipping round"
-            self.history.append(rnd)
-            return rnd
-
-        # Rank by fitness score
-        ranked = sorted(active, key=lambda a: a.fitness_score, reverse=True)
-        for i, agent in enumerate(ranked):
-            agent.tournament_rank = i + 1
-
-        # Update ELO (simplified: compare each agent to the median)
-        median_fitness = ranked[len(ranked) // 2].fitness_score
-        for agent in ranked:
-            expected = 1 / (1 + 10 ** ((median_fitness - agent.fitness_score) * 4))
-            actual = 1.0 if agent.fitness_score > median_fitness else 0.0
-            k = 32  # ELO K-factor
-            agent.elo_rating += k * (actual - expected)
-            agent.rounds_survived += 1
-
-        # Promote top performers
-        n_promote = max(1, int(len(ranked) * self.PROMOTION_RATE))
-        for agent in ranked[:n_promote]:
-            if agent.status != AgentStatus.CHAMPION:
-                agent.status = AgentStatus.CHAMPION
-                rnd.agents_promoted += 1
-                logger.info(f"Arena PROMOTE: {agent.name} -> Champion "
-                           f"(fitness={agent.fitness_score:.3f}, elo={agent.elo_rating:.0f})")
-
-        # No elimination — all 9 agents compete permanently
-        # (ELIMINATION_RATE = 0.0 means no agents are eliminated)
-
-        # Graduate incubating agents with enough trades
-        for agent in agents:
-            if agent.status == AgentStatus.INCUBATING and agent.total_trades >= 5:
-                agent.status = AgentStatus.ACTIVE
-                logger.info(f"Arena GRADUATE: {agent.name} -> Active")
-
-        rnd.best_agent = ranked[0].name if ranked else ""
-        rnd.best_fitness = ranked[0].fitness_score if ranked else 0
-        rnd.ended_at = datetime.now(timezone.utc).isoformat()
-        rnd.summary = (f"Ranked {len(ranked)} agents. "
-                      f"Champion: {rnd.best_agent} (fitness={rnd.best_fitness:.3f}). "
-                      f"Promoted: {rnd.agents_promoted}, Eliminated: {rnd.agents_eliminated}")
-
-        self.history.append(rnd)
-        logger.info(f"Tournament Round #{self.round_count}: {rnd.summary}")
-
-        return rnd
-
-
-# ═══════════════════════════════════════════════════════════════
-#  2. CAPITAL ALLOCATOR
-# ═══════════════════════════════════════════════════════════════
-
-class CapitalAllocator:
-    """
-    Equal capital allocation for the fixed arena agents.
-    Each agent receives an equal share of the total pool.
-    No fitness-based weighting — agents compete on pure performance.
-
-    The total pool defaults to ``config.ARENA_TOTAL_POOL_USD`` (set to the
-    paper-trader starting balance so the Arena scoreboard stays consistent
-    with actual paper equity). Callers may pass an explicit ``total_pool``
-    to override, e.g. to mirror current paper balance dynamically.
-
-    ★ H11 FIX: removed dead `MAX_SINGLE_AGENT` and `MIN_ALLOCATION`
-    constants that suggested fitness-based caps but were never read.
-    The docstring above is the truth: this is pure equal allocation.
-    Reintroduce those constants only when an actual fitness-weighted
-    allocator is implemented.
-    """
-
-    DEFAULT_TOTAL_POOL = 10_000.0   # Matches paper trader starting balance
-
-    def __init__(self, total_pool: float = None):
-        if total_pool is not None and total_pool > 0:
-            self.TOTAL_POOL = float(total_pool)
-        else:
-            self.TOTAL_POOL = float(
-                getattr(config, "ARENA_TOTAL_POOL_USD", self.DEFAULT_TOTAL_POOL)
-            )
-
-    def reallocate(self, agents: List[ArenaAgent]) -> Dict[str, float]:
-        """
-        Allocate equal capital to all 9 agents.
-        No fitness-based weighting, no status multipliers — pure equality.
-        Returns dict of agent_id → new_capital.
-        """
-        active = [a for a in agents if a.status not in (AgentStatus.ELIMINATED,)]
-
-        if not active:
-            return {}
-
-        # Equal allocation: each of the 9 agents gets the same capital
-        per_agent = round(self.TOTAL_POOL / len(active), 2)
-        allocations = {}
-
-        for agent in active:
-            agent.capital_allocated = per_agent
-            allocations[agent.agent_id] = per_agent
-
-        logger.info(f"Capital allocation (equal): {len(allocations)} agents, "
-                   f"${per_agent:,.2f} each (total ${self.TOTAL_POOL:,.0f})")
-
-        return allocations
-
-
-# ═══════════════════════════════════════════════════════════════
-#  3. BACKTESTER (Walk-Forward, No Leakage)
-# ═══════════════════════════════════════════════════════════════
 
 class Backtester:
-    """
-    Tests agents on historical data with STRICT temporal isolation.
+    """Turns a rule and past candles into orders for the shared simulator (``src.backtest.simulator``)."""
 
-    Walk-forward approach:
-    1. Split history into train/test windows
-    2. Agent only sees data UP TO the current bar (no future leakage)
-    3. Evaluate on out-of-sample test period only
-    4. Roll forward and repeat
-
-    Data leakage prevention:
-    - Agent receives candles only up to bar[t], never bar[t+1..N]
-    - No look-ahead in feature computation
-    - Train/test split is strictly temporal
-    - Results only counted on test periods
-
-    Trades are priced by the shared simulator (``src.backtest.simulator``), so
-    fees, slippage and funding count, and an agent holds one position per coin.
-    """
-
-    def __init__(
-        self,
-        lstm_agent: Optional[object] = None,
-        risk_policy_engine: Optional[object] = None,
-    ):
-        self.results: Dict[str, Dict] = {}  # agent_id → backtest results
-        self.lstm_agent = lstm_agent
+    def __init__(self, risk_policy_engine: Optional[object] = None):
         self.risk_policy_engine = risk_policy_engine
 
-    def backtest_agent(self, agent: ArenaAgent,
-                        historical_candles: Any,
-                        train_pct: float = 0.60) -> Dict:
-        """
-        Out-of-sample backtest of an agent on the last ``1 - train_pct`` of the data.
-
-        Args:
-            agent: The agent to test
-            historical_candles: List of OHLCV dicts (must be sorted by time, oldest first)
-            train_pct: Fraction of data reserved for training, which is never scored
-
-        Returns: Backtest result dict with PnL after costs, Sharpe, win_rate, trades
-        """
-        markets: Dict[str, Market] = {}
-        orders: List[Order] = []
-        for coin, candles in _normalize_candle_universe(historical_candles).items():
-            n = len(candles)
-            if n < 50:
-                continue
-            try:
-                market = candle_market(candles)
-            except ValueError as exc:
-                logger.warning("Arena backtest skips %s: bad candles (%s)", coin, exc)
-                continue
-            train_end = int(n * train_pct)
-
-            # ★ H13 FIX: train LSTM only on the TRAINING slice, not the full
-            # candle history. Previously `self.lstm_agent.train(coin_candles)`
-            # saw the entire series including test windows, invalidating the
-            # "out-of-sample" claim. Train on [:train_end] so the LSTM has
-            # never seen test-period data at prediction time.
-            if agent.strategy_type == "lstm_direction" and self.lstm_agent:
-                try:
-                    training_slice = candles[:train_end]
-                    if len(training_slice) >= 50:
-                        self.lstm_agent.train(training_slice)
-                    else:
-                        logger.debug(
-                            "LSTM training slice for %s too short (%d < 50), skipping",
-                            coin, len(training_slice),
-                        )
-                except Exception as exc:
-                    logger.debug("LSTM backtest train skipped for %s: %s", coin, exc)
-
-            markets[coin] = market
-            orders += self.agent_orders(agent, coin, candles, market, first_bar=train_end)
-
-        if not markets:
-            return {"error": "Insufficient data", "trades": 0}
-
-        run = simulate(
-            markets, orders, capital=agent.capital_allocated,
-            costs=Costs(fee_bps=float(config.PAPER_TRADING_TAKER_FEE_BPS),
-                        slippage_bps=float(config.PAPER_TRADING_SLIPPAGE_MAX_BPS)),
-            limits=Limits(max_positions=len(markets), max_exposure=float("inf")),
-        )
-        trades = [
-            {**t, "pnl": t["net"], "return_pct": t["net"] / t["notional"], "won": t["net"] > 0}
-            for t in run.trades
-        ]
-        equity_curve = [agent.capital_allocated]
-        for trade in trades:
-            equity_curve.append(equity_curve[-1] + trade["pnl"])
-
-        result = self._compute_backtest_metrics(agent, trades, equity_curve)
-        result["coins_tested"] = len(markets)
-        result["costs"] = round(sum(t["fees"] + t["slippage"] + t["funding"] for t in trades), 2)
-        result["coin_results"] = {}
-        for coin in sorted({t["coin"] for t in trades}):
-            coin_trades = [t for t in trades if t["coin"] == coin]
-            result["coin_results"][coin] = {
-                "total_trades": len(coin_trades),
-                "total_pnl": round(sum(t["pnl"] for t in coin_trades), 4),
-                "win_rate": round(sum(t["won"] for t in coin_trades) / len(coin_trades), 4),
-            }
-        self.results[agent.agent_id] = result
-
-        # Store on agent
-        agent.backtest_pnl = result.get("total_pnl", 0)
-        agent.backtest_sharpe = result.get("sharpe", 0)
-        agent.backtest_trades = result.get("total_trades", 0)
-        agent.backtest_win_rate = result.get("win_rate", 0)
-
-        logger.info(
-            "Backtest %s across %d coin(s): %d trades, PnL after costs=$%.2f, Sharpe=%.2f, WR=%.0f%%",
-            agent.name,
-            len(markets),
-            result["total_trades"],
-            result["total_pnl"],
-            result["sharpe"],
-            result["win_rate"] * 100,
-        )
-
-        return result
-
-    def agent_orders(self, agent: ArenaAgent, coin: str, candles: List[Dict], market: Market,
-                     first_bar: int = 0) -> List[Order]:
+    def agent_orders(self, agent: ArenaAgent, coin: str, candles: List[Dict], market: Market) -> List[Order]:
         """The agent's signal at each candle close, seeing only candles up to that one."""
         orders = []
-        # The rules look back 30 candles at most; only the LSTM wants the whole history.
-        lookback = len(candles) if self.lstm_agent else 30
-        for i in range(max(first_bar, 20), len(candles)):   # The features need 21 closes.
+        for i in range(20, len(candles)):   # A rule looks at the last 21 candles.
             with np.errstate(divide="ignore", invalid="ignore"):   # RSI of a run without losses is 100.
-                signal = self._agent_generate_signal(
-                    agent, candles[max(0, i + 1 - lookback):i + 1], candles[i], coin=coin)
+                signal = self._agent_generate_signal(agent, candles[i - 20:i + 1], candles[i], coin=coin)
             if signal:
                 orders.append(self._signal_order(agent, coin, signal, int(market.time[i]) + market.step))
         return orders
 
     def _signal_order(self, agent: ArenaAgent, coin: str, signal: Dict, known_at: int) -> Order:
-        """Size and exits for one signal, using the same risk policy as live execution."""
+        """Size and exits for one signal, using the same risk policy as the bot's trades."""
         price = float(signal["price"])
         trade_signal = self._resolve_trade_signal(agent, signal, price)
         risk = trade_signal.risk
@@ -482,256 +87,91 @@ class Backtester:
                 breakeven_after_pct=float(risk.break_even_at_r or 0.0) * one_r,
                 breakeven_buffer_pct=risk.resolve_price_break_even_buffer_pct(leverage),
                 max_hold_ms=max(HOUR_MS, int(float(risk.time_limit_hours or 1.0) * HOUR_MS)),
-                # Paper and live positions run to their own exits, not to the agent's next signal.
+                # The bot's trades run to their own exits, not to the rule's next signal.
                 on_reverse_signal=False,
             ),
             leverage=leverage, priority=float(signal.get("confidence", 0.0) or 0.0), tag=agent.strategy_type,
         )
 
-    @staticmethod
-    def _contrarian_validation(
-        *,
-        side: str,
-        current_price: float,
-        sma_fast: float,
-        sma_slow: float,
-        rsi: float,
-        atr_pct: float,
-        returns: np.ndarray,
-    ) -> Dict[str, Any]:
-        """Attach falsifiable failure cases to high-confidence Arena signals."""
-        risk_band = max(float(atr_pct or 0.0) * 1.5, 0.01)
-        if str(side).lower() == "long":
-            invalidation_price = current_price * (1.0 - risk_band)
-            failure_cases = [
-                f"Fast SMA crosses below slow SMA ({sma_fast:.4g} <= {sma_slow:.4g})",
-                "RSI closes back below 50 after entry",
-                f"Price closes below invalidation {invalidation_price:.6g}",
-            ]
-            warnings = []
-            if sma_fast <= sma_slow:
-                warnings.append("trend_not_aligned")
-            if rsi >= 72:
-                warnings.append("long_chasing_overbought_rsi")
-        else:
-            invalidation_price = current_price * (1.0 + risk_band)
-            failure_cases = [
-                f"Fast SMA crosses above slow SMA ({sma_fast:.4g} >= {sma_slow:.4g})",
-                "RSI closes back above 50 after entry",
-                f"Price closes above invalidation {invalidation_price:.6g}",
-            ]
-            warnings = []
-            if sma_fast >= sma_slow:
-                warnings.append("trend_not_aligned")
-            if rsi <= 28:
-                warnings.append("short_chasing_oversold_rsi")
-
-        if len(returns) >= 14:
-            recent_vol = float(np.std(returns[-5:]))
-            prior_vol = float(np.std(returns[-14:-5])) if len(returns[-14:-5]) else recent_vol
-            if prior_vol > 0 and recent_vol > prior_vol * 1.75:
-                warnings.append("volatility_expansion")
-
-        return {
-            "failure_cases": failure_cases,
-            "invalidation_price": invalidation_price,
-            "validation_warnings": warnings,
-            "validation_passed": len(failure_cases) >= 3 and invalidation_price > 0,
-            "risk_band_pct": risk_band,
-        }
-
-    def _agent_generate_signal(self, agent: ArenaAgent,
-                                 bars: List[Dict],
-                                 current_bar: Dict,
-                                 coin: str = "BTC") -> Optional[Dict]:
-        """
-        Agent generates a signal based on visible data.
-        Uses agent's strategy_type and params to decide.
-        """
-        if len(bars) < 20:
+    def _agent_generate_signal(self, agent: ArenaAgent, bars: List[Dict], current_bar: Dict,
+                               coin: str = "BTC") -> Optional[Dict]:
+        """What the agent's rule says at the last of the bars that it may see."""
+        if len(bars) < 21:
             return None
 
-        params = agent.params
-        closes = [b["close"] for b in bars[-30:]]
+        closes = np.array([b["close"] for b in bars[-21:]])
         current_price = current_bar["close"]
-
-        # Compute simple features (no future data)
-        sma_fast = np.mean(closes[-5:])
-        sma_slow = np.mean(closes[-20:])
-        prev = np.array(closes[-21:-1])
-        curr = np.array(closes[-20:])
-        if len(prev) != len(curr):
-            prev = prev[:len(curr)]
-        returns = (curr - prev) / (prev + 1e-10)
-
-        # RSI (14-period)
-        gains = [max(r, 0) for r in returns[-14:]]
-        losses = [-min(r, 0) for r in returns[-14:]]
-        avg_gain = np.mean(gains) if gains else 0
-        avg_loss = np.mean(losses) if losses else 0.001
+        sma_fast, sma_slow = np.mean(closes[-5:]), np.mean(closes[-20:])
+        returns = np.diff(closes) / (closes[:-1] + 1e-10)
+        # RSI of 14 hours
+        avg_gain = np.mean([max(r, 0) for r in returns[-14:]])
+        avg_loss = np.mean([-min(r, 0) for r in returns[-14:]])
         rsi = 100 - 100 / (1 + avg_gain / avg_loss)
 
-        # Volatility
-        atr_pct = np.std(returns[-14:]) if len(returns) >= 14 else 0.02
-
-        # Strategy-specific signal generation
-        stype = agent.strategy_type
-        conf_threshold = params.get("confidence_threshold", 0.5)
-
+        atr_pct = np.std(returns[-14:])
+        rising, falling = sma_fast > sma_slow, sma_fast < sma_slow
+        apart = abs(sma_fast - sma_slow) / sma_slow
+        rule = agent.strategy_type
         side = None
         confidence = 0.0
 
-        if stype == "momentum_long":
-            if sma_fast > sma_slow and rsi > 50 and rsi < 80:
-                side = "long"
-                momentum = (sma_fast - sma_slow) / sma_slow
-                confidence = min(0.5 + momentum * 10, 0.95)
+        if rule in ("momentum_long", "momentum_short", "trend_following"):
+            if rising and 50 < rsi < 80 and rule != "momentum_short":
+                side, confidence = "long", min(0.5 + apart * 10, 0.95)
+            elif falling and 20 < rsi < 50 and rule != "momentum_long":
+                side, confidence = "short", min(0.5 + apart * 10, 0.95)
 
-        elif stype == "momentum_short":
-            if sma_fast < sma_slow and rsi < 50 and rsi > 20:
-                side = "short"
-                momentum = (sma_slow - sma_fast) / sma_slow
-                confidence = min(0.5 + momentum * 10, 0.95)
-
-        elif stype == "trend_following":
-            # BUG FIX: trend_following used to be bundled with momentum_long
-            # in the same branch, so it could only ever fire long. A strategy
-            # named "trend_following" must follow the trend WHICHEVER way it
-            # goes — long in uptrends, short in downtrends. Otherwise it's a
-            # disguised long-only momentum agent and contributes to the
-            # 88-90% long bias the bot was running at.
-            if sma_fast > sma_slow and rsi > 50 and rsi < 80:
-                side = "long"
-                momentum = (sma_fast - sma_slow) / sma_slow
-                confidence = min(0.5 + momentum * 10, 0.95)
-            elif sma_fast < sma_slow and rsi < 50 and rsi > 20:
-                side = "short"
-                momentum = (sma_slow - sma_fast) / sma_slow
-                confidence = min(0.5 + momentum * 10, 0.95)
-
-        elif stype in ("mean_reversion", "contrarian"):
+        elif rule in ("mean_reversion", "contrarian"):
             if rsi < 30:
-                side = "long"
-                confidence = 0.5 + (30 - rsi) / 60
+                side, confidence = "long", 0.5 + (30 - rsi) / 60
             elif rsi > 70:
-                side = "short"
-                confidence = 0.5 + (rsi - 70) / 60
+                side, confidence = "short", 0.5 + (rsi - 70) / 60
 
-        elif stype == "breakout":
-            high_20 = max(b["high"] for b in bars[-20:])
-            low_20 = min(b["low"] for b in bars[-20:])
-            if current_price > high_20 * 0.99:
-                side = "long"
-                confidence = 0.6
-            elif current_price < low_20 * 1.01:
-                side = "short"
-                confidence = 0.6
+        elif rule == "breakout":
+            if current_price > max(b["high"] for b in bars[-20:]) * 0.99:
+                side, confidence = "long", 0.6
+            elif current_price < min(b["low"] for b in bars[-20:]) * 1.01:
+                side, confidence = "short", 0.6
 
-        elif stype == "scalping":
-            # Short-term mean reversion
-            sma_5 = np.mean(closes[-5:])
-            if current_price < sma_5 * 0.99:
-                side = "long"
-                confidence = 0.55
-            elif current_price > sma_5 * 1.01:
-                side = "short"
-                confidence = 0.55
+        elif rule == "scalping":   # Back to the average of five hours
+            if current_price < sma_fast * 0.99:
+                side, confidence = "long", 0.55
+            elif current_price > sma_fast * 1.01:
+                side, confidence = "short", 0.55
 
-        elif stype == "swing_trading":
-            # BUG FIX: previously only had a long branch. Symmetric mirror so
-            # swing_trading can pick the winning side of a range/trend instead
-            # of being a hidden long-only agent.
-            if sma_fast > sma_slow and rsi < 60:
-                side = "long"
-                confidence = 0.55 + (60 - rsi) / 100
-            elif sma_fast < sma_slow and rsi > 40:
-                side = "short"
-                confidence = 0.55 + (rsi - 40) / 100
+        elif rule == "swing_trading":
+            if rising and rsi < 60:
+                side, confidence = "long", 0.55 + (60 - rsi) / 100
+            elif falling and rsi > 40:
+                side, confidence = "short", 0.55 + (rsi - 40) / 100
 
-        elif stype == "lstm_direction":
-            if self.lstm_agent:
-                try:
-                    lstm_signal = self.lstm_agent.generate_signal(bars)
-                except Exception as exc:
-                    logger.debug("LSTM signal generation failed: %s", exc)
-                    lstm_signal = None
-                if lstm_signal:
-                    side = lstm_signal.get("side")
-                    confidence = float(lstm_signal.get("confidence", 0.0) or 0.0)
-                    atr_pct = float(lstm_signal.get("atr_pct", atr_pct) or atr_pct)
+        elif rule == "lstm_direction":   # Two or three of: the averages, the RSI, moves that grow
+            up, down = int(rising), int(not rising)
+            up += int(rsi > 55)
+            down += int(rsi < 45)
+            if np.std(returns[-5:]) > np.std(returns[-10:-5]) * 1.2:
+                up, down = up + int(rising), down + int(not rising)
+            if up >= 2 and down == 0:
+                side, confidence = "long", 0.5 + up * 0.1
+            elif down >= 2 and up == 0:
+                side, confidence = "short", 0.5 + down * 0.1
 
-            # Fallback when the model is unavailable or not confident enough.
-            if side is None:
-                signals_up = 0
-                signals_down = 0
-                if sma_fast > sma_slow:
-                    signals_up += 1
-                else:
-                    signals_down += 1
-                if rsi > 55:
-                    signals_up += 1
-                elif rsi < 45:
-                    signals_down += 1
-                # Volume momentum proxy
-                if len(closes) >= 10:
-                    vol_recent = np.std(returns[-5:])
-                    vol_older = np.std(returns[-10:-5]) if len(returns) >= 10 else vol_recent
-                    if vol_recent > vol_older * 1.2:  # Expanding volatility
-                        if sma_fast > sma_slow:
-                            signals_up += 1
-                        else:
-                            signals_down += 1
-                if signals_up >= 2 and signals_down == 0:
-                    side = "long"
-                    confidence = 0.5 + signals_up * 0.1
-                elif signals_down >= 2 and signals_up == 0:
-                    side = "short"
-                    confidence = 0.5 + signals_down * 0.1
+        elif rising or falling:   # "funding_arb"
+            side, confidence = "long" if rising else "short", 0.5
 
-        else:
-            # Default: simple momentum
-            if sma_fast > sma_slow:
-                side = "long"
-                confidence = 0.5
-            elif sma_fast < sma_slow:
-                side = "short"
-                confidence = 0.5
+        if side is None or confidence < agent.params.get("confidence_threshold", 0.5):
+            return None
+        return {"coin": coin, "side": side, "confidence": confidence, "price": current_price, "atr_pct": atr_pct}
 
-        # Apply confidence threshold from agent params
-        if side and confidence >= conf_threshold:
-            validation = self._contrarian_validation(
-                side=side,
-                current_price=float(current_price),
-                sma_fast=float(sma_fast),
-                sma_slow=float(sma_slow),
-                rsi=float(rsi),
-                atr_pct=float(atr_pct),
-                returns=returns,
-            )
-            return {
-                "coin": coin,
-                "side": side,
-                "confidence": confidence,
-                "price": current_price,
-                "atr_pct": atr_pct,
-                **validation,
-            }
-
-        return None
-
-    def _resolve_trade_signal(
-        self,
-        agent: ArenaAgent,
-        signal: Dict,
-        entry_price: float,
-    ) -> TradeSignal:
+    def _resolve_trade_signal(self, agent: ArenaAgent, signal: Dict, entry_price: float) -> TradeSignal:
         params = agent.params
+        atr_pct = float(signal.get("atr_pct", 0.02) or 0.02)
         trade_signal = TradeSignal(
             coin=exchange_coin(signal.get("coin") or "BTC"),
             side=SignalSide(signal["side"]),
             confidence=float(signal.get("confidence", 0.5) or 0.5),
             source=SignalSource.ARENA_CHAMPION,
-            reason=f"Arena backtest: {agent.strategy_type}",
+            reason=f"Rule: {agent.strategy_type}",
             strategy_type=agent.strategy_type,
             entry_price=entry_price,
             leverage=float(params.get("max_leverage", 2.0) or 2.0),
@@ -742,771 +182,11 @@ class Backtester:
                 trailing_stop=True,
                 risk_basis=str(params.get("risk_basis", "price") or "price"),
             ),
-            context={
-                "features": {},
-                "atr_pct": float(signal.get("atr_pct", 0.02) or 0.02),
-                "volatility": float(signal.get("atr_pct", 0.02) or 0.02),
-                "failure_cases": list(signal.get("failure_cases") or []),
-                "invalidation_price": signal.get("invalidation_price"),
-                "validation_warnings": list(signal.get("validation_warnings") or []),
-                "arena_validation_passed": bool(signal.get("validation_passed", False)),
-            },
+            context={"features": {}, "atr_pct": atr_pct, "volatility": atr_pct},
         )
         if self.risk_policy_engine:
             try:
-                adjusted = self.risk_policy_engine.apply(trade_signal)
-                if adjusted is not None:
-                    trade_signal = adjusted
+                trade_signal = self.risk_policy_engine.apply(trade_signal) or trade_signal
             except Exception as exc:
-                logger.debug("Arena risk policy apply failed: %s", exc)
+                logger.debug("The risk policy could not be applied: %s", exc)
         return trade_signal
-
-    def _compute_backtest_metrics(self, agent: ArenaAgent,
-                                    trades: List[Dict],
-                                    equity_curve: List[float]) -> Dict:
-        """Compute comprehensive backtest metrics."""
-        if not trades:
-            return {"total_trades": 0, "total_pnl": 0, "sharpe": 0,
-                    "win_rate": 0, "max_drawdown": 0, "profit_factor": 0}
-
-        pnls = [t["pnl"] for t in trades]
-        returns = [t["return_pct"] for t in trades]
-        wins = sum(1 for t in trades if t["won"])
-
-        total_pnl = sum(pnls)
-        win_rate = wins / len(trades)
-
-        # Sharpe.
-        # ★ H25 FIX: route through canonical helper so the Sharpe number
-        # this backtester emits matches replay_backtester / agent_scoring /
-        # golden_wallet definitions (sample stdev, no annualization).
-        from src.analysis.sharpe import sharpe_per_trade
-        sharpe = sharpe_per_trade(returns)
-
-        # Max drawdown from equity curve
-        peak = equity_curve[0]
-        max_dd = 0
-        for val in equity_curve:
-            peak = max(peak, val)
-            dd = (peak - val) / peak if peak > 0 else 0
-            max_dd = max(max_dd, dd)
-
-        # Profit factor
-        gross_profit = sum(p for p in pnls if p > 0)
-        gross_loss = abs(sum(p for p in pnls if p < 0))
-        profit_factor = gross_profit / gross_loss if gross_loss > 0 else float('inf')
-
-        return {
-            "total_trades": len(trades),
-            "total_pnl": round(total_pnl, 2),
-            "win_rate": round(win_rate, 4),
-            "sharpe": round(sharpe, 4),
-            "max_drawdown": round(max_dd, 4),
-            "profit_factor": round(profit_factor, 2),
-            "avg_pnl": round(np.mean(pnls), 4),
-            "best_trade": round(max(pnls), 4),
-            "worst_trade": round(min(pnls), 4),
-            "equity_final": round(equity_curve[-1], 2),
-        }
-
-
-# ═══════════════════════════════════════════════════════════════
-#  4. ALPHA ARENA (Orchestrator)
-# ═══════════════════════════════════════════════════════════════
-
-class AlphaArena:
-    """
-    The Alpha Arena orchestrator. Ties together:
-    - Tournament rounds
-    - Capital allocation
-    - Backtesting
-
-    Lifecycle:
-    1. Initialize with seed agents (one per strategy type)
-    2. Periodically: test them on past prices → run tournament round → reallocate capital
-    3. Each cycle: those that did well enough may signal trades of their own
-    """
-
-    SEED_STRATEGY_TYPES = [
-        "momentum_long", "momentum_short", "mean_reversion",
-        "breakout", "scalping", "swing_trading", "funding_arb",
-        "trend_following", "contrarian", "lstm_direction",
-    ]
-
-    MAX_AGENTS = len(SEED_STRATEGY_TYPES)
-    TOURNAMENT_INTERVAL = 5      # Run tournament every N cycles
-
-    def __init__(
-        self,
-        lstm_agent: Optional[object] = None,
-        risk_policy_engine: Optional[object] = None,
-    ):
-        self.agents: Dict[str, ArenaAgent] = {}
-        self.tournament = TournamentEngine()
-        self.allocator = CapitalAllocator()
-        self.lstm_agent = lstm_agent
-        self.risk_policy_engine = risk_policy_engine
-        self.backtester = Backtester(
-            lstm_agent=lstm_agent,
-            risk_policy_engine=risk_policy_engine,
-        )
-        self.cycle_count = 0
-
-        # Initialize with seed agents
-        self._seed_agents()
-
-        # Persistence
-        self._init_db()
-        self._load_agents()
-
-        logger.info(f"Alpha Arena initialized with {len(self.agents)} agents")
-
-    def _init_db(self):
-        """Create arena tables if they don't exist."""
-        try:
-            with db.get_connection() as conn:
-                if db.get_backend_name() == "postgres":
-                    conn.execute("""
-                        CREATE TABLE IF NOT EXISTS arena_agents (
-                            agent_id TEXT PRIMARY KEY,
-                            name TEXT,
-                            strategy_type TEXT,
-                            status TEXT DEFAULT 'incubating',
-                            params JSONB DEFAULT '{}'::jsonb,
-                            capital_allocated DOUBLE PRECISION DEFAULT 1000,
-                            total_pnl DOUBLE PRECISION DEFAULT 0,
-                            total_trades INTEGER DEFAULT 0,
-                            winning_trades INTEGER DEFAULT 0,
-                            sharpe_ratio DOUBLE PRECISION DEFAULT 0,
-                            max_drawdown DOUBLE PRECISION DEFAULT 0,
-                            win_rate DOUBLE PRECISION DEFAULT 0,
-                            generation INTEGER DEFAULT 0,
-                            parent_id TEXT DEFAULT '',
-                            elo_rating DOUBLE PRECISION DEFAULT 1000,
-                            tournament_rank INTEGER DEFAULT 0,
-                            backtest_sharpe DOUBLE PRECISION DEFAULT 0,
-                            backtest_pnl DOUBLE PRECISION DEFAULT 0,
-                            backtest_trades INTEGER DEFAULT 0,
-                            backtest_win_rate DOUBLE PRECISION DEFAULT 0,
-                            created_at TIMESTAMPTZ,
-                            last_updated TIMESTAMPTZ
-                        )
-                    """)
-                    for col, typedef in [
-                        ("backtest_trades", "INTEGER DEFAULT 0"),
-                        ("backtest_win_rate", "DOUBLE PRECISION DEFAULT 0"),
-                    ]:
-                        try:
-                            conn.execute(f"ALTER TABLE arena_agents ADD COLUMN {col} {typedef}")
-                        except Exception:
-                            pass
-                    conn.execute("""
-                        CREATE TABLE IF NOT EXISTS arena_rounds (
-                            round_id BIGINT PRIMARY KEY,
-                            started_at TIMESTAMPTZ,
-                            ended_at TIMESTAMPTZ,
-                            agents_entered INTEGER,
-                            agents_eliminated INTEGER,
-                            agents_promoted INTEGER,
-                            agents_spawned INTEGER,
-                            best_agent TEXT,
-                            best_fitness DOUBLE PRECISION,
-                            summary TEXT
-                        )
-                    """)
-                    conn.execute("""
-                        CREATE TABLE IF NOT EXISTS arena_trade_events (
-                            event_id TEXT PRIMARY KEY,
-                            recorded_at TIMESTAMPTZ,
-                            trade_id TEXT,
-                            agent_id TEXT,
-                            strategy_type TEXT,
-                            pnl DOUBLE PRECISION,
-                            return_pct DOUBLE PRECISION,
-                            metadata TEXT DEFAULT '{}'
-                        )
-                    """)
-                else:
-                    conn.execute("""
-                        CREATE TABLE IF NOT EXISTS arena_agents (
-                            agent_id TEXT PRIMARY KEY,
-                            name TEXT,
-                            strategy_type TEXT,
-                            status TEXT DEFAULT 'incubating',
-                            params TEXT DEFAULT '{}',
-                            capital_allocated REAL DEFAULT 1000,
-                            total_pnl REAL DEFAULT 0,
-                            total_trades INTEGER DEFAULT 0,
-                            winning_trades INTEGER DEFAULT 0,
-                            sharpe_ratio REAL DEFAULT 0,
-                            max_drawdown REAL DEFAULT 0,
-                            win_rate REAL DEFAULT 0,
-                            generation INTEGER DEFAULT 0,
-                            parent_id TEXT DEFAULT '',
-                            elo_rating REAL DEFAULT 1000,
-                            tournament_rank INTEGER DEFAULT 0,
-                            backtest_sharpe REAL DEFAULT 0,
-                            backtest_pnl REAL DEFAULT 0,
-                            backtest_trades INTEGER DEFAULT 0,
-                            backtest_win_rate REAL DEFAULT 0,
-                            created_at TEXT,
-                            last_updated TEXT
-                        )
-                    """)
-                    for col, typedef in [
-                        ("backtest_trades", "INTEGER DEFAULT 0"),
-                        ("backtest_win_rate", "REAL DEFAULT 0"),
-                    ]:
-                        try:
-                            conn.execute(f"ALTER TABLE arena_agents ADD COLUMN {col} {typedef}")
-                        except Exception:
-                            pass
-                    conn.execute("""
-                        CREATE TABLE IF NOT EXISTS arena_rounds (
-                            round_id INTEGER PRIMARY KEY,
-                            started_at TEXT,
-                            ended_at TEXT,
-                            agents_entered INTEGER,
-                            agents_eliminated INTEGER,
-                            agents_promoted INTEGER,
-                            agents_spawned INTEGER,
-                            best_agent TEXT,
-                            best_fitness REAL,
-                            summary TEXT
-                        )
-                    """)
-                    conn.execute("""
-                        CREATE TABLE IF NOT EXISTS arena_trade_events (
-                            event_id TEXT PRIMARY KEY,
-                            recorded_at TEXT,
-                            trade_id TEXT,
-                            agent_id TEXT,
-                            strategy_type TEXT,
-                            pnl REAL,
-                            return_pct REAL,
-                            metadata TEXT DEFAULT '{}'
-                        )
-                    """)
-        except Exception as e:
-            logger.warning(f"Arena DB init error: {e}")
-
-    def _seed_agents(self):
-        """Create one seed agent per strategy type."""
-        for stype in self.SEED_STRATEGY_TYPES:
-            agent_id = f"seed_{stype}"
-            if agent_id not in self.agents:
-                self.agents[agent_id] = ArenaAgent(
-                    agent_id=agent_id,
-                    name=f"Seed_{stype}",
-                    strategy_type=stype,
-                    status=AgentStatus.ACTIVE,
-                    params=seed_params(stype),
-                )
-
-    def _load_agents(self):
-        """Load agents from DB, purge non-seed agents, refill with seeds if needed."""
-        try:
-            with db.get_connection(for_read=True) as conn:
-                rows = conn.execute("SELECT * FROM arena_agents").fetchall()
-
-            def _agent_params(raw):
-                if isinstance(raw, dict):
-                    return dict(raw)
-                if raw is None:
-                    return {}
-                try:
-                    parsed = json.loads(raw)
-                    return parsed if isinstance(parsed, dict) else {}
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    return {}
-
-            # Load all agents from DB first
-            for row in rows:
-                row = dict(row)
-                agent = ArenaAgent(
-                    agent_id=row["agent_id"],
-                    name=row["name"],
-                    strategy_type=row["strategy_type"],
-                    status=AgentStatus(row.get("status", "active")),
-                    params=_agent_params(row.get("params")),
-                    capital_allocated=row.get("capital_allocated", 1000),
-                    total_pnl=row.get("total_pnl", 0),
-                    total_trades=row.get("total_trades", 0),
-                    winning_trades=row.get("winning_trades", 0),
-                    sharpe_ratio=row.get("sharpe_ratio", 0),
-                    max_drawdown=row.get("max_drawdown", 0),
-                    win_rate=row.get("win_rate", 0),
-                    generation=row.get("generation", 0),
-                    parent_id=row.get("parent_id", ""),
-                    elo_rating=row.get("elo_rating", 1000),
-                    tournament_rank=row.get("tournament_rank", 0),
-                    backtest_sharpe=row.get("backtest_sharpe", 0),
-                    backtest_pnl=row.get("backtest_pnl", 0),
-                    backtest_trades=row.get("backtest_trades", 0),
-                    backtest_win_rate=row.get("backtest_win_rate", 0),
-                    created_at=row.get("created_at", ""),
-                )
-                self.agents[row["agent_id"]] = agent
-            # Purge non-seed agents (only keep agents with IDs starting with "seed_")
-            non_seed_ids = [aid for aid in self.agents.keys() if not aid.startswith("seed_")]
-            for aid in non_seed_ids:
-                del self.agents[aid]
-                logger.info(f"Arena purged non-seed agent: {aid}")
-
-            if rows:
-                logger.info(f"Loaded {len(rows)} agents from DB; kept {len(self.agents)} seed agents")
-
-            # Refill with seed agents if any fixed seed is missing.
-            if len(self.agents) < self.MAX_AGENTS:
-                self._seed_agents()
-                logger.info(f"Arena refilled to {len(self.agents)} seed agents")
-
-        except Exception as e:
-            logger.debug(f"Arena load: {e}")
-
-    def _save_agents(self):
-        """Persist all agents to DB."""
-        try:
-            now = datetime.now(timezone.utc).isoformat()
-            with db.get_connection() as conn:
-                for agent in self.agents.values():
-                    conn.execute("""
-                        INSERT INTO arena_agents
-                        (agent_id, name, strategy_type, status, params,
-                         capital_allocated, total_pnl, total_trades, winning_trades,
-                         sharpe_ratio, max_drawdown, win_rate, generation, parent_id,
-                         elo_rating, tournament_rank, backtest_sharpe, backtest_pnl,
-                         backtest_trades, backtest_win_rate,
-                         created_at, last_updated)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                        ON CONFLICT (agent_id) DO UPDATE SET
-                            name = EXCLUDED.name,
-                            strategy_type = EXCLUDED.strategy_type,
-                            status = EXCLUDED.status,
-                            params = EXCLUDED.params,
-                            capital_allocated = EXCLUDED.capital_allocated,
-                            total_pnl = EXCLUDED.total_pnl,
-                            total_trades = EXCLUDED.total_trades,
-                            winning_trades = EXCLUDED.winning_trades,
-                            sharpe_ratio = EXCLUDED.sharpe_ratio,
-                            max_drawdown = EXCLUDED.max_drawdown,
-                            win_rate = EXCLUDED.win_rate,
-                            generation = EXCLUDED.generation,
-                            parent_id = EXCLUDED.parent_id,
-                            elo_rating = EXCLUDED.elo_rating,
-                            tournament_rank = EXCLUDED.tournament_rank,
-                            backtest_sharpe = EXCLUDED.backtest_sharpe,
-                            backtest_pnl = EXCLUDED.backtest_pnl,
-                            backtest_trades = EXCLUDED.backtest_trades,
-                            backtest_win_rate = EXCLUDED.backtest_win_rate,
-                            created_at = EXCLUDED.created_at,
-                            last_updated = EXCLUDED.last_updated
-                    """, (
-                        agent.agent_id, agent.name, agent.strategy_type,
-                        agent.status.value, json.dumps(agent.params),
-                        agent.capital_allocated, agent.total_pnl,
-                        agent.total_trades, agent.winning_trades,
-                        agent.sharpe_ratio, agent.max_drawdown, agent.win_rate,
-                        agent.generation, agent.parent_id,
-                        agent.elo_rating, agent.tournament_rank,
-                        agent.backtest_sharpe, agent.backtest_pnl,
-                        agent.backtest_trades, agent.backtest_win_rate,
-                        agent.created_at, now,
-                    ))
-        except Exception as e:
-            logger.warning(f"Arena save error: {e}")
-
-    # ─── Public API ────────────────────────────────────────────
-
-    def _save_round(self, rnd: TournamentRound):
-        """Persist a tournament round, including skipped rounds."""
-        try:
-            with db.get_connection() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO arena_rounds
-                    (round_id, started_at, ended_at, agents_entered, agents_eliminated,
-                     agents_promoted, agents_spawned, best_agent, best_fitness, summary)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(round_id) DO UPDATE SET
-                        started_at = EXCLUDED.started_at,
-                        ended_at = EXCLUDED.ended_at,
-                        agents_entered = EXCLUDED.agents_entered,
-                        agents_eliminated = EXCLUDED.agents_eliminated,
-                        agents_promoted = EXCLUDED.agents_promoted,
-                        agents_spawned = EXCLUDED.agents_spawned,
-                        best_agent = EXCLUDED.best_agent,
-                        best_fitness = EXCLUDED.best_fitness,
-                        summary = EXCLUDED.summary
-                    """,
-                    (
-                        rnd.round_id,
-                        rnd.started_at,
-                        rnd.ended_at,
-                        rnd.agents_entered,
-                        rnd.agents_eliminated,
-                        rnd.agents_promoted,
-                        rnd.agents_spawned,
-                        rnd.best_agent,
-                        rnd.best_fitness,
-                        rnd.summary,
-                    ),
-                )
-        except Exception as exc:
-            logger.warning("Arena round save error: %s", exc)
-
-    def _record_trade_event(
-        self,
-        agent: ArenaAgent,
-        pnl: float,
-        return_pct: float = 0.0,
-        metadata: Optional[Dict[str, Any]] = None,
-    ) -> None:
-        """Persist the per-agent trade outcome that changed Arena fitness."""
-        event_meta = dict(metadata or {})
-        trade_id = str(event_meta.get("trade_id") or event_meta.get("id") or "").strip()
-        if trade_id:
-            event_id = f"{agent.agent_id}:{trade_id}"
-        else:
-            event_id = f"{agent.agent_id}:{datetime.now(timezone.utc).timestamp():.6f}:{len(agent._returns)}"
-        try:
-            with db.get_connection() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO arena_trade_events
-                    (event_id, recorded_at, trade_id, agent_id, strategy_type,
-                     pnl, return_pct, metadata)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(event_id) DO UPDATE SET
-                        recorded_at = EXCLUDED.recorded_at,
-                        trade_id = EXCLUDED.trade_id,
-                        agent_id = EXCLUDED.agent_id,
-                        strategy_type = EXCLUDED.strategy_type,
-                        pnl = EXCLUDED.pnl,
-                        return_pct = EXCLUDED.return_pct,
-                        metadata = EXCLUDED.metadata
-                    """,
-                    (
-                        event_id,
-                        datetime.now(timezone.utc).isoformat(),
-                        trade_id or None,
-                        agent.agent_id,
-                        agent.strategy_type,
-                        float(pnl or 0.0),
-                        float(return_pct or 0.0),
-                        json.dumps(event_meta, sort_keys=True, default=str),
-                    ),
-                )
-        except Exception as exc:
-            logger.warning("Arena trade event save error: %s", exc)
-
-    def _backtest_refresh_due(self, candle_universe: Dict[str, List[Dict]]) -> bool:
-        if not candle_universe:
-            return False
-        if self.cycle_count % self.TOURNAMENT_INTERVAL == 0:
-            return True
-        active = [
-            agent for agent in self.agents.values()
-            if agent.status != AgentStatus.ELIMINATED
-        ]
-        # Cold-start repair: if seed agents have no persisted backtest stats,
-        # refresh immediately instead of waiting for cycle #5.
-        return any(int(agent.backtest_trades or 0) <= 0 for agent in active)
-
-    def record_trade_result(self, agent_id: str, pnl: float,
-                              return_pct: float = 0.0,
-                              metadata: Optional[Dict[str, Any]] = None):
-        """Record a trade outcome for a specific agent."""
-        agent = self.agents.get(agent_id)
-        if not agent:
-            return
-
-        agent.total_trades += 1
-        agent.total_pnl += pnl
-        if pnl > 0:
-            agent.winning_trades += 1
-        agent.win_rate = agent.accuracy
-        agent._returns.append(return_pct)
-
-        # Update Sharpe
-        if len(agent._returns) >= 5:
-            agent.sharpe_ratio = float(
-                np.mean(agent._returns) / (np.std(agent._returns) + 1e-8)
-            )
-
-        # Update max drawdown (fractional, consistent with fitness_score formula)
-        cumulative = np.cumsum(agent._returns)
-        if len(cumulative) > 0:
-            peak = np.maximum.accumulate(cumulative)
-            # Fractional drawdown: how far below peak as a fraction of peak
-            drawdowns = np.where(peak != 0, (peak - cumulative) / (np.abs(peak) + 1e-8), 0)
-            agent.max_drawdown = float(np.max(drawdowns)) if len(drawdowns) > 0 else 0
-        self._record_trade_event(agent, pnl, return_pct, metadata=metadata)
-
-    def record_trade_for_strategy(self, strategy_type: str, pnl: float,
-                                    return_pct: float = 0.0,
-                                    metadata: Optional[Dict[str, Any]] = None):
-        """Record outcome to ALL agents matching a strategy type."""
-        normalized_strategy = str(strategy_type or "").strip().lower()
-        matched = [a for a in self.agents.values()
-                  if a.strategy_type == normalized_strategy
-                  and a.status != AgentStatus.ELIMINATED]
-
-        if not matched:
-            logger.debug("Arena outcome skipped: no agent for strategy_type=%s", strategy_type)
-            return
-
-        event_meta = dict(metadata or {})
-        event_meta["strategy_type"] = normalized_strategy
-        for agent in matched:
-            self.record_trade_result(agent.agent_id, pnl, return_pct, metadata=event_meta)
-        self._save_agents()
-
-    def run_cycle(self, historical_candles: Optional[Any] = None):
-        """
-        Run one arena cycle with fixed seed agents:
-        1. If tournament interval: run tournament round
-        2. Reallocate capital (equal allocation)
-        3. Save state
-
-        The seed agents are fixed: none is added, none is eliminated.
-        """
-        self.cycle_count += 1
-
-        candle_universe = _normalize_candle_universe(historical_candles)
-        primary_coin = _select_primary_coin(candle_universe)
-
-        if primary_coin and self.lstm_agent:
-            try:
-                self.lstm_agent.train(candle_universe[primary_coin])
-            except Exception as exc:
-                logger.debug("Arena LSTM training skipped: %s", exc)
-
-        if self._backtest_refresh_due(candle_universe):
-            tested_agents = 0
-            for agent in self.agents.values():
-                if agent.status == AgentStatus.ELIMINATED:
-                    continue
-                try:
-                    self.backtester.backtest_agent(agent, candle_universe)
-                    tested_agents += 1
-                except Exception as exc:
-                    logger.debug("Arena backtest skipped for %s: %s", agent.name, exc)
-            if tested_agents:
-                logger.info(
-                    "Arena refreshed multi-coin backtests for %d agents across %d coins",
-                    tested_agents,
-                    len(candle_universe),
-                )
-
-        # Tournament
-        if self.cycle_count % self.TOURNAMENT_INTERVAL == 0:
-            agents_list = list(self.agents.values())
-            rnd = self.tournament.run_round(agents_list)
-            self._save_round(rnd)
-
-        # Reallocate capital (equal allocation to all seed agents)
-        active = [a for a in self.agents.values()
-                 if a.status != AgentStatus.ELIMINATED]
-        self.allocator.reallocate(active)
-
-        # Save
-        self._save_agents()
-
-        logger.info(f"Arena cycle #{self.cycle_count}: "
-                   f"{len(self.agents)} agents (fixed at {self.MAX_AGENTS}) "
-                   f"({sum(1 for a in self.agents.values() if a.status == AgentStatus.CHAMPION)} champions, "
-                   f"{sum(1 for a in self.agents.values() if a.status == AgentStatus.ACTIVE)} active, "
-                   f"{sum(1 for a in self.agents.values() if a.status == AgentStatus.INCUBATING)} incubating)")
-
-    def get_leaderboard(self, top_n: int = 20) -> List[Dict]:
-        """Get the arena leaderboard."""
-        agents = [a for a in self.agents.values()
-                 if a.status != AgentStatus.ELIMINATED]
-        agents.sort(key=lambda a: a.fitness_score, reverse=True)
-
-        return [
-            {
-                "rank": i + 1,
-                "name": a.name,
-                "strategy": a.strategy_type,
-                "status": a.status.value,
-                "elo": round(a.elo_rating, 0),
-                "fitness": round(a.fitness_score, 4),
-                "capital": round(a.capital_allocated, 0),
-                "pnl": round(a.total_pnl, 2),
-                "trades": a.total_trades,
-                "win_rate": round(a.win_rate * 100, 1),
-                "sharpe": round(a.sharpe_ratio, 2),
-                "generation": a.generation,
-                "backtest_sharpe": round(a.backtest_sharpe, 2),
-            }
-            for i, a in enumerate(agents[:top_n])
-        ]
-
-    def get_stats(self) -> Dict:
-        """Get arena summary stats."""
-        agents = list(self.agents.values())
-        active = [a for a in agents if a.status != AgentStatus.ELIMINATED]
-        min_fitness = float(getattr(config, "ARENA_CHAMPION_MIN_FITNESS", 0.15))
-        min_trades = int(getattr(config, "ARENA_CHAMPION_MIN_TRADES", 5))
-        min_win_rate = float(getattr(config, "ARENA_CHAMPION_MIN_WIN_RATE", 0.45))
-        qualified_signal_agents = [
-            a for a in active
-            if a.status in (AgentStatus.CHAMPION, AgentStatus.ACTIVE)
-            and a.fitness_score >= min_fitness
-            and a.total_trades >= min_trades
-            and a.win_rate >= min_win_rate
-        ]
-
-        return {
-            "total_agents": len(agents),
-            "active_agents": len(active),
-            "champions": sum(1 for a in agents if a.status == AgentStatus.CHAMPION),
-            "incubating": sum(1 for a in agents if a.status == AgentStatus.INCUBATING),
-            "eliminated": sum(1 for a in agents if a.status == AgentStatus.ELIMINATED),
-            "probation": sum(1 for a in agents if a.status == AgentStatus.PROBATION),
-            "total_cycles": self.cycle_count,
-            "total_rounds": self.tournament.round_count,
-            "max_elo": max((a.elo_rating for a in active), default=0),
-            "avg_fitness": np.mean([a.fitness_score for a in active]) if active else 0,
-            "qualified_signal_agents": len(qualified_signal_agents),
-            "min_signal_fitness": min_fitness,
-            "min_signal_trades": min_trades,
-            "min_signal_win_rate": min_win_rate,
-            "total_arena_pnl": sum(a.total_pnl for a in active),
-            "total_backtest_pnl": sum(a.backtest_pnl for a in active),
-            "total_backtest_trades": sum(a.backtest_trades for a in active),
-        }
-
-    # ═══════════════════════════════════════════════════════════
-    #  V7: Champion Signal Generation (closes Arena → Live gap)
-    # ═══════════════════════════════════════════════════════════
-
-    def get_champion_signals(
-        self,
-        current_candles: Optional[Any] = None,
-        min_fitness: float = 0.15,
-        min_trades: int = 5,
-        min_win_rate: float = 0.45,
-    ) -> List[Dict]:
-        """
-        Generate live trading signals from champion/top-performing agents.
-
-        This closes the critical gap where Arena agents evolved and learned
-        but never contributed signals to the live trading pipeline.
-
-        Args:
-            current_candles: Recent candle data (at least 30 bars).
-                             If None, no signals generated.
-            min_fitness: Minimum fitness score to qualify (default 0.15)
-            min_trades: Minimum trade history to trust agent (default 5)
-            min_win_rate: Minimum realized win rate required (default 45%)
-
-        Returns:
-            List of signal dicts compatible with paper_trader pipeline:
-            [{"coin": "BTC", "side": "long", "confidence": 0.72,
-              "source": "arena_champion", "agent_id": "...", ...}]
-        """
-        candle_universe = {
-            coin: candles[-100:]
-            for coin, candles in _normalize_candle_universe(current_candles).items()
-            if len(candles) >= 30
-        }
-        if not candle_universe:
-            return []
-
-        # Get qualified agents: champions + high-performing active agents
-        qualified = [
-            a for a in self.agents.values()
-            if a.status in (AgentStatus.CHAMPION, AgentStatus.ACTIVE)
-            and a.fitness_score >= min_fitness
-            and a.total_trades >= min_trades
-            and a.win_rate >= min_win_rate
-        ]
-
-        if not qualified:
-            return []
-
-        # Sort by fitness — best agents first
-        qualified.sort(key=lambda a: a.fitness_score, reverse=True)
-
-        signals = []
-        seen_agent_sides = set()  # Avoid duplicate coin+strategy_type+side signals
-
-        for agent in qualified[:10]:  # Top 10 qualified agents
-            try:
-                best_signal = None
-                for coin, coin_candles in candle_universe.items():
-                    signal = self.backtester._agent_generate_signal(
-                        agent,
-                        coin_candles,
-                        coin_candles[-1],
-                        coin=coin,
-                    )
-                    if signal and (
-                        best_signal is None
-                        or float(signal.get("confidence", 0.0) or 0.0)
-                        > float(best_signal.get("confidence", 0.0) or 0.0)
-                    ):
-                        best_signal = signal
-
-                if not best_signal:
-                    continue
-
-                # Dedup on coin+strategy_type+side so different strategies and coins can coexist
-                sig_key = f"{best_signal['coin']}:{agent.strategy_type}:{best_signal['side']}"
-                if sig_key in seen_agent_sides:
-                    continue
-                seen_agent_sides.add(sig_key)
-
-                # Weight confidence by agent fitness and track record
-                base_conf = best_signal["confidence"]
-                fitness_mult = min(1.0 + agent.fitness_score, 1.3)
-                adjusted_conf = min(base_conf * fitness_mult, 0.95)
-                failure_cases = list(best_signal.get("failure_cases") or [])
-                validation_passed = bool(best_signal.get("validation_passed")) and len(failure_cases) >= 3
-                if (
-                    bool(getattr(config, "ARENA_REQUIRE_CONTRARIAN_VALIDATION", True))
-                    and adjusted_conf >= float(getattr(config, "ARENA_HIGH_CONFIDENCE_THRESHOLD", 0.70))
-                    and not validation_passed
-                ):
-                    adjusted_conf = min(
-                        adjusted_conf,
-                        float(getattr(config, "ARENA_UNVALIDATED_CONFIDENCE_CAP", 0.64)),
-                    )
-
-                signals.append({
-                    "coin": best_signal["coin"],
-                    "side": best_signal["side"],
-                    "confidence": round(adjusted_conf, 3),
-                    "source": "arena_champion",
-                    "strategy_type": agent.strategy_type,
-                    "agent_id": agent.agent_id,
-                    "evidence_rule_inputs": dict(agent.params),
-                    "agent_name": agent.name,
-                    "agent_fitness": round(agent.fitness_score, 4),
-                    "agent_elo": round(agent.elo_rating, 0),
-                    "agent_trades": agent.total_trades,
-                    "agent_win_rate": round(agent.win_rate, 3),
-                    "agent_sharpe": round(agent.sharpe_ratio, 3),
-                    "price": best_signal["price"],
-                    "atr_pct": best_signal.get("atr_pct", 0.02),
-                    "failure_cases": failure_cases,
-                    "invalidation_price": best_signal.get("invalidation_price"),
-                    "validation_warnings": list(best_signal.get("validation_warnings") or []),
-                    "validation_passed": validation_passed,
-                })
-
-            except Exception as e:
-                logger.debug(f"Champion signal error for {agent.name}: {e}")
-
-        if signals:
-            logger.info(
-                "Arena champions generated %d live signals across %d coin(s) from %d qualified agents",
-                len(signals),
-                len(candle_universe),
-                len(qualified),
-            )
-
-        return signals

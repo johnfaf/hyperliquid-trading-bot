@@ -74,7 +74,6 @@ def _make_container(forecaster=None):
     """Build a minimal duck-typed container the reporting cycle reads."""
     return SimpleNamespace(
         predictive_forecaster=forecaster,
-        shadow_tracker=None,
         cross_venue_hedger=None,
         reporter=None,
         paper_trader=None,

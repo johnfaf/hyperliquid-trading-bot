@@ -105,7 +105,7 @@ page the same.
 
 ## Past results
 
-The bot judges a source (a kind of strategy, a copied wallet, options traders, an arena agent) by the money its last
+The bot judges a source (a kind of strategy, a copied wallet, options traders) by the money its last
 200 finished trades made, after costs, and only when there are enough of them:
 
 | Finished trades | What the source may do |
@@ -176,7 +176,7 @@ So after 30 finished trades of a kind it would have refused half of all ideas, a
 although they did as well as the rest.
 
 **Paper trades pay the real spread now.** The paper account made the price 0.01% to 0.05% worse in every coin, although
-that is not enough in four of five, and trades of copied wallets, options and the arena were booked at the middle price.
+that is not enough in four of five, and trades of copied wallets, options and the Arena were booked at the middle price.
 Their earlier results look better than they were.
 
 ## Limits

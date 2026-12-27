@@ -21,14 +21,12 @@ logger.addHandler(logging.NullHandler())
 def _warmup_regime_coins() -> list:
     """Coins to warm up regime predictions for.
 
-    Explicit ``XGBOOST_REGIME_WARMUP_COINS`` env list wins; otherwise fall
-    back to the arena universe (BTC/ETH/SOL).  De-duped and capped so a fat
-    env list can't balloon per-cycle external API calls.
+    De-duped and capped so a fat ``XGBOOST_REGIME_WARMUP_COINS`` list can't
+    balloon per-cycle external API calls.
     """
     import config as _cfg
 
-    raw = str(getattr(_cfg, "XGBOOST_REGIME_WARMUP_COINS", "") or "").strip()
-    coins = exchange_coins(raw.split(",") if raw else getattr(_cfg, "ARENA_COIN_UNIVERSE", ["BTC", "ETH", "SOL"]))
+    coins = exchange_coins(_cfg.XGBOOST_REGIME_WARMUP_COINS.split(","))
     cap = max(1, int(getattr(_cfg, "XGBOOST_REGIME_WARMUP_MAX_COINS", 5) or 5))
     return list(dict.fromkeys(coins))[:cap]
 
@@ -108,29 +106,7 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
     logger.info("Module Status:")
     _log_module_stats(container)
 
-    # ── Shadow tracker + hedger stats ──
-    try:
-        if container.shadow_tracker:
-            shadow_summary = container.shadow_tracker.get_summary(days=30)
-            logger.info(
-                "  ShadowTracker: %d trades, PnL=$%.2f, win_rate=%s, best_source=%s",
-                shadow_summary["total_trades"], shadow_summary["total_pnl"],
-                f"{shadow_summary['avg_win_rate']:.0%}",
-                shadow_summary.get("best_source", "N/A"),
-            )
-            if (
-                int(shadow_summary.get("total_trades", 0) or 0) >= 30
-                and float(shadow_summary.get("total_pnl", 0.0) or 0.0) < 0
-                and float(shadow_summary.get("avg_win_rate", 0.0) or 0.0) < 0.45
-            ):
-                logger.warning(
-                    "  ShadowTracker degraded: negative 30d shadow edge "
-                    "(PnL=$%.2f, WR=%.0f%%). Review/pause weak copy sources.",
-                    float(shadow_summary.get("total_pnl", 0.0) or 0.0),
-                    float(shadow_summary.get("avg_win_rate", 0.0) or 0.0) * 100,
-                )
-    except Exception:
-        pass
+    # ── Hedger stats ──
     try:
         if container.cross_venue_hedger:
             hedge_stats = container.cross_venue_hedger.get_stats()

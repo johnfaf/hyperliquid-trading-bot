@@ -48,7 +48,7 @@ _order_cancel_lock = threading.Lock()
 # P0-1 (audit): independent watchdog thread.  The legacy design only checked
 # the kill-switch file at fast-cycle boundaries and inside
 # ``_sleep_with_kill_switch_checks`` — which meant a long trading cycle
-# (scoring + options + arena + API calls) could run for minutes after the
+# (scoring + options + API calls) could run for minutes after the
 # operator dropped the file, with resting orders still live.  The watchdog
 # runs at its own 1s cadence regardless of what the main loop is doing.
 _watchdog_thread: threading.Thread | None = None

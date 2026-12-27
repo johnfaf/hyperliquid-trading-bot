@@ -1,6 +1,6 @@
 # Strategy check
 
-One simulator prices every candle strategy, arena agent and parameter sweep, and one
+One simulator prices every candle strategy and parameter sweep, and one
 command says whether a strategy has an edge worth trading. A pass is a reason to start
 a small paper trial. It is never permission to trade live.
 
@@ -17,9 +17,9 @@ python -m scripts.strategy_check download --from 2024-01 --to 2026-11
 python -m scripts.strategy_check run --strategies volume_breakout --timeframe 4h --stop 0.04 --target 0.08 --trail 0.03 --holdout 2025-12-24
 ```
 
-`--strategies` takes candle strategy names, `all`, arena agents as `agent:breakout`, or
-`agents`. Agents use their own sizing, exits and risk policy; run them on `1h`, the
-timeframe the bot uses. `crash_buyer` has its own rule and size too. `--json report.json`
+`--strategies` takes candle strategy names, `all`, the rules of the former Arena as
+`agent:breakout`, or `agents`. These use their own sizing, exits and risk policy; run them
+on `1h`, the timeframe the bot used. `crash_buyer` has its own rule and size too. `--json report.json`
 saves the full numbers.
 
 ## What it takes to pass
@@ -50,9 +50,6 @@ because of it, it no longer counts as unseen, and you need newer data.
 | Costs | 4.5 bp taker fee and 3 bp slippage per side. A run at double costs is shown too |
 | Funding | Signed: with a positive rate longs pay and shorts receive |
 | Account | One account for all coins, with position and exposure limits |
-
-The arena charges `PAPER_TRADING_SLIPPAGE_MAX_BPS` (5 bp) and has no funding history, so it
-assumes 1 bp per 8 hours against both longs and shorts.
 
 ## First results (25 December 2026)
 
@@ -88,6 +85,31 @@ So its own test cannot tell skill from chance. What it did see is what the crash
 hours ahead, held for just that time, earned +0.79% after costs within a day of a crash (+0.28% to +1.29%), and +0.03%
 at all other times (-0.19% to +0.24%). It was taken out together with the price store that only it used. Filling that
 store kept the main loop waiting for minutes in every round, so that stops were checked late.
+
+## The Arena and the learned trade size (27 December 2026)
+
+In the Arena ten built-in strategies competed on the last 30 days of prices, and those that had earned money there
+could trade on paper. Its own rules, repeated for 14 coins from January 2020 to November 2026 with 4.5 bp fee and 5 bp
+slippage per side:
+
+- **All 810,790 trades together lost 0.20% each after costs.** Each of the ten strategies lost money in every single
+  year, from -0.17% per trade (`momentum_short`) to -0.28% (`mean_reversion`).
+- **Having earned money lately is no reason to trade.** The idea of the Arena was to pick the winners. Its picks did worse:
+
+| What the strategy did with the coin before | Its trades on the next day, after costs |
+|---|---|
+| Made money in the last 12 days | -0.29% (-0.34% to -0.24%) |
+| Lost money in the last 12 days | -0.18% (-0.20% to -0.17%) |
+| Made money in the last 30 days | -0.30% |
+| Lost money in the last 30 days | -0.19% |
+
+- **Three of the ten were not what their name said.** `contrarian` was a copy of `mean_reversion`, `funding_arb` compared
+  two averages and never looked at funding, and `lstm_direction` without its neural network was a vote of simple signs.
+
+The bot also had a trade size that learned from finished trades. Trained four times on the same 100 trades it gave
+four different answers, from a quarter of the normal size to double, and it already changed paper trades although its
+switch said that it only watched. Both were taken out, together with PyTorch, which only they used. That makes the
+bot about 700 MB smaller. The ten rules stay in `src/signals/alpha_arena.py` for this check and for older studies.
 
 ## Limits
 

@@ -203,16 +203,17 @@ def test_a_bot_that_has_just_started_can_be_looked_at(client, page):
 # ── Status ───────────────────────────────────────────────────────
 
 def test_every_part_tells_how_it_is_doing(client):
-    running("arena", qualified_signal_agents=0, total_agents=10)
-    running("alpha_arena")
+    running("whale_scanner", scan_count=0)
+    running("position_monitor", followed_wallets=0, exits_only_wallets=0)
     running("llm_filter", SubsystemState.FAILED, "It did not start: no key")
     running("polymarket", SubsystemState.DISABLED, "POLYMARKET_ENABLED is false.")
-    assert row("Arena") | {"what": ""} == {
-        "name": "Arena", "what": "", "state": parts.WAITING, "ideas": 0, "trades": 0, "refused": None,
-        "now": "None of the 10 has earned enough on past prices to trade."}
+    assert row("Large trades") | {"what": ""} == {
+        "name": "Large trades", "what": "", "state": parts.WAITING, "ideas": 0, "trades": 0, "refused": None,
+        "now": "It has not looked yet."}
+    assert row("Wallet feed")["state"] == parts.WAITING and "The copy scan itself looks" in row("Wallet feed")["now"]
     assert row("Second look")["state"] == parts.BROKEN and row("Second look")["now"] == "It did not start: no key"
     assert row("Polymarket odds")["state"] == parts.OFF
-    assert row("Large trades")["now"] == "It is not started in this mode."
+    assert row("Options traders")["now"] == "It is not started in this mode."
     text = client.get("/running").text
     assert "It did not start: no key" in text and "The server has sent no status" in text
 

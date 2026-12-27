@@ -80,22 +80,18 @@ class PaperTrader:
                  agent_scorer: Optional[AgentScorer] = None,
                  feature_engine: Optional[FeatureEngine] = None,
                  kelly_sizer: Optional[KellySizer] = None,
-                 rl_sizer: Optional[object] = None,
                  trade_memory: Optional[TradeMemory] = None,
                  calibration: Optional[CalibrationTracker] = None,
                  llm_filter: Optional[LLMFilter] = None,
-                 risk_policy_engine: Optional[RiskPolicyEngine] = None,
-                 shadow_tracker: Optional[object] = None):
+                 risk_policy_engine: Optional[RiskPolicyEngine] = None):
         self.firewall = firewall
         self.agent_scorer = agent_scorer
         self.feature_engine = feature_engine
         self.kelly_sizer = kelly_sizer
-        self.rl_sizer = rl_sizer
         self.trade_memory = trade_memory
         self.calibration = calibration
         self.llm_filter = llm_filter
         self.risk_policy_engine = risk_policy_engine
-        self.shadow_tracker = shadow_tracker
         self.rotation_manager = PortfolioRotationManager()
         self._closed_events: List[Dict] = []
         self._ensure_account()
@@ -527,27 +523,6 @@ class PaperTrader:
             "strategy_type": strategy_type or "unknown",
         }
 
-    @staticmethod
-    def _drawdown_from_initial_balance(account_balance: float) -> float:
-        baseline = max(float(getattr(config, "PAPER_TRADING_INITIAL_BALANCE", 10_000.0)), 1.0)
-        return max(0.0, (baseline - max(float(account_balance), 0.0)) / baseline)
-
-    @staticmethod
-    def _resolve_signal_volatility(signal: Dict, regime_data: Optional[Dict]) -> float:
-        features = dict(signal.get("features") or {})
-        if "volatility" in features:
-            try:
-                return max(float(features["volatility"]), 0.0)
-            except (TypeError, ValueError):
-                pass
-        if regime_data:
-            per_coin = dict(regime_data.get("per_coin", {}).get(signal.get("coin"), {}) or {})
-            try:
-                return max(float(per_coin.get("atr_pct", 0.02) or 0.02), 0.0)
-            except (TypeError, ValueError):
-                pass
-        return 0.02
-
     def _final_executable_score(
         self,
         trade_signal: TradeSignal,
@@ -579,39 +554,6 @@ class PaperTrader:
         if self.agent_scorer:
             return self.agent_scorer.get_source_key(trade_signal)
         return self._resolve_source_context(sig, {}).get("source_key", "strategy")
-
-    def _get_position_sizing(
-        self,
-        strategy_key: str,
-        account_balance: float,
-        signal_confidence: float,
-        signal: Optional[Dict] = None,
-        regime_data: Optional[Dict] = None,
-    ):
-        if self.rl_sizer:
-            regime = "unknown"
-            if regime_data:
-                per_coin = dict(regime_data.get("per_coin", {}).get((signal or {}).get("coin"), {}) or {})
-                regime = str(
-                    per_coin.get("regime")
-                    or regime_data.get("overall_regime")
-                    or "unknown"
-                )
-            return self.rl_sizer.get_sizing(
-                strategy_key=strategy_key,
-                account_balance=account_balance,
-                signal_confidence=signal_confidence,
-                regime=regime,
-                recent_volatility=self._resolve_signal_volatility(signal or {}, regime_data),
-                drawdown_from_peak=self._drawdown_from_initial_balance(account_balance),
-            )
-        if self.kelly_sizer:
-            return self.kelly_sizer.get_sizing(
-                strategy_key=strategy_key,
-                account_balance=account_balance,
-                signal_confidence=signal_confidence,
-            )
-        return None
 
     def execute_strategy_signals(self, strategies: List[Dict], exchange_agg=None,
                                   options_scanner=None,
@@ -995,24 +937,19 @@ class PaperTrader:
                     except Exception as e:
                         logger.debug(f"LLM filter error: {e}")
 
-                # Dynamic position sizing — RL-adjusted Kelly when available
-                if self.kelly_sizer or self.rl_sizer:
+                if self.kelly_sizer:
                     try:
-                        sizing = self._get_position_sizing(
+                        sizing = self.kelly_sizer.get_sizing(
                             strategy_key=self._books(trade_signal, sig),
                             account_balance=account["balance"],
                             signal_confidence=trade_signal.confidence,
-                            signal=sig,
-                            regime_data=regime_data,
                         )
-                        if sizing:
-                            trade_signal.position_pct = sizing.position_pct
-                            if getattr(sizing, "has_edge", False):
-                                logger.debug(
-                                    f"Sizing [{sig.get('strategy_type')}]: {sizing.position_pct:.1%} "
-                                    f"(WR={getattr(sizing, 'win_rate', 0):.0%}, "
-                                    f"R:R={getattr(sizing, 'reward_risk_ratio', 0):.2f})"
-                                )
+                        trade_signal.position_pct = sizing.position_pct
+                        if sizing.has_edge:
+                            logger.debug(
+                                f"Sizing [{sig.get('strategy_type')}]: {sizing.position_pct:.1%} "
+                                f"(WR={sizing.win_rate:.0%}, R:R={sizing.reward_risk_ratio:.2f})"
+                            )
                     except Exception as e:
                         logger.debug(f"Dynamic sizing error: {e}")
                 if one_try:
@@ -1946,32 +1883,6 @@ class PaperTrader:
                     "(coin=%s trade=%s): %s",
                     trade.get("coin"), trade.get("id"), e,
                 )
-
-        if self.shadow_tracker:
-            try:
-                self.shadow_tracker.record_trade(
-                    {
-                        "signal_source": source_key,
-                        "coin": trade["coin"],
-                        "side": trade["side"],
-                        "entry_price": trade["entry_price"],
-                        "exit_price": slipped_exit,
-                        "size": trade["size"],
-                        "entry_ts": trade.get("opened_at") or None,
-                        "exit_ts": clock_provider.utc_now().isoformat(),
-                        "pnl": pnl,
-                        "pnl_pct": return_pct * 100,
-                        "regime_at_entry": trade_meta.get("regime") or None,
-                        "confidence": trade_meta.get("confidence", 0),
-                        "metadata": {
-                            "strategy_type": strategy_type,
-                            "source": source_ctx["source"],
-                            "signal_id": signal_id,
-                        },
-                    }
-                )
-            except Exception as e:
-                logger.debug(f"Shadow tracker outcome error: {e}")
 
         closed_event = {
             "trade_id": trade["id"],
