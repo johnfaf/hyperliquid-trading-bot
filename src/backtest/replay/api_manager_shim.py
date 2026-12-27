@@ -343,6 +343,7 @@ _HANDLERS = {
     "l2Book": ReplayAPIManager._handle_l2_book,
     "fundingHistory": ReplayAPIManager._handle_funding_history,
     "userFills": ReplayAPIManager._handle_user_fills,
+    "userFillsByTime": ReplayAPIManager._handle_user_fills,
     "clearinghouseState": ReplayAPIManager._handle_clearinghouse_state,
     "userState": ReplayAPIManager._handle_user_state,
     "recentTrades": ReplayAPIManager._handle_recent_trades,
@@ -387,7 +388,8 @@ class _NullWebSocket:
 
 
 class _NullBucket:
-    def acquire(self, priority: Any = None, timeout: float = 60.0) -> bool: return True
+    def acquire(self, priority: Any = None, timeout: float = 60.0, points: int = 2) -> bool: return True
+    def spend(self, points: int) -> None: return None
     def report_429(self) -> None: return None
     def report_success(self) -> None: return None
     def get_stats(self) -> Dict[str, Any]: return {"mode": "replay-disabled"}

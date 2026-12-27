@@ -83,7 +83,7 @@ def _fetch_arena_candle_universe():
                     "endTime": end_ms,
                 },
             }
-            raw = manager.post(payload=payload, priority=Priority.LOW, timeout=15)
+            raw = manager.post(payload=payload, priority=Priority.NORMAL, timeout=15)
             if not isinstance(raw, list) or len(raw) < 50:
                 continue
             candle_map[coin] = [

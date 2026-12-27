@@ -170,6 +170,12 @@ def _prices(bot, facts):
     return LIMITED, "The live feed is silent, so prices are asked for one at a time."
 
 
+def _requests(bot, facts):
+    seen = get_manager().get_stats()["bucket"]
+    text = f"Used {seen['used_last_minute']:,} of 1,200 points in the last minute. Refused {many(seen['refused'], 'time')} since the start."
+    return LIMITED if seen["consecutive_429s"] else ON, text
+
+
 def _other_exchanges(bot, facts):
     seen = facts["feeds"].get("exchange_aggregator", {})
     state = {"UP": ON, "DEGRADED": LIMITED, "DOWN": BROKEN}.get(seen.get("state"), WAITING)
@@ -289,6 +295,7 @@ def _database(bot, facts):
 
 HELPERS = (
     ("Prices", "Live prices of Hyperliquid, for every decision.", None, _prices),
+    ("Requests to Hyperliquid", "The exchange refuses who asks for too much in a minute.", None, _requests),
     ("Prices of other exchanges", "Confirm a move, and fill in for missing prices.", None, _other_exchanges),
     ("Safety rules", "Judge every idea before it may trade.", "decision_firewall", _rules),
     ("Second look", "Compares an idea with the open trades and the past.", "llm_filter", _second_look),

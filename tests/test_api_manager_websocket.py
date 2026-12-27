@@ -80,7 +80,7 @@ def test_candle_snapshot_server_errors_open_request_type_cooldown(monkeypatch):
     monkeypatch.setattr(
         mgr.bucket,
         "acquire",
-        lambda priority, timeout=30: acquire_calls.append((priority, timeout)) or True,
+        lambda priority, timeout=30, points=2: acquire_calls.append((priority, timeout)) or True,
     )
 
     def fake_do_request(*args, **kwargs):
@@ -118,7 +118,7 @@ def test_candle_snapshot_server_errors_fail_fast_without_retry_sleep(monkeypatch
         status_code = 500
         text = "boom"
 
-    monkeypatch.setattr(mgr.bucket, "acquire", lambda priority, timeout=30: True)
+    monkeypatch.setattr(mgr.bucket, "acquire", lambda priority, timeout=30, points=2: True)
     monkeypatch.setattr(
         api_manager.requests,
         "post",
@@ -143,7 +143,7 @@ def test_candle_snapshot_server_errors_fail_fast_without_retry_sleep(monkeypatch
 
 def test_candle_snapshot_success_resets_request_type_failure_streak(monkeypatch):
     mgr = api_manager.APIManager()
-    monkeypatch.setattr(mgr.bucket, "acquire", lambda priority, timeout=30: True)
+    monkeypatch.setattr(mgr.bucket, "acquire", lambda priority, timeout=30, points=2: True)
 
     threshold = api_manager.REQUEST_TYPE_FAILURE_THRESHOLDS.get("candleSnapshot", 1)
     # Build response list: one success, then threshold failures to trigger cooldown
@@ -176,7 +176,7 @@ def test_rate_limit_backoff_is_longer_than_server_error_backoff(monkeypatch):
         status_code = 500
         text = "boom"
 
-    monkeypatch.setattr(mgr.bucket, "acquire", lambda priority, timeout=30: True)
+    monkeypatch.setattr(mgr.bucket, "acquire", lambda priority, timeout=30, points=2: True)
     monkeypatch.setattr(api_manager.time, "sleep", lambda seconds: sleeps.append(seconds))
 
     monkeypatch.setattr(api_manager.requests, "post", lambda *args, **kwargs: _Response429())

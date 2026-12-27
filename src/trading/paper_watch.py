@@ -10,6 +10,7 @@ import time
 import requests
 
 from src.core import clock_provider
+from src.core.api_manager import get_manager, request_points
 from src.trading.paper_risk import PaperEntryBlocked
 
 LOG = logging.getLogger(__name__)
@@ -21,6 +22,7 @@ URL = "https://api.hyperliquid.xyz/info"
 
 
 def public(payload):
+    get_manager().bucket.spend(request_points(payload["type"]))     # It waits for nobody, but the others make room.
     with requests.Session() as client:
         client.trust_env = False
         response = client.post(URL, json=payload, timeout=(1, 2), allow_redirects=False)

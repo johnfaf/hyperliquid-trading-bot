@@ -12,7 +12,7 @@ import math
 import os
 import re
 import sys
-from typing import Optional, Any
+from typing import Any, Dict, List, Optional
 import requests
 
 
@@ -312,23 +312,29 @@ def get_user_state(address: str, *, force_fresh: bool = False):
     }
 
 
-def get_user_fills(address: str, start_time: Optional[int] = None):
-    """
-    Get a trader's recent fills (executed trades).
-    start_time is in milliseconds epoch.
+FILLS_PER_PAGE = 2000
+
+
+def get_user_fills(address: str, start_time: Optional[int] = None, most: int = 10_000) -> Optional[List[Dict]]:
+    """A wallet's trades, oldest first, or None if the exchange did not answer.  An order filled in parts is one trade.
+
+    Without ``start_time`` (milliseconds) its last 2,000.  With it every one since then, and no further page once there
+    are more than ``most``: "userFills" ignores a start time, so that needs the other request.
     """
     if not _is_valid_eth_address(address):
         return []
-    payload = {"type": "userFills", "user": address.strip()}
-    if start_time:
-        payload["startTime"] = start_time
-    # LOW priority: historical fill downloads should yield to live trading/monitoring
-    data = _post(payload, priority=Priority.LOW)
-    if not data:
-        return []
-    if not isinstance(data, list):
-        logger.warning("get_user_fills: unexpected payload type %s", type(data).__name__)
-        return []
+    request = {"type": "userFillsByTime" if start_time else "userFills", "user": address.strip(), "aggregateByTime": True}
+    data = []
+    while True:
+        # LOW priority: a wallet's history yields to prices and open positions
+        page = _post({**request, "startTime": int(start_time)} if start_time else request, priority=Priority.LOW)
+        if not isinstance(page, list):
+            logger.warning("No trades of %s: the exchange did not answer", address[:10])
+            return None
+        data.extend(page)
+        if not start_time or len(page) < FILLS_PER_PAGE or len(data) > most:
+            break
+        start_time = max(_safe_int(row.get("time")) for row in page) + 1
 
     fills = []
     for fill in data:
@@ -350,7 +356,7 @@ def get_user_fills(address: str, start_time: Optional[int] = None):
             "oid": _safe_int(fill.get("oid", 0)),
             "crossed": fill.get("crossed", False),
         })
-    return fills
+    return sorted(fills, key=lambda fill: fill["time"])
 
 
 # --- Leaderboard -------------------------------------------------
@@ -363,25 +369,17 @@ def get_leaderboard():
     Note: The info endpoint's {"type": "leaderboard"} returns 422 BAD_PAYLOAD
     on newer API versions, so we try the stats endpoint first.
     """
-    # Method 1: Stats data endpoint (used by the frontend - most reliable)
-    # Note: this is a different domain from the HL info API so the bucket
-    # token was previously wasted. We still acquire a token to self-throttle
-    # the bot's overall outbound request rate.
+    # Method 1: Stats data endpoint (used by the frontend - most reliable).  It does not count towards the limit.
     try:
-        mgr = get_manager()
-        if not mgr.bucket.acquire(priority=Priority.LOW, timeout=10):
-            logger.debug("Leaderboard: couldn't acquire token for stats endpoint")
-        else:
-            resp = requests.get(
-                "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard",
-                timeout=30,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                logger.info(f"Leaderboard from stats endpoint: type={type(data).__name__}")
-                return data
-            else:
-                logger.debug(f"Stats leaderboard returned {resp.status_code}")
+        resp = requests.get(
+            "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard",
+            timeout=30,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            logger.info(f"Leaderboard from stats endpoint: type={type(data).__name__}")
+            return data
+        logger.warning(f"Stats leaderboard returned {resp.status_code}")
     except Exception as e:
         logger.warning(f"Stats leaderboard failed: {e}")
 
@@ -416,7 +414,7 @@ def get_candles(coin: str, interval: str = "1h", start_time: Optional[int] = Non
         payload["req"]["startTime"] = start_time
     if end_time:
         payload["req"]["endTime"] = end_time
-    return _post(payload, priority=Priority.LOW) or []
+    return _post(payload, priority=Priority.NORMAL) or []        # A decision waits for these
 
 
 def get_recent_trades(coin: str):

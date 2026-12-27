@@ -5,7 +5,7 @@ Solves the "thundering herd" problem: every module was independently
 hitting the Hyperliquid REST API, causing 429 storms.
 
 This module provides:
-1. Token Bucket Rate Limiter — proactive, not reactive
+1. Rate limiter — counts what each request costs, and waits before the limit is reached
 2. TTL Cache — deduplicates identical requests within a time window
 3. Jittered Exponential Backoff — prevents synchronized retry bursts
 4. WebSocket feed — real-time price/trade/L2 data without REST polling
@@ -60,36 +60,50 @@ class Priority(IntEnum):
     LOW = 3         # Analytics, logging, non-urgent data
 
 
-# ─── Token Bucket Rate Limiter ───────────────────────────────────
+# ─── Rate limiter ────────────────────────────────────────────────
+# Hyperliquid gives each internet address 1,200 points a minute, not 1,200 requests (its page "Rate limits and user
+# limits").  Prices and positions cost 2 points, everything else 20, and a long answer costs more.
+CHEAP_REQUESTS = {"l2Book", "allMids", "clearinghouseState", "orderStatus", "spotClearinghouseState", "exchangeStatus"}
+ROWS_PER_POINT = {"candleSnapshot": 60, **dict.fromkeys(
+    ("recentTrades", "userFills", "userFillsByTime", "historicalOrders", "fundingHistory", "userFunding"), 20)}
+
+
+def request_points(req_type: str) -> int:
+    return 1 if req_type == "exchange" else 2 if req_type in CHEAP_REQUESTS else 60 if req_type == "userRole" else 20
+
+
+def answer_points(req_type: str, answer: Any) -> int:
+    rows = ROWS_PER_POINT.get(req_type)
+    return -(-len(answer) // rows) if rows and isinstance(answer, list) else 0
+
+
 class TokenBucket:
-    """
-    Proactive rate limiter using the token bucket algorithm.
-    Instead of reacting to 429s, we prevent them.
+    """Keeps the bot below the exchange's limit, so that it need not be refused.
 
-    Hyperliquid limit: ~1200 requests/minute = 20/second.
-    We target 15/second to leave headroom.
+    200 points at once and 15 a second are at most 1,100 in any minute.  The rest is for whatever else on the same
+    server asks the exchange, such as the crash buyers.
     """
 
-    def __init__(self, rate: float = 15.0, capacity: int = 30):
-        """
-        rate: tokens added per second (sustained throughput)
-        capacity: max burst size (bucket depth)
-        """
+    # Points that a request leaves for more urgent ones, so that a wallet search never holds up a price.
+    SPARE = {Priority.NORMAL: 40, Priority.LOW: 100}
+
+    def __init__(self, rate: float = 15.0, capacity: int = 200):
         self.rate = rate
         self.capacity = capacity
         self._tokens = float(capacity)
         self._last_refill = time.monotonic()
         self._lock = threading.Lock()
+        self._spent: deque = deque()       # (when, points) of the last minute
+        self.refused = 0
 
         # Adaptive: slow down when we see 429s
         self._penalty_until = 0.0
         self._consecutive_429s = 0
 
-    def acquire(self, priority: Priority = Priority.NORMAL, timeout: float = 60.0) -> bool:
-        """
-        Block until a token is available, or timeout.
-        Higher priority requests get served faster.
-        Returns True if acquired, False on timeout.
+    def acquire(self, priority: Priority = Priority.NORMAL, timeout: float = 60.0, points: int = 2) -> bool:
+        """Wait until so many points are free.  False if that takes longer than ``timeout``.
+
+        A critical request, such as an order, never waits: it may use what is kept for others.
         """
         deadline = time.monotonic() + timeout
 
@@ -100,22 +114,39 @@ class TokenBucket:
             penalty_wait *= (1 + priority * 0.3)
             time.sleep(min(penalty_wait, timeout))
 
-        while time.monotonic() < deadline:
+        needed = float("-inf") if priority == Priority.CRITICAL else points + self.SPARE.get(priority, 0)
+        while True:
             with self._lock:
                 self._refill()
-                if self._tokens >= 1:
-                    self._tokens -= 1
+                if self._tokens >= needed:
+                    self._take(points)
                     return True
-
+            if time.monotonic() >= deadline:
+                logger.warning(f"No room for another request within {timeout}s (priority={priority.name})")
+                return False
             # Wait a bit before retrying, with small jitter
             time.sleep(0.05 + random.uniform(0, 0.02))
 
-        logger.warning(f"Token bucket timeout after {timeout}s (priority={priority.name})")
-        return False
+    def spend(self, points: int) -> None:
+        """Count points that are gone already: a long answer, a repeated request, a request that waits for nobody."""
+        with self._lock:
+            self._refill()
+            self._take(points)
+
+    def _take(self, points: int) -> None:
+        self._tokens = max(-float(self.capacity), self._tokens - points)
+        self._spent.append((time.monotonic(), points))
+
+    def _used(self) -> int:
+        now = time.monotonic()
+        while self._spent and now - self._spent[0][0] > 60:
+            self._spent.popleft()
+        return sum(points for _, points in self._spent)
 
     def report_429(self):
         """Called when we receive a 429 — adaptively reduce throughput."""
         with self._lock:
+            self.refused += 1
             self._consecutive_429s += 1
             # Escalating penalty: 5s base + 3s per consecutive 429
             penalty = min(5 + self._consecutive_429s * 3, 60)
@@ -148,6 +179,8 @@ class TokenBucket:
         with self._lock:
             return {
                 "tokens_available": round(self._tokens, 1),
+                "used_last_minute": self._used(),
+                "refused": self.refused,
                 "rate": self.rate,
                 "capacity": self.capacity,
                 "consecutive_429s": self._consecutive_429s,
@@ -252,7 +285,7 @@ REQUEST_PRIORITIES = {
     "l2Book": Priority.NORMAL,
     "leaderboard": Priority.LOW,
     "meta": Priority.LOW,
-    "candleSnapshot": Priority.LOW,
+    "candleSnapshot": Priority.NORMAL,
     "fundingHistory": Priority.LOW,
     "recentTrades": Priority.NORMAL,
 }
@@ -673,7 +706,7 @@ class APIManager:
     """
 
     def __init__(self):
-        self.bucket = TokenBucket(rate=15.0, capacity=30)
+        self.bucket = TokenBucket()
         self.cache = TTLCache(default_ttl=2.0, max_size=500)
         self.ws = HyperliquidWebSocket()
 
@@ -705,6 +738,9 @@ class APIManager:
         # can coalesce repeated failures instead of spamming the log.
         self._req_type_last_warn_at: Dict[str, float] = {}
         self._req_type_suppressed_warns: Dict[str, int] = {}
+
+    # Seconds that a request waits for its turn.
+    _PATIENCE_S = {Priority.CRITICAL: 10, Priority.HIGH: 30, Priority.NORMAL: 60, Priority.LOW: 180}
 
     # Failure kinds that genuinely indicate the exchange is struggling.
     # client_error (4xx) and auth_error do NOT count — they're caller bugs.
@@ -883,8 +919,8 @@ class APIManager:
         if self._is_req_type_cooling_down(req_type, now) and priority > Priority.HIGH:
             return None
 
-        # Acquire token from bucket
-        if not self.bucket.acquire(priority=priority, timeout=30):
+        # What can wait waits longer: a hundred candle requests at once take more than two minutes.
+        if not self.bucket.acquire(priority=priority, timeout=self._PATIENCE_S[priority], points=request_points(req_type)):
             logger.warning(f"Rate limiter timeout for {req_type} (priority={priority.name})")
             return None
 
@@ -954,6 +990,8 @@ class APIManager:
         failure_kind: Optional[str] = None
 
         for attempt in range(retries):
+            if attempt:
+                self.bucket.spend(request_points(req_type))
             try:
                 resp = requests.post(
                     endpoint_url,
@@ -1048,7 +1086,9 @@ class APIManager:
 
                 resp.raise_for_status()
                 self.bucket.report_success()
-                return resp.json(), None
+                answer = resp.json()
+                self.bucket.spend(answer_points(req_type, answer))
+                return answer, None
 
             except requests.exceptions.Timeout:
                 if raise_on_timeout:
