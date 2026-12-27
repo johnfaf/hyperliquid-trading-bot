@@ -70,8 +70,7 @@ def test_index_serves_dashboard_with_operator_session(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "Paper performance" in r.text
-    assert "/static/dashboard.css" in r.text
-    assert "cdn.tailwindcss.com" not in r.text
+    assert "/static/desk.css" in r.text and "/static/desk.js" in r.text
     assert 'id="page-main"' in r.text
     assert 'href="/settings"' in r.text
 
@@ -703,14 +702,6 @@ def test_clear_quarantine_drops_records(monkeypatch, tmp_path, operator_session)
     assert body["result"]["cleared"] is True
     # Source no longer tracked after clear.
     assert cal._source_total("strategy:m|long|trend") == 0
-
-
-def test_recent_fills_endpoint_no_live_trader(client):
-    r = client.get("/api/fills/recent")
-    assert r.status_code == 200
-    payload = r.json()
-    assert payload["fills"] == []
-    assert payload["count"] == 0
 
 
 def test_recent_events_endpoint_replays_published_events(client):

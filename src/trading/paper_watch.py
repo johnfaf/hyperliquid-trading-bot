@@ -47,9 +47,12 @@ class PaperWatch:
         self.last_success = None
         self.lock = threading.Lock()
 
+    def fresh(self):
+        return self.last is not None and 0 <= time.monotonic() - self.last <= STALE
+
     def require(self, positions=()):
         with self.lock:
-            if self.last is None or not 0 <= time.monotonic() - self.last <= STALE:
+            if not self.fresh():
                 raise PaperEntryBlocked("watch_stale", "Independent paper price checks are stale")
             if any(row["id"] not in self.covered for row in positions):
                 raise PaperEntryBlocked("watch_uncovered", "Waiting for a fresh check of every position")
@@ -84,7 +87,6 @@ class PaperWatch:
                 self.checks += 1
         except Exception:
             with self.lock:
-                self.last = None
                 self.failures += 1
             raise
 
@@ -99,11 +101,12 @@ class PaperWatch:
                     try:
                         self.tick(trader, pool)
                     except Exception as exc:
-                        LOG.warning("Paper watch incomplete; entries blocked (%s)", type(exc).__name__)
+                        LOG.warning("Paper watch: this check failed (%s); no trade opens %d seconds after the last good one",
+                                    type(exc).__name__, STALE)
                     if start >= next_log:
                         try:
                             db.set_bot_state("paper_watch_status", {
-                                "at": clock_provider.iso_now(), "ok": self.last is not None,
+                                "at": clock_provider.iso_now(), "ok": self.fresh(),
                                 "checks": self.checks, "failures": self.failures,
                                 "max_gap_seconds": round(self.longest_gap, 2), "positions": len(self.covered),
                             })

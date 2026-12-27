@@ -1,11 +1,7 @@
 {% from "partials/desk_macros.html" import icon, badge, money %}
 {% set d = data %}
 {% set paper = d.paper %}
-<div id="positions-summary"
-     data-ws-refresh-on="cycle,kill_switch,calibration"
-     hx-get="/positions?fragment=summary"
-     hx-trigger="wsEvent, every 15s"
-     hx-swap="outerHTML">
+<div id="positions-summary" data-renew="/positions?fragment=summary" data-every="15" data-on="cycle,kill_switch,calibration">
   <section class="desk-kpis" aria-label="Paper account">
     <div><span>Paper account</span><strong>{{ money(paper.equity) }}</strong><small>{{ money(paper.cash) }} without the open trades</small></div>
     <div><span>Open trades</span><strong>{{ paper.trades|length if paper.available else "Unavailable" }}</strong><small>Simulated, at real prices</small></div>
@@ -29,8 +25,8 @@
   </section>
   {% if d.live_available and not d.dry_run %}
   <section class="desk-kpis" aria-label="Real orders" style="margin-top: 22px">
-    <div><span>Real positions</span><strong>{{ d.totals.count }}</strong><small>{{ money(d.totals.notional) }} in total</small></div>
-    <div><span>Their result so far</span><strong>{{ money(d.totals.unrealized_pnl, true) }}</strong><small>As the exchange reports it</small></div>
+    <div><span>Real positions</span><strong>{{ d.totals.count if d.positions_known else "Unknown" }}</strong><small>{% if d.positions_known %}{{ money(d.totals.notional) }} in total{% else %}The exchange did not answer{% endif %}</small></div>
+    <div><span>Their result so far</span><strong>{{ money(d.totals.unrealized_pnl if d.positions_known else none, true) }}</strong><small>As the exchange reports it</small></div>
     <div><span>Result today</span><strong>{{ money(d.daily.pnl, true) }}</strong><small>{% if d.daily.max_loss %}It stops at a loss of {{ money(d.daily.max_loss) }}{% endif %}</small></div>
     <div><span>Real orders</span>
       {% if d.kill_switch.operator_bypass %}<strong>Bypass</strong><small>LIVE_KILL_SWITCH_DISABLED=true</small>

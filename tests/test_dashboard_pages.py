@@ -1,5 +1,6 @@
 """The pages that say what the bot does right now: Status, Refusals, Crash Buyer, Positions, Traders, Audit and What was tested."""
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -14,7 +15,7 @@ from src.data import database as db, decision_journal, refusals, signal_log
 from src.notifications import telegram_bot
 from src.trading import crash_buyer
 from src.ui.v2 import crash_page, parts, refusal_report, state
-from src.ui.v2.app import create_app, price
+from src.ui.v2.app import _TEMPLATES_DIR, create_app, price
 from src.ui.v2.cache import invalidate
 from src.ui.v2.routers import audit, tested, traders
 from src.ui.v2.trade_review import open_book
@@ -67,6 +68,124 @@ def refuse(reason, hours_ago=1, source="strategy", trade=None):
             INSERT INTO decision_snapshots (decision_id, created_at, updated_at, coin, side, source, final_status,
                 rejection_reason, paper_trade_id) VALUES (?, ?, ?, 'BTC', 'long', ?, ?, ?, ?)
         """, (f"page{number}", at, at, source, "paper_opened" if trade else "rejected", reason, trade))
+
+
+class RealTrader:
+    """Stands in for the live trader with two real positions, one of them without a stop."""
+    dry_run, public_address = False, "0x" + "1" * 40
+    daily_pnl = daily_realized_pnl = daily_unrealized_pnl = -3.21
+    max_daily_loss = 50.0
+
+    def __init__(self):
+        self.stopped, self.silent, self.done = True, set(), []
+        self.held = [{"coin": "BTC", "size": 0.001, "side": "long", "entry_price": 86_900, "unrealized_pnl": 0.4, "leverage": 3},
+                     {"coin": "kPEPE", "size": -12_000, "side": "short", "entry_price": 0.0043, "unrealized_pnl": -1.08, "leverage": 2}]
+        self.api_manager = SimpleNamespace(post=self.ask)
+
+    def ask(self, request, **_):
+        if request["type"] in self.silent:
+            raise ConnectionError("no answer")
+        if request["type"] == "allMids":
+            return {"BTC": "87300"}
+        return [{"time": 1_798_000_000_000, "coin": "SOL", "side": "A", "sz": "0.4", "px": "131.2", "fee": "0.01", "closedPnl": "-1.32", "dir": "Close Long"},
+                {"time": 1_798_000_060_000, "coin": "ETH", "side": "B", "sz": "0.02", "px": "2890", "fee": "0.01", "closedPnl": "0.0", "dir": "Open Long"}]
+
+    def get_positions(self, force_fresh=False):
+        return None if "positions" in self.silent else list(self.held)
+
+    def get_open_orders(self):
+        return None if "orders" in self.silent else [{"coin": "BTC", "leg": "sl", "trigger_px": 85_100}]
+
+    def _classify_protective_leg(self, order):
+        return order
+
+    def get_kill_switch_state(self):
+        return {"active": self.stopped, "reason": "daily loss of $52", "status_reason": None, "operator_bypass": False}
+
+    def operator_clear_kill_switch(self, *, reason, operator):
+        self.stopped = False
+        self.done.append((reason, operator))
+        return {"cleared": True}
+
+    def cancel_entry_orders_detailed(self, coin=None):
+        return {"success": "cancel" not in self.silent}
+
+    def close_position(self, coin):
+        self.done.append(coin)
+        if "close" not in self.silent:
+            self.held = [row for row in self.held if row["coin"].upper() != coin]
+        return {"status": "ok"}
+
+
+@pytest.fixture
+def trader():
+    trader = RealTrader()
+    state.set_components(live_trader=trader)
+    return trader
+
+
+def test_the_real_positions_are_shown_with_their_stops(client, trader):
+    page = client.get("/positions").text
+    assert "daily loss of $52" in page and page.count('data-open="close-position"') == 2
+    assert page.count("No stop") == 1 and "85,100" in page and "87,300" in page and "No price" in page
+    trader.dry_run = True                       # Without real orders this part is left out
+    invalidate()
+    assert "Real positions" not in client.get("/positions").text
+
+
+def test_what_the_exchange_does_not_answer_is_never_shown_as_nothing(client, trader):
+    trader.silent = {"orders", "allMids"}
+    page = client.get("/positions").text
+    assert "No stop" not in page and page.count("<td>Unknown</td>") == 4 and page.count("No price") == 2
+    trader.silent = {"positions"}
+    invalidate()
+    page = client.get("/positions").text
+    assert "nobody knows here what is open" in page and "No real position is open" not in page
+    assert "<strong>Unknown</strong>" in page
+    trader.silent = {"userFills"}
+    assert "did not answer" in client.get("/positions?fragment=trades").text
+
+
+def test_the_latest_real_trades_come_newest_first(client, trader):
+    page = client.get("/positions?fragment=trades").text
+    assert page.index("ETH") < page.index("SOL") and "Opened" in page and "-$1.32" in page and "2026-12-23" in page
+
+
+def test_a_real_position_is_closed_by_hand_with_a_reason(client, trader):
+    close = "/api/operator/close_position"
+    assert client.post(close, data={"coin": "kPEPE", "audit_reason": "no"}).json()["message"]
+    assert trader.done == []
+    answer = client.post(close, data={"coin": "kPEPE", "audit_reason": "its stop is stuck"})
+    assert answer.status_code == 200 and trader.done == ["KPEPE"] and len(trader.held) == 1
+    assert "kPEPE" not in client.get("/positions").text
+    for silent in ("cancel", "close"):          # The page has a sentence for everything that can go wrong
+        trader.silent = {silent}
+        answer = client.post(close, data={"coin": "BTC", "audit_reason": "its stop is stuck"})
+        assert answer.status_code == 409 and answer.json()["message"]
+
+
+def test_the_kill_switch_is_cleared_by_hand_with_a_reason(client, trader):
+    clear = "/api/operator/clear_kill_switch"
+    assert client.post(clear, data={"audit_reason": ""}).status_code == 400 and trader.stopped
+    assert client.post(clear, data={"audit_reason": "a wrong price, now gone"}).json()["ok"]
+    assert trader.done == [("a wrong price, now gone", "dashboard")] and "kill switch has stopped" not in client.get("/positions").text
+
+
+def test_the_pages_load_nothing_from_elsewhere(client):
+    for template in _TEMPLATES_DIR.rglob("*.html"):
+        assert re.findall(r"<(?:script|link|img|iframe)[^>]*(?:src|href)=\"(?!/)[^\"]*", template.read_text()) == [], template
+    page, style = client.get("/positions"), client.get("/static/desk.css")
+    assert page.headers["cache-control"] == "no-store"
+    assert style.headers["cache-control"] == "no-cache"         # Asked for each time, so an update shows at once
+    assert client.get("/static/desk.css", headers={"If-None-Match": style.headers["etag"]}).status_code == 304
+
+
+def test_each_part_that_renews_itself_comes_back_with_the_same_name(client, trader):
+    state.set_components(live_trader=trader, calibration=SimpleNamespace(), agent_scorer=None)
+    for address in ("/positions?fragment=summary", "/positions?fragment=trades"):
+        part = client.get(address).text
+        name, again = re.search(r'id="([\w-]+)" data-renew="([^"]+)" data-every="\d+" data-on="[\w,]+"', part).groups()
+        assert again == address and part.count(f'id="{name}"') == 1
 
 
 @pytest.mark.parametrize("page", PAGES)

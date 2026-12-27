@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --desk-bg: #111512;
   --desk-panel: #181e19;
   --desk-raised: #202821;
@@ -17,6 +18,7 @@
 }
 
 html.theme-light {
+  color-scheme: light;
   --desk-bg: #f2f5ef;
   --desk-panel: #fbfdf9;
   --desk-raised: #e9eee5;
@@ -34,8 +36,24 @@ html.theme-light {
   --desk-stock-bg: #e2eff7;
 }
 
-body.desk-body, html.theme-light body.desk-body {
+/* Take the browser's own looks away */
+*, ::before, ::after { box-sizing: border-box; border: 0 solid; }
+html { background: var(--desk-bg); line-height: 1.5; -webkit-text-size-adjust: 100%; }
+h1, h2, p, pre, dl, dd, figure, ul, ol, button, input, select { margin: 0; }
+ul, ol, dialog, button, input, select { padding: 0; }
+h1, h2, button, input, select { font: inherit; letter-spacing: inherit; color: inherit; }
+ul, ol { list-style: none; }
+a { color: inherit; text-decoration: inherit; }
+b, strong { font-weight: bolder; }
+small { font-size: 80%; }
+pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1em; }
+button { background: none; cursor: pointer; }
+:disabled { cursor: default; opacity: .55; }
+svg { display: block; vertical-align: middle; }
+
+.desk-body {
   margin: 0;
+  min-height: 100vh;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   background: var(--desk-bg);
   color: var(--desk-ink);
@@ -47,7 +65,6 @@ body.desk-body, html.theme-light body.desk-body {
 .desk-body :is(a, button, input, [tabindex]):focus-visible { outline: 2px solid var(--desk-focus); outline-offset: 3px; }
 .desk-main { max-width: 1500px; margin: 0 auto; padding: 28px 34px 44px; }
 .desk-main:focus { outline: none; }
-.desk-main, .desk-content, .desk-content * { box-sizing: border-box; }
 .desk-skip { position: fixed; z-index: 20; top: 12px; left: 12px; padding: 8px 12px; background: var(--desk-panel); color: var(--desk-ink); transform: translateY(-160%); }
 .desk-skip:focus { transform: none; }
 .desk-shell { border-bottom: 1px solid var(--desk-line); background: var(--desk-panel); }
@@ -66,7 +83,6 @@ body.desk-body, html.theme-light body.desk-body {
 .desk-shell-actions #ws-status { min-width: 86px; justify-content: center; white-space: nowrap; }
 .desk-icon-btn { display: inline-grid; flex: none; place-items: center; width: 36px; height: 36px; border: 1px solid var(--desk-line); border-radius: 6px; background: var(--desk-panel); color: var(--desk-muted); cursor: pointer; }
 .desk-icon-btn:hover { background: var(--desk-raised); color: var(--desk-ink); }
-.desk-content h1, .desk-content h2, .desk-content p { margin: 0; }
 .desk-content h1 { font-size: 32px; line-height: 1.15; font-weight: 720; margin: 4px 0; }
 .desk-content h2 { font-size: 17px; line-height: 1.25; font-weight: 700; overflow-wrap: anywhere; }
 .desk-pagehead { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 22px; }
@@ -100,7 +116,7 @@ body.desk-body, html.theme-light body.desk-body {
 .desk-kpis strong > span { font-size: 16px; }
 .desk-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 18px; }
 .desk-panel { border: 1px solid var(--desk-line); background: var(--desk-panel); border-radius: 8px; min-width: 0; }
-.desk-content > .desk-panel + .desk-panel { margin-top: 18px; }
+.desk-content > .desk-panel ~ .desk-panel { margin-top: 18px; }
 .desk-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 15px 16px 13px; }
 .desk-panel-heading > div:first-child { min-width: 0; }
 .desk-panel-heading p { margin-top: 2px; font-size: 12px; color: var(--desk-muted); }
@@ -145,7 +161,7 @@ body.desk-body, html.theme-light body.desk-body {
 .desk-table td:nth-child(5) { white-space: nowrap; }
 .desk-investment-checks tbody th small { display: block; margin-top: 3px; font-weight: 400; }
 .desk-table .desk-badge { white-space: nowrap; overflow-wrap: normal; }
-#investment-scorecard > .desk-panel-heading .desk-badge { flex: none; white-space: nowrap; }
+.desk-panel-heading .desk-badge { flex: none; white-space: nowrap; }
 .desk-parts tbody :is(th,td) { vertical-align: top; }
 .desk-parts small { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--desk-muted); }
 .desk-parts :is(td,th):first-child { width: 34%; min-width: 210px; }
@@ -199,11 +215,11 @@ body.desk-body, html.theme-light body.desk-body {
 .desk-fold { border-top: 1px solid var(--desk-line); }
 .desk-fold summary { padding: 11px 16px; color: var(--desk-good); font-size: 12px; cursor: pointer; }
 .desk-share { display: inline-block; min-width: 2.6em; text-align: end; }
-.desk-login { min-height: 100vh; display: grid; place-items: center; padding: 18px; box-sizing: border-box; }
-.desk-login-form { box-sizing: border-box; width: min(100%, 385px); padding: 24px; border: 1px solid var(--desk-line); border-radius: 8px; background: var(--desk-panel); }
+.desk-login { min-height: 100vh; display: grid; place-items: center; padding: 18px; }
+.desk-login-form { width: min(100%, 385px); padding: 24px; border: 1px solid var(--desk-line); border-radius: 8px; background: var(--desk-panel); }
 .desk-login-form h1 { font-size: 25px; line-height: 1.2; margin: 20px 0 18px; }
 .desk-login-form label { display: block; color: var(--desk-muted); font-size: 13px; margin-bottom: 5px; }
-.desk-login-form input { box-sizing: border-box; width: 100%; height: 42px; padding: 8px 10px; border: 1px solid var(--desk-line); border-radius: 6px; color: var(--desk-ink); background: var(--desk-bg); }
+.desk-login-form input { width: 100%; height: 42px; padding: 8px 10px; border: 1px solid var(--desk-line); border-radius: 6px; color: var(--desk-ink); background: var(--desk-bg); }
 .desk-login-form button { display: flex; justify-content: center; align-items: center; gap: 6px; cursor: pointer; width: 100%; min-height: 41px; margin-top: 14px; border: 0; border-radius: 6px; background: var(--desk-good); color: #14231a; font-weight: 700; }
 .desk-login-error { border: 1px solid var(--desk-bad); border-radius: 6px; background: var(--desk-bad-bg); color: var(--desk-bad); padding: 6px 9px; }
 

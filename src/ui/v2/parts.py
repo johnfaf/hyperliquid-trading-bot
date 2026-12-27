@@ -264,7 +264,7 @@ def _price_watch(bot, facts):
     if not WATCH.checks + WATCH.failures:
         return WAITING, "No look yet."
     text = f"{many(WATCH.checks, 'look')} since the start, {WATCH.failures} incomplete."
-    return (ON, text) if WATCH.last is not None else (LIMITED, f"{text} No new trades until one is complete.")
+    return (ON, text) if WATCH.fresh() else (LIMITED, f"{text} No new trades until one is complete.")
 
 
 def _loss_limits(bot, facts):

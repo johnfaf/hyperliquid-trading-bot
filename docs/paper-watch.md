@@ -7,8 +7,8 @@ starts only while real trading is off. The dashboard page **Status** says how it
 
 - **Prices** are the middle of Hyperliquid's public order book, not a promise that an order would be filled there. This
   is no stop at the exchange and no guarantee against larger losses.
-- **No new trade without a fresh look.** When a look is incomplete, late, or older than 15 seconds, new trades wait.
-  Prices that did arrive still close trades. A trade that just opened must be seen once before the next one opens.
+- **No new trade without a fresh look.** When the last complete look is older than 15 seconds, new trades wait. Prices
+  that did arrive still close trades. A trade that just opened must be seen once before the next one opens.
 - **Size:** the size that the loss limit allows, times `0.005 / hourly swing` of the last 24 hours, at least 0.25 and at
   most 1. Without those 24 hours there is no trade. Stops do not move because of it.
 - **After a losing short** the same coin takes no new short for six hours.

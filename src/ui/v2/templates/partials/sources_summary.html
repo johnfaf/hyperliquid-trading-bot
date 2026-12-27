@@ -1,6 +1,6 @@
 {% set t = data.totals %}
 <section id="sources-summary" class="desk-kpis" aria-label="Sources by state"
-         data-ws-refresh-on="cycle,calibration" hx-get="/sources?fragment=summary" hx-trigger="wsEvent, every 30s" hx-swap="outerHTML">
+         data-renew="/sources?fragment=summary" data-every="30" data-on="cycle,calibration">
   {% if data.available %}
   <div><span>Trusted</span><strong>{{ t.active }}</strong><small>Their ideas trade at normal size</small></div>
   <div><span>New</span><strong>{{ t.warmup }}</strong><small>Smaller trades until enough have finished</small></div>

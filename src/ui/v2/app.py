@@ -114,8 +114,9 @@ def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
         response = await call_next(request)
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.1f}"
-        if not path.startswith("/static/"):
-            response.headers["Cache-Control"] = "no-store"
+        # A page is never kept.  A style file may be, if the browser asks each time whether it is still the same:
+        # without that, a new version of the bot is shown in the old look for hours.
+        response.headers["Cache-Control"] = "no-cache" if path.startswith("/static/") else "no-store"
         slow_ms = _slow_request_threshold_ms()
         if elapsed_ms >= slow_ms:
             logger.warning(

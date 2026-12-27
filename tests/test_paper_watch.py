@@ -39,13 +39,14 @@ def test_monitor_cold_start_stale_partial_and_new_position(guarded, monkeypatch)
         guarded.require([{"id": 1}])
         with pytest.raises(PaperEntryBlocked, match="every position"):
             guarded.require([{"id": 3}])
-        monkeypatch.setattr(watch.time, "monotonic", lambda: 96.)
-        with pytest.raises(PaperEntryBlocked, match="stale"):
-            guarded.require()
         monkeypatch.setattr(watch, "quote", lambda c: (21, NOW * 1000 - (7000 if c == "ETH" else 0)))
-        with pytest.raises(ValueError, match="partial"):
-            guarded.tick(trader, pool)
-        assert seen[-1] == {"BTC": 21}
+        for now in (85., 95.):          # A missed price or two holds nothing up: the last full check is recent
+            monkeypatch.setattr(watch.time, "monotonic", lambda: now)
+            with pytest.raises(ValueError, match="partial"):
+                guarded.tick(trader, pool)
+            guarded.require([{"id": 1}])
+        assert seen[-1] == {"BTC": 21} and guarded.failures == 2
+        monkeypatch.setattr(watch.time, "monotonic", lambda: 96.)
         with pytest.raises(PaperEntryBlocked):
             guarded.require()
 

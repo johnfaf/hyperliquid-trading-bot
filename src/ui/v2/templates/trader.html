@@ -11,9 +11,9 @@
     <div><a href="/traders" class="desk-text-link">All wallets</a><h1>{{ w.short }}</h1>
       <p class="desk-muted" style="overflow-wrap: anywhere">{{ w.address }}</p></div>
     <div class="desk-actions">
-      {% if w.left_out %}{{ badge("Left out", "warn") }}<button type="button" class="desk-link-button" id="follow">Follow it again</button>
+      {% if w.left_out %}{{ badge("Left out", "warn") }}<button type="button" class="desk-link-button" id="follow" data-open="change">Follow it again</button>
       {% elif not w.active %}{{ badge("Skipped as a bot", "bad") }}
-      {% else %}{{ badge("Copied now", "good") if w.copied else badge("Not copied") }}<button type="button" class="desk-link-button" id="leave">Leave it out</button>{% endif %}
+      {% else %}{{ badge("Copied now", "good") if w.copied else badge("Not copied") }}<button type="button" class="desk-link-button" id="leave" data-open="change">Leave it out</button>{% endif %}
     </div>
   </header>
   {% if w.left_out %}<section class="desk-panel"><p class="desk-decision-empty">You left this wallet out on {{ w.left_out.at }}: {{ w.left_out.why }}. The bot neither copies it nor trades what it learned from it.</p></section>{% endif %}
@@ -90,26 +90,13 @@
   {% endif %}
 
   {% if w.left_out or w.active %}
-  <dialog id="change" class="desk-dialog"><form method="dialog">
+  <dialog id="change" class="desk-dialog" data-send="/api/traders/{{ w.address }}/{{ "follow" if w.left_out else "leave_out" }}"><form method="dialog">
     {% if w.left_out %}<h2>Follow this wallet again?</h2><p class="desk-muted">The bot may copy it from the next minute on. What it learned from it comes back with the next daily search.</p>
     {% else %}<h2>Leave this wallet out?</h2><p class="desk-muted">The bot stops copying it and drops what it learned from it. Open copies stay open until their own stop, target or time limit.</p>
     <label>Why? <input name="audit_reason" required minlength="4" maxlength="200" autocomplete="off"></label>{% endif %}
     <p class="tone-text-bad" role="alert"></p>
     <div class="desk-actions"><button value="cancel" formnovalidate>Cancel</button><button value="ok"{% if not w.left_out %} class="desk-danger"{% endif %}>{{ "Follow it again" if w.left_out else "Leave it out" }}</button></div>
   </form></dialog>
-  <script>
-    (() => {
-      const dialog = document.getElementById('change'), form = dialog.querySelector('form'), error = dialog.querySelector('[role=alert]');
-      document.getElementById('{{ "follow" if w.left_out else "leave" }}').addEventListener('click', () => { error.textContent = ''; form.reset(); dialog.showModal(); });
-      form.addEventListener('submit', async (event) => {
-        if (event.submitter.value !== 'ok') return;
-        event.preventDefault();
-        const answer = await fetch('/api/traders/{{ w.address }}/{{ "follow" if w.left_out else "leave_out" }}', {method: 'POST', body: new URLSearchParams(new FormData(form))}).catch(() => null);
-        if (answer && answer.ok) location.reload();
-        else error.textContent = answer ? (await answer.json().catch(() => ({}))).message || 'That did not work.' : 'No connection.';
-      });
-    })();
-  </script>
   {% endif %}
 </div>
 {% endblock %}

@@ -31,7 +31,7 @@
     {% endif %}
     {% if a.trades %}
     <div class="desk-table-scroll" tabindex="0" aria-label="Trades, {{ a.name }}">
-      <table class="desk-table"><thead><tr><th scope="col">Bought (UTC)</th><th scope="col">Coin</th><th scope="col">Amount</th><th scope="col">Price</th><th scope="col">Sold (UTC)</th><th scope="col">Result</th></tr></thead>
+      <table class="desk-table review-table"><thead><tr><th scope="col">Bought (UTC)</th><th scope="col">Coin</th><th scope="col">Amount</th><th scope="col">Price</th><th scope="col">Sold (UTC)</th><th scope="col">Result</th></tr></thead>
         <tbody>{% for t in a.trades %}
           <tr><td>{{ t.opened }}</td><th scope="row">{{ t.coin }}</th><td>{{ money(t.dollars) }}</td><td>{{ "%g"|format(t.entry) }}</td><td>{{ t.closed or "Planned " ~ t.due }}</td>
             <td>{% if t.closed_ms %}<span class="{{ 'tone-text-bad' if t.net < 0 else 'tone-text-good' }}">{{ money(t.net, true) }} ({{ "%+.2f%%"|format(100 * t.net / t.dollars) }})</span>{% else %}Open{% endif %}</td></tr>

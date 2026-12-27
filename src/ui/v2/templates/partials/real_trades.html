@@ -1,0 +1,13 @@
+{% from "partials/desk_macros.html" import badge, money %}
+<section class="desk-panel" id="real-trades" data-renew="/positions?fragment=trades" data-every="30" data-on="cycle" data-now>
+  <div class="desk-panel-heading"><div><h2>Latest real trades</h2><p>The exchange's own list, newest first</p></div></div>
+  {% if trades %}
+  <div class="desk-table-scroll" tabindex="0" aria-label="Latest real trades">
+    <table class="desk-table review-table"><thead><tr><th scope="col">Time (UTC)</th><th scope="col">Coin</th><th scope="col">Order</th><th scope="col">Size</th><th scope="col">Price</th><th scope="col">Fee</th><th scope="col">Result</th></tr></thead>
+      <tbody>{% for t in trades %}
+        <tr><th scope="row">{{ t.at }}</th><td>{{ t.coin }}</td><td>{{ t.order }}</td><td>{{ money(t.value) }}</td><td>{{ t.price|price }}</td><td>{{ money(t.fee) }}</td>
+          <td class="{{ 'tone-text-bad' if t.result < 0 else 'tone-text-good' if t.result else '' }}">{{ money(t.result, true) if t.result else "Opened" if t.opened else money(0) }}</td></tr>
+      {% endfor %}</tbody></table>
+  </div>
+  {% else %}<p class="desk-decision-empty">{{ "Loading" if trades is undefined else "The exchange did not answer." if trades is none else "No real trade yet." }}</p>{% endif %}
+</section>

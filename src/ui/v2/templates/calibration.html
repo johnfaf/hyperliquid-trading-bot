@@ -33,36 +33,21 @@
           <tr><th scope="row">{{ row.name }}{% if row.which %}<small>{{ row.which }}</small>{% endif %}</th>
             <td>{{ "Both" if row.side == "_" else row.side|capitalize }}</td><td>{{ "Any" if row.regime == "any" else row.regime|replace("_", " ")|capitalize }}</td>
             <td>{{ "{:.0f}".format(row.samples) }}</td><td>{{ "{:.0f} points".format(100 * row.ece) if row.ece is not none else "" }}</td>
-            <td>{% if row.quarantined %}{{ badge("Blocked", "bad") }}<small><button type="button" class="desk-link-button" data-forget="{{ row.key }}" data-name="{{ row.name }}, {{ row.side }}, {{ row.regime }}">Start over</button></small>
+            <td>{% if row.quarantined %}{{ badge("Blocked", "bad") }}<small><button type="button" class="desk-link-button" data-open="forget" data-key="{{ row.key }}" data-group="{{ row.name }}, {{ row.side }}, {{ row.regime }}">Start over</button></small>
               {% elif row.samples < data.global.thresholds.min_outcomes %}{{ badge("Too few yet") }}{% else %}{{ badge("Used", "good") }}{% endif %}</td></tr>
         {% endfor %}</tbody></table>
     </div>
     {% else %}<p class="desk-decision-empty">No finished paper trade to learn from yet.</p>{% endif %}
   </section>
 
-  <dialog id="forget" class="desk-dialog"><form method="dialog">
+  <dialog id="forget" class="desk-dialog" data-send="/api/sources/clear_quarantine"><form method="dialog">
     <h2>Forget these trades?</h2>
-    <p class="desk-muted">The bot forgets how the ideas of <b></b> ended, unblocks them and learns anew. The trades themselves stay.</p>
-    <label>Why? <input name="reason" required minlength="4" autocomplete="off"></label>
+    <p class="desk-muted">The bot forgets how the ideas of <b data-text="group"></b> ended, unblocks them and learns anew. The trades themselves stay.</p>
+    <input type="hidden" name="key">
+    <label>Why? <input name="audit_reason" required minlength="4" autocomplete="off"></label>
     <p class="tone-text-bad" role="alert"></p>
     <div class="desk-actions"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="desk-danger">Forget them</button></div>
   </form></dialog>
-  <script>
-    (() => {
-      const dialog = document.getElementById('forget'), form = dialog.querySelector('form'), error = dialog.querySelector('[role=alert]');
-      let key = '';
-      document.querySelectorAll('[data-forget]').forEach((button) => button.addEventListener('click', () => {
-        key = button.dataset.forget; dialog.querySelector('b').textContent = button.dataset.name; error.textContent = ''; form.reset(); dialog.showModal();
-      }));
-      form.addEventListener('submit', async (event) => {
-        if (event.submitter.value !== 'ok') return;
-        event.preventDefault();
-        const answer = await fetch('/api/sources/clear_quarantine', {method: 'POST', body: new URLSearchParams({key, audit_reason: form.reason.value})}).catch(() => null);
-        if (answer && answer.ok) location.reload();
-        else error.textContent = answer ? (await answer.json().catch(() => ({}))).message || 'That did not work.' : 'No connection.';
-      });
-    })();
-  </script>
   {% endif %}
 </div>
 {% endblock %}
