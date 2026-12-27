@@ -204,7 +204,6 @@ Real orders of the main bot need both switches below, and every safety net under
 - **Rolling drawdown required:** deployable live mode refuses to arm unless `LIVE_MAX_DRAWDOWN_USD` is set above zero.
 - **Free-margin sizing:** live mirroring scales against available/free margin and uses `accountValue - totalMarginUsed` before falling back to `withdrawable`.
 - **Dashboard hardening:** sensitive POST endpoints require `DASHBOARD_AUTH_TOKEN`, request bodies are size-capped, and auth cookies use signed sessions instead of the raw master token.
-- **Signed ML artifacts:** alpha model pickle artifacts require a valid HMAC sidecar before they are unpickled.
 - **Dual-write atomicity:** Postgres mirror writes no longer commit per statement; they commit through the owning DB transaction.
 
 ### Steps From Small to Larger Orders
@@ -255,7 +254,7 @@ Each of them has tests, but nobody has shown yet that it makes the results bette
 | `LIGHTER_STRATEGY_INJECTION_ENABLED` | Also takes over strategies of traders on the exchange Lighter |
 | `BREAK_EVEN_STOP_ENABLED`, `TRAILING_STOP_ENABLED`, `TIME_DECAY_SL_ENABLED`, `REGIME_FLIP_EXIT_ENABLED` | More ways to close real positions. They cancel the old stop before the new one stands, so for a moment there is none |
 
-Tested on past prices and taken out in December 2026: a strategy that traded against forced selling (-73% to -76% from 2020 to 2026), a brake for high funding (the trades it stopped did better than the others), and buying the three strongest coins while shorting the three weakest (-0.08% per day after costs, a loss in every year since 2022).
+Tested on past prices and taken out in December 2026: a strategy that traded against forced selling (-73% to -76% from 2020 to 2026), a brake for high funding (the trades it stopped did better than the others), buying the three strongest coins while shorting the three weakest (-0.08% per day after costs, a loss in every year since 2022), and [a forecast that learned from past prices](docs/strategy-check.md#a-forecast-that-learned-from-past-prices-27-december-2026) (-0.23% per trade).
 
 ## Signal Pipeline
 
@@ -376,8 +375,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `DASHBOARD_PROXY_TRUSTED_PEERS`, `DASHBOARD_TUNNEL_TRUSTED_PEERS` | _(none)_ | Addresses of that proxy, or of the end of an SSH tunnel. Others may sign in only over HTTPS or from the same machine |
 | `PAPER_PORTFOLIO_GUARD_ENABLED` | `false` | Stop opening paper trades after a bad day or too large a fall from the best value. On in the server's settings |
 | `PAPER_WATCH_ENABLED` | `false` | Look at open paper trades every five seconds. On in the server's settings. See [docs/paper-watch.md](docs/paper-watch.md) |
-| `ALPHA_MODEL_ARTIFACT_HMAC_KEY` | _(none)_ | HMAC key for signed alpha model artifacts; required when signed-artifact enforcement is enabled |
-| `ALPHA_MODEL_REQUIRE_SIGNED_ARTIFACTS` | `true` | Skip alpha model pickle artifacts unless their sidecar signature verifies |
 | `HL_WALLET_MODE` | `agent_only` | Wallet mode; only agent-wallet signing is permitted |
 | `HL_PUBLIC_ADDRESS` | _(none)_ | Trading account address (master/vault) |
 | `HL_AGENT_PRIVATE_KEY` | _(none)_ | Agent wallet private key (only for `SECRET_MANAGER_PROVIDER=none`) |
@@ -397,7 +394,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD` | `5000` | Absolute $ floor for the leveraged-notional exposure cap so a tiny live wallet isn't structurally deadlocked (margin cap stays the real capital-at-risk control) |
 | `FIREWALL_MARKET_READ_USES_OPTIONS_FLOW` | `true` | Let an idea that comes from what options traders pay, and that is sure enough, go against the coin's own trend |
 | `FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS` | `24` | What is blocked for past losses (a side, source, coin or copied wallet) may try one reduced paper trade after this many hours without such a trade; 0 = never, and never with real money |
-| `FEATURE_COPY_CANDIDATE_COINS_MAX` | `60` | Fold this many recent copy-candidate coins into the feature-precompute universe so copy signals stop dying on `data_readiness_missing` |
 | `ATR_STOP_FLOOR_ENABLED` | `false` | Keep every stop at least a normal move away. See [Switched-off parts](#switched-off-parts) |
 | `DECISION_JOURNAL_ENABLED` | `true` | Record decision snapshots/outcomes that power the why-not-trading and source-PnL rollups |
 | `POLYMARKET_MAX_MARKETS_PER_SCAN` | `100` | Hard cap of ranked markets processed each scan |
@@ -413,7 +409,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 - `LIVE_MAX_DRAWDOWN_USD` must be set above zero before live dual-control can become deployable.
 - Creating `/data/KILL_SWITCH` is the quickest file-based emergency stop; remove it only after investigating and intentionally clearing the persisted kill-switch state.
 - Set `DASHBOARD_AUTH_TOKEN` before exposing the dashboard or using dashboard write actions.
-- Set `ALPHA_MODEL_ARTIFACT_HMAC_KEY` if the ML alpha pipeline should reuse saved model artifacts across restarts.
 - When live trading is deployable, exchange positions become the source of truth for exposure, decisioning, and health reporting.
 - The paper ledger remains as a shadow book for reporting and is reconciled back to exchange truth instead of driving live risk.
 - Paper-only paths such as standalone options flow and the arena champion are skipped while live trading is active so capital does not drift from the tracked book.

@@ -1,9 +1,9 @@
 """Replay must disable the live-feed data-readiness gate.
 
-The firewall's data-readiness gate validates the LIVE feature store /
-source-health freshness, which a sandboxed historical replay doesn't populate.
-Left on, it rejects every signal -> the replay (and bg-auto-backtest) produce 0
-trades. The harness disables it during a run and restores it on teardown.
+The firewall's data-readiness gate asks the exchange for candles of this hour,
+which a sandboxed historical replay cannot have. Left on, it rejects every
+signal -> the replay produces 0 trades. The harness disables it during a run
+and restores it on teardown.
 """
 from __future__ import annotations
 

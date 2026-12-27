@@ -2,7 +2,7 @@
 LSTM Alpha Signal Agent
 ========================
 Time-series forecasting agent that predicts 1h/4h price direction using
-an LSTM neural network trained on the feature store candle data.
+an LSTM neural network trained on the arena's candles.
 
 Integrates with the Alpha Arena as a new agent type:
   - Trains on historical OHLCV + feature data (walk-forward, no leakage)

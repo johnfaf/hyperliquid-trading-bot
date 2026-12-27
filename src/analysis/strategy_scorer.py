@@ -18,8 +18,6 @@ logger = logging.getLogger(__name__)
 
 
 # ★ H16 FIX: exact two-sided binomial p-value for significance gate.
-# Mirrors src.signals.feature_store_alpha._exact_binomial_pvalue but kept
-# local so strategy_scorer has no cross-layer dependency.
 def _binomial_pvalue_two_sided(k: int, n: int, p: float = 0.5) -> float:
     """Exact two-sided binomial test p-value.
 
@@ -172,10 +170,8 @@ class StrategyScorer:
         Compute a composite score for a strategy across multiple dimensions.
         Returns a score breakdown dict.
 
-        ★ H16 FIX: wired in the exact-binomial p-value test from
-        feature_store_alpha._exact_binomial_pvalue as the author's own
-        AUDIT M4 comment suggested. A strategy's win rate is now tested
-        against a 50% null hypothesis. Strategies whose win-rate advantage
+        ★ H16 FIX: a strategy's win rate is tested against a 50% null
+        hypothesis (exact binomial p-value). Strategies whose win-rate advantage
         is not statistically distinguishable from noise get a significance
         penalty instead of being ranked purely on raw numerics.
 
@@ -286,10 +282,8 @@ class StrategyScorer:
         being meaningfully more reliable.
 
         Future work: replace the raw ``win_rate`` feed with a Wilson
-        lower-confidence-bound (see the binomial helper already
-        present at ``src.signals.feature_store_alpha``) so the score
-        reflects *conservative* performance estimates rather than
-        point estimates.
+        lower-confidence-bound so the score reflects *conservative*
+        performance estimates rather than point estimates.
         """
         win_rate = strategy.get("win_rate", 0)
         trade_count = strategy.get("trade_count", 0)

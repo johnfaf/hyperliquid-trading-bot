@@ -13,7 +13,7 @@ What's NOT in this v1:
     proves causality; v2 wires the decision plane on top.
   - Multi-coin universe; the regime detector takes a 10-coin weighted vote
     in production but we only have BTC in cache today.
-  - ML model freezing; alpha_pipeline and xgboost_forecaster are disabled.
+  - ML model freezing; xgboost_forecaster is disabled.
 
 Usage:
     with ReplayHarness(start_ts_ms=..., end_ts_ms=..., cache_db=...) as h:

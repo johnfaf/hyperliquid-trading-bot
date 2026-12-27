@@ -74,8 +74,7 @@ def _get_pool():
         if config_error:
             raise RuntimeError(config_error)
         if not (dsn or "").strip():
-            # On a plain SQLite install the feature store asks too. A pool without an address
-            # never connects, but keeps every caller waiting and fills the log.
+            # A pool without an address never connects, but keeps every caller waiting and fills the log.
             raise RuntimeError("No Postgres address is configured (POSTGRES_DSN)")
         dsn_host = _extract_dsn_host(dsn)
 

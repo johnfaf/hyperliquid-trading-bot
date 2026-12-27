@@ -2013,9 +2013,9 @@ def _repair_source_health_history(actions: list[DbRepairAction]) -> None:
 def _repair_historical_sources(actions: list[DbRepairAction]) -> None:
     results: dict[str, Any] = {}
     try:
-        from src.data.historical_market_data import snapshot_live_derivatives_history
+        from src.data.historical_market_data import store_market_snapshot
 
-        results["derivatives"] = snapshot_live_derivatives_history()
+        results["derivatives"] = store_market_snapshot()
     except Exception as exc:
         results["derivatives_error"] = str(exc)
 

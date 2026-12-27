@@ -69,6 +69,26 @@ had failed. Ten coins, selection from December 2023, holdout 24 December 2025 to
 of random dates, and lost 3.4% at double costs. These holdout dates are now used up for all of
 these strategies: judging a changed version needs data from December 2026 on.
 
+## A forecast that learned from past prices (27 December 2026)
+
+The bot had a model that learned every six hours from its stored prices where a coin goes in the next one and four
+hours. It could trade as soon as it had passed a test of its own. Repeated for 70 dates from 2021 to 2026 with 14
+coins, each time with older prices only, and once more with prices that hold nothing to learn (every hour got the
+numbers of 200 days earlier):
+
+| | Real prices | Nothing to learn |
+|---|---|---|
+| Passed its own test on | 67 of 70 dates | 38 of 63 dates |
+| Said beforehand that it would be right in | 61% | 64% |
+| Was right in, 1 hour ahead, before costs | 58% | 50% |
+| Was right in, 4 hours ahead, before costs | 59% | 43% |
+| Result of a trade as the bot makes it, after costs | -0.23% (-0.43% to -0.03%) | -0.97% (-1.51% to -0.42%) |
+
+So its own test cannot tell skill from chance. What it did see is what the crash buyer trades on anyway: a call for four
+hours ahead, held for just that time, earned +0.79% after costs within a day of a crash (+0.28% to +1.29%), and +0.03%
+at all other times (-0.19% to +0.24%). It was taken out together with the price store that only it used. Filling that
+store kept the main loop waiting for minutes in every round, so that stops were checked late.
+
 ## Limits
 
 - Prices and funding are from Binance USD-M futures, because Hyperliquid's API only serves

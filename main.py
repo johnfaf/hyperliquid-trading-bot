@@ -73,7 +73,6 @@ from src.core.cycles.fast_cycle import (
     DEFAULT_KILL_SWITCH_FILE,
 )
 from src.core.cycles.reporting_cycle import run_reporting
-from src.core.cycles.feature_cycle import run_feature_cycle, backfill_all as backfill_features, feature_store_is_empty
 from src.data import database as db
 from src.data.database import backup_to_json
 
@@ -236,17 +235,6 @@ class HyperliquidResearchBot:
         except Exception as exc:
             self.logger.warning("Could not wire failure alert callback: %s", exc)
 
-        # ── Feature store initial backfill (Postgres-only, non-blocking) ──
-        if getattr(config, "POSTGRES_DSN", ""):
-            try:
-                from src.data.db.router import init_postgres_schema
-                init_postgres_schema()
-                if feature_store_is_empty():
-                    self.logger.info("Feature store empty — running initial backfill…")
-                    backfill_features(self.container)
-            except Exception as exc:
-                self.logger.warning("Feature store init skipped: %s", exc)
-
         # ── Supervised background tasks ──
         self.task_runner = SupervisedTaskRunner(health_registry=health_registry)
         self._register_background_tasks()
@@ -375,6 +363,14 @@ class HyperliquidResearchBot:
         health_registry.register("bg-housekeeping", affects_trading=False)
         self._startup_background_task_names.append("bg-housekeeping")
 
+        from src.data import historical_market_data
+
+        self.task_runner.register("bg-market-history", historical_market_data.store_market_snapshot,
+                                  interval_seconds=historical_market_data.EVERY_S, initial_delay_seconds=120)
+        health_registry.register("bg-market-history", affects_trading=False,
+                                 expected_interval_s=float(historical_market_data.EVERY_S))
+        self._startup_background_task_names.append("bg-market-history")
+
         if not self._deferred_background_task_names:
             self._deferred_background_tasks_started = True
 
@@ -457,7 +453,6 @@ class HyperliquidResearchBot:
 
     def _run_discovery(self):
         self.runtime_config.poll(self.container)
-        run_feature_cycle(self.container, tier="daily")
         run_discovery(self.container)
         heartbeat_active(self.container, health_registry)
         self.runtime_monitor.evaluate_and_alert(
@@ -547,7 +542,6 @@ class HyperliquidResearchBot:
         except Exception as exc:
             self.logger.warning("Kill-switch check failed before trading cycle: %s", exc)
         self._cycle_count += 1
-        run_feature_cycle(self.container, tier="trading")
         run_trading_cycle(self.container, self._cycle_count)
         run_reporting(self.container, self._cycle_count, health_registry)
         heartbeat_active(self.container, health_registry)

@@ -1,23 +1,22 @@
-"""Historical derivative/source data helpers for the learning layer.
+"""Keeps funding rates, open interest and the state of the options market for later studies.
 
-These stores are intentionally simple append/upsert tables. They give the
-backtester and feature builder one canonical place for funding, open interest,
-and options summaries without touching the live execution path.
+The past open interest and the past options trades cannot be asked for afterwards, so they are written down as they come.
 """
 
 from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable
+
+from src.core.coin_names import exchange_coin
+
+EVERY_S = 1_800
+MOST_TRADED = 20
 
 
 def _json(value: Dict[str, Any]) -> str:
     return json.dumps(value or {}, sort_keys=True, separators=(",", ":"))
-
-
-def _rows_as_dicts(rows) -> List[Dict[str, Any]]:
-    return [dict(row) for row in rows]
 
 
 def store_funding_points(rows: Iterable[Dict[str, Any]]) -> int:
@@ -34,7 +33,7 @@ def store_funding_points(rows: Iterable[Dict[str, Any]]) -> int:
     params = [
         (
             str(row.get("source", "unknown") or "unknown"),
-            str(row.get("coin", "") or "").upper(),
+            exchange_coin(row.get("coin")),
             int(row.get("timestamp_ms", 0) or 0),
             float(row.get("funding_rate", 0.0) or 0.0),
             row.get("annualized"),
@@ -68,7 +67,7 @@ def store_open_interest_points(rows: Iterable[Dict[str, Any]]) -> int:
     params = [
         (
             str(row.get("source", "unknown") or "unknown"),
-            str(row.get("coin", "") or "").upper(),
+            exchange_coin(row.get("coin")),
             int(row.get("timestamp_ms", 0) or 0),
             float(row.get("open_interest", 0.0) or 0.0),
             row.get("notional_usd"),
@@ -118,7 +117,7 @@ def store_options_summaries(rows: Iterable[Dict[str, Any]]) -> int:
                 """,
                 (
                     str(row.get("source", "unknown") or "unknown"),
-                    str(row.get("coin", "") or "").upper(),
+                    exchange_coin(row.get("coin")),
                     int(row.get("timestamp_ms", 0) or 0),
                     row.get("iv_rank"),
                     row.get("iv_percentile"),
@@ -132,30 +131,17 @@ def store_options_summaries(rows: Iterable[Dict[str, Any]]) -> int:
     return len(items)
 
 
-def snapshot_live_derivatives_history(
-    coins: Optional[Iterable[str]] = None,
-    *,
-    observed_at_ms: Optional[int] = None,
-) -> Dict[str, int]:
-    """Persist one current funding/OI snapshot from Hyperliquid asset contexts."""
+def store_market_snapshot() -> Dict[str, int]:
+    """Store the current funding rate and open interest of the most traded coins."""
     from src.data import hyperliquid_client as hl
 
-    observed = int(observed_at_ms or time.time() * 1000)
+    observed = int(time.time() * 1000)
     contexts = hl.get_asset_contexts() or {}
-    if not contexts:
-        return {"funding_rows": 0, "open_interest_rows": 0}
-
-    coin_filter = {
-        str(coin or "").strip().upper()
-        for coin in (coins or contexts.keys())
-        if str(coin or "").strip()
-    }
+    traded = sorted(contexts, key=lambda coin: -float(contexts[coin].get("day_volume") or 0.0))[:MOST_TRADED]
     funding_rows = []
     oi_rows = []
-    for coin in sorted(coin_filter):
-        ctx = contexts.get(coin) or {}
-        if not ctx:
-            continue
+    for coin in traded:
+        ctx = contexts[coin]
         funding_rate = float(ctx.get("funding", 0.0) or 0.0)
         open_interest = float(ctx.get("open_interest", 0.0) or 0.0)
         mark_price = float(ctx.get("mark_price", 0.0) or 0.0)
@@ -192,24 +178,3 @@ def snapshot_live_derivatives_history(
         "funding_rows": store_funding_points(funding_rows),
         "open_interest_rows": store_open_interest_points(oi_rows),
     }
-
-
-def get_open_interest_history(coin: str, limit: int = 100, source: Optional[str] = None) -> List[Dict[str, Any]]:
-    from src.data import database as db
-
-    params: List[Any] = [str(coin or "").upper()]
-    source_clause = ""
-    if source:
-        source_clause = "AND source = ?"
-        params.append(source)
-    params.append(int(limit))
-    with db.get_connection(for_read=True) as conn:
-        rows = conn.execute(
-            f"""
-            SELECT * FROM open_interest_history
-            WHERE coin = ? {source_clause}
-            ORDER BY timestamp_ms DESC LIMIT ?
-            """,
-            tuple(params),
-        ).fetchall()
-    return _rows_as_dicts(rows)

@@ -4,7 +4,7 @@ import sqlite3
 
 from src.data import database as db
 from src.data import decision_journal
-from src.data.historical_market_data import store_funding_points, store_open_interest_points
+from src.data.historical_market_data import store_funding_points, store_market_snapshot, store_open_interest_points
 from src.learning.schema import ensure_sqlite_schema
 
 
@@ -171,3 +171,25 @@ def test_historical_market_data_batch_stores(monkeypatch):
     oi_count = conn.execute("SELECT COUNT(*) AS n FROM open_interest_history").fetchone()["n"]
     assert funding_count == 2
     assert oi_count == 2
+
+
+def test_the_most_traded_coins_are_written_down(monkeypatch):
+    """Nobody can ask the exchange for past open interest, so the bot keeps it for later studies."""
+    conn = _memory_db(monkeypatch)
+    market = {f"C{n}": {"funding": 0.0, "open_interest": 1.0, "mark_price": 1.0, "day_volume": n} for n in range(30)}
+    market["kPEPE"] = {"funding": 0.0000125, "open_interest": 200.0, "mark_price": 0.5, "day_volume": 1e9}
+    monkeypatch.setattr("src.data.hyperliquid_client.get_asset_contexts", lambda: market)
+
+    assert store_market_snapshot() == {"funding_rows": 20, "open_interest_rows": 20}
+
+    row = conn.execute("SELECT * FROM open_interest_history WHERE coin = 'kPEPE'").fetchone()
+    assert (row["source"], row["open_interest"], row["notional_usd"]) == ("hyperliquid", 200.0, 100.0)
+    coins = {row["coin"] for row in conn.execute("SELECT coin FROM funding_history")}
+    assert len(coins) == 20 and "C29" in coins and "C0" not in coins
+
+
+def test_no_answer_from_the_exchange_writes_nothing(monkeypatch):
+    conn = _memory_db(monkeypatch)
+    monkeypatch.setattr("src.data.hyperliquid_client.get_asset_contexts", lambda: None)
+    assert store_market_snapshot() == {"funding_rows": 0, "open_interest_rows": 0}
+    assert conn.execute("SELECT COUNT(*) FROM funding_history").fetchone()[0] == 0

@@ -4,7 +4,6 @@ import sqlite3
 
 from src.data import database as db
 from src.data import decision_journal
-from src.data.feature_store import compute_features
 from src.learning.schema import ensure_sqlite_schema
 from src.learning.source_inventory import seed_source_inventory
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal
@@ -28,7 +27,22 @@ def test_the_needed_data_sources_are_stored(monkeypatch):
     conn = _memory_db(monkeypatch)
     assert seed_source_inventory() >= 5
     names = {row["source_name"] for row in conn.execute("SELECT source_name FROM source_inventory").fetchall()}
-    assert {"polymarket", "feature_store", "decision_journal"} <= names
+    assert {"polymarket", "hyperliquid_funding", "decision_journal"} <= names
+
+
+def test_a_source_that_the_bot_no_longer_has_leaves_the_list(monkeypatch):
+    """The price store of the old learned forecast was stored as needed, so the health report would miss it for ever."""
+    conn = _memory_db(monkeypatch)
+    seed_source_inventory()
+    conn.execute(
+        "INSERT INTO source_inventory (source_name, category, required, supports_live, supports_historical, "
+        "created_at, updated_at) "
+        "SELECT 'feature_store', category, 1, supports_live, supports_historical, created_at, updated_at "
+        "FROM source_inventory LIMIT 1"
+    )
+    seed_source_inventory()
+    names = {row["source_name"] for row in conn.execute("SELECT source_name FROM source_inventory").fetchall()}
+    assert "feature_store" not in names and "decision_journal" in names
 
 
 def test_a_mirror_without_the_table_gets_no_data_sources(monkeypatch, caplog):
@@ -54,49 +68,6 @@ def test_a_mirror_without_the_table_gets_no_data_sources(monkeypatch, caplog):
     assert for_read_calls and all(for_read_calls)
     assert "Check for migrations that did not run" in caplog.text
     assert conn.execute("SELECT COUNT(*) FROM source_inventory").fetchone()[0] >= 5
-
-
-def test_expanded_feature_vector_accepts_external_inputs():
-    candles = []
-    price = 100.0
-    for idx in range(140):
-        price *= 1.001 if idx % 3 else 0.999
-        candles.append(
-            {
-                "t": idx,
-                "o": price * 0.999,
-                "h": price * 1.01,
-                "l": price * 0.99,
-                "c": price,
-                "v": 1000 + idx * 5,
-            }
-        )
-
-    features = compute_features(
-        "BTC",
-        "1h",
-        candles,
-        funding_rate=0.0002,
-        prev_funding_rate=0.0001,
-        funding_history=[-0.0001, 0.0, 0.0001, 0.0002],
-        open_interest=110.0,
-        prev_open_interest=100.0,
-        spread_bps=2.5,
-        book_imbalance=0.2,
-        estimated_slippage_bps=4.0,
-        polymarket_features={"probability": 0.61, "probability_delta_1h": 0.03},
-        options_features={"iv_rank": 0.72, "skew": -0.1, "flow_direction_score": 1.0},
-        source_quality={"source_missing_ratio": 0.1, "max_source_age_seconds": 42},
-    )
-
-    assert "return_3" in features
-    assert "return_12" in features
-    assert "bb_width_20" in features
-    assert features["funding_slope"] == 0.0001
-    assert features["spread_bps"] == 2.5
-    assert features["polymarket_probability"] == 0.61
-    assert features["options_iv_rank"] == 0.72
-    assert features["source_missing_ratio"] == 0.1
 
 
 def test_decision_journal_records_updates_and_links_paper_trade(monkeypatch):

@@ -210,29 +210,6 @@ POLYMARKET_HISTORY_RETENTION_DAYS = int(
     os.environ.get("POLYMARKET_HISTORY_RETENTION_DAYS", 1)
 )
 
-# ─── Feature Store (Postgres-only, auto-enabled when POSTGRES_DSN set) ─
-FEATURE_STORE_COINS = os.environ.get("FEATURE_STORE_COINS", "").strip()
-# ★ AUDIT FIX (2026-05-26): cap raised 30 -> 80 because production
-# saw signals fire on coins outside the 30-coin watched set (BCH,
-# VVV observed) -> data_readiness_missing rejection every cycle.
-# 80 covers the typical copy-trader candidate long tail without
-# meaningfully increasing API load (1h candle fetch is ~80 calls
-# per cycle).
-FEATURE_STORE_MAX_COINS = int(os.environ.get("FEATURE_STORE_MAX_COINS", 80))
-FEATURE_STORE_BOOTSTRAP_TOP_COINS = int(os.environ.get("FEATURE_STORE_BOOTSTRAP_TOP_COINS", 8))
-# ★ AUDIT FIX (2026-05-26): coins from recent tracked-trader
-# position_snapshots get added to the watched-coin set as
-# CANDIDATEs.  This is what was missing for the BCH / VVV signals
-# observed in production -- a wallet opens a position and the bot
-# signals on it before any decision_snapshot exists.
-FEATURE_POSITION_SNAPSHOT_COINS_MAX = int(
-    os.environ.get("FEATURE_POSITION_SNAPSHOT_COINS_MAX", 50)
-)
-FEATURE_STORE_BACKFILL_5M_DAYS = int(os.environ.get("FEATURE_STORE_BACKFILL_5M_DAYS", 7))
-FEATURE_STORE_BACKFILL_1H_DAYS = int(os.environ.get("FEATURE_STORE_BACKFILL_1H_DAYS", 30))
-FEATURE_STORE_BACKFILL_4H_DAYS = int(os.environ.get("FEATURE_STORE_BACKFILL_4H_DAYS", 90))
-FEATURE_STORE_BACKFILL_1D_DAYS = int(os.environ.get("FEATURE_STORE_BACKFILL_1D_DAYS", 365))
-
 # Runtime backup size guard.  Wallet fills are the largest backup component;
 # keeping the newest rows preserves redeploy continuity without writing a
 # hundreds-of-MB JSON file on every reporting cycle.  Set 0 to disable capping.
@@ -698,17 +675,6 @@ REGIME_REVERSAL_REVERSE_ON_CRASH = _safe_env_bool("REGIME_REVERSAL_REVERSE_ON_CR
 # what follows. Real money stays blocked. 0 = never try again.
 FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS = _safe_env_float(
     "FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS", 24.0, lo=0.0, hi=720.0
-)
-# Feature precompute coverage (#3): cap how many recent copy-trade
-# candidate coins to fold into the watched/feature-precompute universe so
-# copy signals on the broad tracked-trader coin set stop being dropped
-# with data_readiness_missing:candles,feature_vector.
-FEATURE_COPY_CANDIDATE_COINS_MAX = int(
-    # ★ AUDIT FIX (2026-05-26): raised 25 -> 60 to match the broader
-    # 80-coin watched universe (FEATURE_STORE_MAX_COINS).  Combined
-    # with the new FEATURE_POSITION_SNAPSHOT_COINS_MAX path the
-    # data_readiness_missing rejection class drops to near zero.
-    os.environ.get("FEATURE_COPY_CANDIDATE_COINS_MAX", 60)
 )
 REGIME_REVERSAL_MIN_CONFIDENCE = _safe_env_float(
     "REGIME_REVERSAL_MIN_CONFIDENCE", 0.70, lo=0.0, hi=1.0,
@@ -1695,9 +1661,7 @@ ARKHAM_API_KEY = os.environ.get("ARKHAM_API_KEY")  # Optional: platform.arkhamin
 ARENA_CHAMPION_MIN_FITNESS = float(os.environ.get("ARENA_CHAMPION_MIN_FITNESS", 0.15))
 ARENA_CHAMPION_MIN_TRADES = int(os.environ.get("ARENA_CHAMPION_MIN_TRADES", 5))
 ARENA_CHAMPION_MIN_WIN_RATE = float(os.environ.get("ARENA_CHAMPION_MIN_WIN_RATE", 0.45))
-ARENA_COIN_UNIVERSE = _parse_coin_list(
-    os.environ.get("ARENA_COIN_UNIVERSE", "").strip() or FEATURE_STORE_COINS
-)
+ARENA_COIN_UNIVERSE = _parse_coin_list(os.environ.get("ARENA_COIN_UNIVERSE", "").strip())
 if not ARENA_COIN_UNIVERSE:
     ARENA_COIN_UNIVERSE = ["BTC", "ETH", "SOL"]
 ARENA_MAX_COINS = int(os.environ.get("ARENA_MAX_COINS", 3))
@@ -1820,21 +1784,6 @@ XGBOOST_REGIME_WARMUP_COINS = os.environ.get("XGBOOST_REGIME_WARMUP_COINS", "")
 XGBOOST_REGIME_WARMUP_MAX_COINS = int(
     os.environ.get("XGBOOST_REGIME_WARMUP_MAX_COINS", 5)
 )
-
-# --- Feature Store Alpha Pipeline (Phase B) ---
-ENABLE_ALPHA_PIPELINE = os.environ.get("ENABLE_ALPHA_PIPELINE", "true").lower() in ("true", "1", "yes")
-ALPHA_TIMEFRAME = os.environ.get("ALPHA_TIMEFRAME", "1h")
-ALPHA_LOOKBACK_DAYS = int(os.environ.get("ALPHA_LOOKBACK_DAYS", 120))
-ALPHA_MIN_TRAINING_SAMPLES = int(os.environ.get("ALPHA_MIN_TRAINING_SAMPLES", 250))
-ALPHA_RETRAIN_INTERVAL = int(os.environ.get("ALPHA_RETRAIN_INTERVAL", 21600))
-ALPHA_WALK_FORWARD_SPLITS = int(os.environ.get("ALPHA_WALK_FORWARD_SPLITS", 5))
-ALPHA_LABEL_MIN_ABS_RETURN = float(os.environ.get("ALPHA_LABEL_MIN_ABS_RETURN", 0.0005))
-ALPHA_SIGNAL_MIN_CONFIDENCE = float(os.environ.get("ALPHA_SIGNAL_MIN_CONFIDENCE", 0.58))
-ALPHA_MIN_SIGNIFICANT_TRADES = int(os.environ.get("ALPHA_MIN_SIGNIFICANT_TRADES", 60))
-ALPHA_MIN_SIGNIFICANCE_PVALUE = float(os.environ.get("ALPHA_MIN_SIGNIFICANCE_PVALUE", 0.10))
-ALPHA_MAX_PREDICTION_COINS = int(os.environ.get("ALPHA_MAX_PREDICTION_COINS", 12))
-ALPHA_CACHE_TTL = int(os.environ.get("ALPHA_CACHE_TTL", 180))
-ALPHA_MODEL_DIR = os.environ.get("ALPHA_MODEL_DIR", "models/alpha_direction")
 
 # ─── LSTM Alpha Agent ────────────────────────────────────────
 ENABLE_LSTM_AGENT = os.environ.get("ENABLE_LSTM_AGENT", "true").lower() in ("true", "1", "yes")
@@ -2006,7 +1955,6 @@ def _validate_config_bounds() -> None:
         ("POLYMARKET_SCAN_INTERVAL", 10, 3600, 180),
         ("POLYMARKET_MAX_MARKETS_PER_SCAN", 10, 10_000, 100),
         ("OPTIONS_FLOW_SCAN_INTERVAL", 10, 3600, 120),
-        ("FEATURE_STORE_BOOTSTRAP_TOP_COINS", 0, 100, 8),
         ("HL_BOT_BACKUP_MAX_WALLET_FILLS", 0, 1_000_000, 5000),
         ("HL_BOT_BACKUP_MAX_GOLDEN_WALLETS", 0, 100_000, 200),
         ("RISK_POLICY_DEFAULT_REWARD_MULTIPLE", 0.5, 20.0, 3.25),
@@ -2037,16 +1985,6 @@ def _validate_config_bounds() -> None:
         ("ARENA_LOOKBACK_HOURS", 24, 8760, 720),
         ("OPTIONS_FLOW_MIN_CONVICTION_PCT", 0.0, 100.0, 30.0),
         ("XGBOOST_RETRAIN_INTERVAL", 60, 2_592_000, 86400),
-        ("ALPHA_LOOKBACK_DAYS", 7, 3650, 120),
-        ("ALPHA_MIN_TRAINING_SAMPLES", 50, 100_000, 250),
-        ("ALPHA_RETRAIN_INTERVAL", 300, 2_592_000, 21600),
-        ("ALPHA_WALK_FORWARD_SPLITS", 2, 20, 5),
-        ("ALPHA_LABEL_MIN_ABS_RETURN", 0.0, 1.0, 0.0005),
-        ("ALPHA_SIGNAL_MIN_CONFIDENCE", 0.0, 1.0, 0.58),
-        ("ALPHA_MIN_SIGNIFICANT_TRADES", 1, 100_000, 60),
-        ("ALPHA_MIN_SIGNIFICANCE_PVALUE", 0.0, 1.0, 0.10),
-        ("ALPHA_MAX_PREDICTION_COINS", 1, 500, 12),
-        ("ALPHA_CACHE_TTL", 5, 86_400, 180),
         ("KELLY_MULTIPLIER", 0.0, 1.0, 0.25),
         ("MONTE_CARLO_PATHS", 100, 200_000, 5000),
         # Previously unvalidated float/int env vars:
@@ -2140,10 +2078,6 @@ def _validate_config_bounds() -> None:
     ]
     for name, min_value, max_value, fallback in rules:
         _validate_numeric_bounds(name, min_value, max_value, fallback)
-
-    if ALPHA_TIMEFRAME not in {"1h"}:
-        _warn_config(f"Invalid ALPHA_TIMEFRAME={ALPHA_TIMEFRAME!r}; using '1h'.")
-        globals()["ALPHA_TIMEFRAME"] = "1h"
 
     if LIVE_ENTRY_EXECUTION_MODE not in {"market", "maker_only", "maker_then_market"}:
         _warn_config(

@@ -11,23 +11,17 @@ The gate is *coin-keyed*: BTC-level signals pull BTC's data, ETH
 pulls ETH's, etc. Returns a structured payload so logs and dashboards
 can see exactly *which* component was missing.
 
-Candles and features come from the feature store when it has recent ones
-and from the exchange otherwise: the store needs a Postgres mirror and
-only covers the watched coins, so on its own it rejected every signal on
-a plain SQLite install and every signal for an unwatched coin elsewhere.
+Candles and features come straight from the exchange (hourly_inputs), so
+the check works for every coin and without a second database.
 """
 from __future__ import annotations
 
-import logging
 import time
 from typing import Any, Dict, Tuple
 
 import config
 from src.core.coin_names import exchange_coin
 from src.data import hourly_inputs
-
-logger = logging.getLogger(__name__)
-
 
 # Default required components -- the firewall reads from config so
 # operators can soften the gate during data-pipeline bootstraps.
@@ -52,21 +46,12 @@ def _required_components() -> Tuple[str, ...]:
 
 
 def _check_candles(coin: str) -> Tuple[bool, str]:
-    """Are recent 1h candles available, stored or from the exchange?
+    """Does the exchange have recent 1h candles?
 
-    Failure modes: neither has enough of them, or the newest one started
-    more than two hours ago (nobody trades this coin, or the exchange
-    itself is not answering properly).
+    Failure modes: not enough of them, or the newest one started more
+    than two hours ago (nobody trades this coin, or the exchange itself
+    is not answering properly).
     """
-    try:
-        from src.data import feature_store
-
-        rows = feature_store.get_candles(coin, "1h", limit=6) or []
-    except Exception as exc:
-        logger.debug("data_readiness: stored candles for %s: %s", coin, exc)
-        rows = []
-    if len(rows) >= 4 and hourly_inputs.newest_is_recent(rows):
-        return True, "ok"
     try:
         rows = hourly_inputs.exchange_candles(coin)
     except Exception as exc:
@@ -75,7 +60,7 @@ def _check_candles(coin: str) -> Tuple[bool, str]:
         return False, f"insufficient_candles:{len(rows)}"
     if not hourly_inputs.newest_is_recent(rows):
         return False, "stale_candles"
-    return True, "ok_from_exchange"
+    return True, "ok"
 
 
 def _check_funding(coin: str) -> Tuple[bool, str]:
@@ -172,8 +157,8 @@ def _usable_feature_count(features: Any) -> int:
     )
     if aligned:
         return aligned
-    # Generic fallback: any numeric, non-zero values (handles feature
-    # stores that use different naming, e.g. ``rsi_14``).
+    # Generic fallback: any numeric, non-zero values (handles sources
+    # that use different naming, e.g. ``rsi_14``).
     return sum(
         1 for v in features.values()
         if isinstance(v, (int, float)) and float(v) != 0.0
@@ -206,48 +191,16 @@ def complete_features(signal: Any) -> None:
 def _check_feature_vector(signal: Any) -> Tuple[bool, str]:
     """Is feature data *available* for this decision?
 
-    A readiness gate asks "does the data exist?", not "did this specific
-    code path attach it?". So: first check the signal's own context
-    (``complete_features`` has filled it from the exchange if it could);
-    if that's sparse, fall back to a recent vector in the feature store.
-    Only reject when no feature data exists anywhere -- which is the
-    genuine "not ready" case (brand-new coin, or nobody trades it).
+    ``complete_features`` has filled the signal's own context from the
+    exchange if it could, so too few numbers here mean that there are
+    none: a brand-new coin, or one that nobody trades.
     """
     min_overlap = _min_feature_overlap()
     context = getattr(signal, "context", None)
-    if isinstance(context, dict):
-        ctx_features = context.get("features")
-        if _usable_feature_count(ctx_features) >= min_overlap:
-            return True, "ok"
-
-    # Fallback: persisted feature store for this coin.
-    coin = _signal_coin(signal)
-    if coin:
-        try:
-            from src.data import feature_store
-            stored = feature_store.get_feature_vector(coin, "1h")
-        except Exception as exc:
-            logger.debug("data_readiness: feature_store lookup failed: %s", exc)
-            stored = None
-        if isinstance(stored, dict) and hourly_inputs.is_recent(stored.get("timestamp_ms")):
-            # ``timestamp_ms`` is bookkeeping, not a feature.
-            usable = sum(
-                1 for k, v in stored.items()
-                if k != "timestamp_ms"
-                and isinstance(v, (int, float))
-                and float(v) != 0.0
-            )
-            if usable >= min_overlap:
-                return True, "ok_from_feature_store"
-
-    ctx_usable = (
-        _usable_feature_count(context.get("features"))
-        if isinstance(context, dict) else 0
-    )
-    return (
-        False,
-        f"feature_vector_sparse:ctx={ctx_usable},store=0<{min_overlap}",
-    )
+    usable = _usable_feature_count(context.get("features")) if isinstance(context, dict) else 0
+    if usable >= min_overlap:
+        return True, "ok"
+    return False, f"feature_vector_sparse:{usable}<{min_overlap}"
 
 
 _CHECKERS = {

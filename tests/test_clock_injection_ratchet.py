@@ -5,7 +5,7 @@ Background
 `src/core/clock_provider.py` already provides a swappable time source
 (`utc_now()`, `unix_now()`, `unix_ms()`, `iso_now()`) that the replay
 harness uses to slide all time reads back to a deterministic window.
-But ~149 sites in src/signals/, src/learning/, src/trading/, and
+But about 100 sites in src/signals/, src/learning/, src/trading/, and
 src/analysis/ still call `time.time()` / `datetime.now()` directly,
 bypassing the injection point. Those calls return the *current* wall
 clock during replay -- not the replay clock -- which is the
@@ -17,7 +17,7 @@ trees fails CI with a pointer at the canonical helper. Each migration
 PR (replacing a raw call with `clock_provider.utc_now()` etc.) is
 expected to *decrement* the snapshot.
 
-We do not aim for zero immediately. Bulk-replacing 149 sites in one
+We do not aim for zero immediately. Bulk-replacing them in one
 commit is the kind of "big risky change" the audit roadmap explicitly
 calls out as harmful. The ratchet gives us incremental rollout with
 no possibility of regression.
@@ -103,7 +103,7 @@ def _scan_audited_trees() -> list[tuple[str, int, str]]:
 #      `clock_provider.iso_now()`.
 #   5. Decrement SNAPSHOT_TOTAL by the number of migrated occurrences
 #      and run pytest -q tests/test_clock_injection_ratchet.py to confirm.
-SNAPSHOT_TOTAL = 140
+SNAPSHOT_TOTAL = 97
 
 
 def test_no_new_raw_time_reads_on_decision_paths():
@@ -158,14 +158,6 @@ def test_allowlist_files_exist():
         )
 
 
-def test_snapshot_is_within_expected_range():
-    """Locked-in invariant: the snapshot must be > 100 (we have a
-    real legacy backlog) and <= 200 (we haven't regressed
-    catastrophically). If you see this fail, either the ratchet was
-    broken by a bulk addition (>50 new sites) OR a successful migration
-    has shrunk the backlog enough that the lower-bound needs updating."""
-    offenders = _scan_audited_trees()
-    assert 100 <= len(offenders) <= 200, (
-        f"Sanity range broken: {len(offenders)} raw time-reads found. "
-        "Was a bulk migration just landed? Update the range here."
-    )
+def test_the_search_still_finds_the_old_sites():
+    """A search that finds nothing would pass every other test here."""
+    assert len(_scan_audited_trees()) >= 40

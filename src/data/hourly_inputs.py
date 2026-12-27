@@ -1,8 +1,4 @@
-"""Hourly candles and the numbers the entry checks need, straight from the exchange.
-
-The stored history only exists with a Postgres mirror, and there only for the watched coins.  Checks that asked it
-alone turned down every signal without a mirror, and every signal for another coin with one.
-"""
+"""Hourly candles and the numbers the entry checks need, straight from the exchange."""
 from __future__ import annotations
 
 import logging

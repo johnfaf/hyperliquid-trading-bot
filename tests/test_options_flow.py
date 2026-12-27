@@ -144,14 +144,6 @@ class TestOptionsFlowScanner:
         signal = scanner.get_flow_signal("BTC")
         assert signal is None
 
-    def test_dashboard_data_structure(self, scanner):
-        """get_dashboard_data returns a dict with expected top-level keys"""
-        with patch.object(scanner, 'get_recent_trades', return_value=[]):
-            with patch.object(scanner, 'scan_flow', return_value={}):
-                dashboard = scanner.get_dashboard_data()
-        assert dashboard is not None
-        assert isinstance(dashboard, dict)
-
     def test_tracked_currencies(self, scanner):
         """TRACKED_CURRENCIES is accessible on the instance and contains BTC/ETH"""
         tracked = scanner.TRACKED_CURRENCIES

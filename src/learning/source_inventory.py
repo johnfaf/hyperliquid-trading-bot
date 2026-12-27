@@ -23,7 +23,6 @@ _STATE_SEVERITY = {
 
 
 def _default_source_inventory() -> List[Dict[str, Any]]:
-    feature_store_required = bool(getattr(config, "POSTGRES_DSN", ""))
     return [
         {
             "source_name": "hyperliquid_candles",
@@ -122,18 +121,6 @@ def _default_source_inventory() -> List[Dict[str, Any]]:
             "metadata": {"health_probe": "golden_wallets"},
         },
         {
-            "source_name": "feature_store",
-            "category": "derived_features",
-            "required": feature_store_required,
-            "supports_live": True,
-            "supports_historical": True,
-            "point_in_time_safe": True,
-            "min_history_days": 180,
-            "expected_freshness_seconds": 300,
-            "notes": "Canonical model input table.",
-            "metadata": {"health_probe": "feature_store"},
-        },
-        {
             "source_name": "decision_journal",
             "category": "labels",
             "required": True,
@@ -146,9 +133,6 @@ def _default_source_inventory() -> List[Dict[str, Any]]:
             "metadata": {"health_probe": "decision_journal"},
         },
     ]
-
-
-DEFAULT_SOURCE_INVENTORY: List[Dict[str, Any]] = _default_source_inventory()
 
 
 def _now() -> str:
@@ -387,61 +371,6 @@ def _derive_decision_journal_health() -> Dict[str, Any]:
         )
 
 
-def _derive_feature_store_health() -> Dict[str, Any]:
-    try:
-        from src.data import feature_store as fs
-    except Exception as exc:
-        return _snapshot_row(
-            "feature_store",
-            "DEGRADED",
-            freshness_seconds=None,
-            reason=f"feature store import failed: {exc}",
-            metadata={},
-        )
-
-    if not getattr(config, "POSTGRES_DSN", ""):
-        return _snapshot_row(
-            "feature_store",
-            "DEGRADED",
-            freshness_seconds=None,
-            reason="feature store disabled (POSTGRES_DSN not configured)",
-            metadata={"postgres_enabled": False},
-        )
-    try:
-        available = bool(fs._pg_available())
-        if not available:
-            return _snapshot_row(
-                "feature_store",
-                "DOWN",
-                freshness_seconds=None,
-                reason="feature store Postgres backend unavailable",
-                metadata={"postgres_enabled": True},
-            )
-        candle_count = int(fs.get_candle_count() or 0)
-        feature_count = int(fs.get_feature_count() or 0)
-        status = "UP" if (candle_count > 0 or feature_count > 0) else "DEGRADED"
-        reason = (
-            f"feature store ready ({candle_count} candles, {feature_count} features)"
-            if status == "UP"
-            else "feature store reachable but empty"
-        )
-        return _snapshot_row(
-            "feature_store",
-            status,
-            freshness_seconds=0.0,
-            reason=reason,
-            metadata={"candle_count": candle_count, "feature_count": feature_count},
-        )
-    except Exception as exc:
-        return _snapshot_row(
-            "feature_store",
-            "DEGRADED",
-            freshness_seconds=None,
-            reason=f"feature store probe failed: {exc}",
-            metadata={"postgres_enabled": True},
-        )
-
-
 def _registry_row(name: str, state: Dict[str, Any], *, now_ts: float) -> Dict[str, Any]:
     last_success = float(state.get("last_success_at", 0.0) or 0.0)
     freshness = max(0.0, now_ts - last_success) if last_success > 0 else None
@@ -521,7 +450,6 @@ def collect_source_health_snapshot_rows(registry=None) -> List[Dict[str, Any]]:
             "polymarket", "polymarket_price_points", "timestamp_ms"
         )
     rows_by_source["golden_wallets"] = _derive_golden_wallet_health()
-    rows_by_source["feature_store"] = _derive_feature_store_health()
     rows_by_source["decision_journal"] = _derive_decision_journal_health()
 
     return [
@@ -531,17 +459,13 @@ def collect_source_health_snapshot_rows(registry=None) -> List[Dict[str, Any]]:
     ]
 
 
-def seed_source_inventory(
-    rows: Optional[Iterable[Dict[str, Any]]] = None,
-    *,
-    mirror_to_postgres: bool = True,
-) -> int:
+def seed_source_inventory(*, mirror_to_postgres: bool = True) -> int:
     """Upsert the static inventory of learning data sources."""
     from src.data import database as db
 
     now = _now()
     count = 0
-    inventory_rows = list(rows or _default_source_inventory())
+    inventory_rows = _default_source_inventory()
     with db.get_connection(for_read=not mirror_to_postgres) as conn:
         for row in inventory_rows:
             conn.execute(
@@ -581,6 +505,14 @@ def seed_source_inventory(
                 ),
             )
             count += 1
+    # A source that the bot no longer has would be reported as missing for ever.
+    names = [row["source_name"] for row in inventory_rows]
+    gone = f"DELETE FROM source_inventory WHERE source_name NOT IN ({', '.join('?' * len(names))})"
+    if mirror_to_postgres:
+        db.delete_on_each(gone, names)
+    else:
+        with db.get_connection(for_read=True) as conn:  # SQLite alone
+            conn.execute(gone, names)
     return count
 
 

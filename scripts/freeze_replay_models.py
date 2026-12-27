@@ -1,23 +1,18 @@
 #!/usr/bin/env python3
 """Train + freeze ML model artifacts for use inside the replay harness.
 
-The bot's ML layer in production is two components:
+The bot has one such model, XGBoostRegimeForecaster
+(src/signals/xgboost_regime_forecaster.py):
 
-  1. XGBoostRegimeForecaster (src/signals/xgboost_regime_forecaster.py)
-     - Multi-class classifier over {crash, neutral, bullish}
-     - Features: funding_rate, funding_slope, orderbook_imbalance,
-       volatility_5m, basis_spread, options_flow_conviction
-     - Trained walk-forward on the `regime_history` table that the bot
-       accumulates each cycle.
-     - Artifact: models/regime_xgboost.json + .meta.json
+  - Multi-class classifier over {crash, neutral, bullish}
+  - Features: funding_rate, funding_slope, orderbook_imbalance,
+    volatility_5m, basis_spread, options_flow_conviction
+  - Trained walk-forward on the `regime_history` table that the bot
+    accumulates each cycle.
+  - Artifact: models/regime_xgboost.json + .meta.json
 
-  2. AlphaPipeline (src/signals/feature_store_alpha.py)
-     - Reads from Postgres `feature_store`
-     - Trains its own walk-forward classifier
-     - Artifact: depends on its config
-
-The replay harness has these excluded from REPLAY_PROFILE by default --
-running them as-is would either (a) use a model trained on data that
+The replay harness has it excluded from REPLAY_PROFILE by default --
+running it as-is would either (a) use a model trained on data that
 overlaps the replay window (look-ahead!), or (b) retrain mid-replay
 using state that didn't exist at replay-time.
 
@@ -100,17 +95,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
     print("  ML MODEL TRAINING AUDIT")
     print("=" * 78)
     print()
-    print("Models the production bot uses:")
-    print("  1. XGBoostRegimeForecaster")
+    print("Model the production bot uses:")
+    print("  XGBoostRegimeForecaster")
     print("     features: funding_rate, funding_slope, orderbook_imbalance,")
     print("               volatility_5m, basis_spread, options_flow_conviction")
     print("     training data: rows from the `regime_history` table")
     print("     artifact:     models/regime_xgboost.json")
-    print()
-    print("  2. AlphaPipeline (feature_store_alpha.py)")
-    print("     features: Postgres feature_store (alpha_features schema)")
-    print("     training data: live feature_store rows")
-    print("     artifact:     model bytes in alpha_pipeline state")
     print()
     print("Available locally:")
     coverage = _cache_coverage(args.cache_db)
@@ -154,8 +144,6 @@ def cmd_audit(args: argparse.Namespace) -> int:
     print("Verdict:")
     print("  - XGBoost training is possible iff replay_regime_history.db has")
     print("    >= ~50 rows. Generate with --generate-history.")
-    print("  - Alpha pipeline training needs a Postgres feature_store -- skipped")
-    print("    by default in REPLAY_PROFILE.")
     print()
     print("Reproducibility note:")
     print("  Synthesized regime_history is derived from RULE-BASED labels on")
@@ -302,8 +290,7 @@ def cmd_train_xgboost(args: argparse.Namespace) -> int:
     # Simple feature: lagged confidence + label distribution over last N rows.
     # NOTE: this is a STAND-IN for the full feature set the production model
     # uses (funding_rate, orderbook_imbalance, ...) which we don't have
-    # historically. This is intentionally simple; real training needs the
-    # production feature_store.
+    # historically. This is intentionally simple.
     X = np.array([[float(r[2] or 0.0)] for r in rows], dtype=np.float64)
     y = np.array([int(r[1]) for r in rows], dtype=np.int64)
 

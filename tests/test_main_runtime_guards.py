@@ -83,7 +83,7 @@ def test_trading_cycle_checks_kill_switch_before_work(monkeypatch):
     monkeypatch.setattr(main, "check_file_kill_switch", lambda _container: True)
     monkeypatch.setattr(
         main,
-        "run_feature_cycle",
+        "run_trading_cycle",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should not run")),
     )
 
@@ -204,8 +204,9 @@ def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
     assert registered[0][1] >= 15.0
     assert registered[0][2] == 5.0
     assert calls[0] == ("bg-heartbeat", False)
-    assert [job[:2] for job in registered[-2:]] == [("bg-refused-signals", 3600), ("bg-housekeeping", 60)]
-    assert calls[-2:] == [("bg-refused-signals", False), ("bg-housekeeping", False)]
+    assert [job[:2] for job in registered[-3:]] == [
+        ("bg-refused-signals", 3600), ("bg-housekeeping", 60), ("bg-market-history", 1800)]
+    assert calls[-3:] == [("bg-refused-signals", False), ("bg-housekeeping", False), ("bg-market-history", False)]
 
 
 def test_register_background_tasks_staggers_heavy_scanners(monkeypatch):

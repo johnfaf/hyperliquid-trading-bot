@@ -106,16 +106,6 @@ def _arena(bot, facts):
     return WAITING, f"None of the {stats['total_agents']} has earned enough on past prices to trade."
 
 
-def _learned(bot, facts):
-    stats = bot.alpha_pipeline.get_stats()
-    if not stats["enabled"]:
-        return OFF, "It learns from the Postgres database, which this bot does not use."
-    passed = [horizon for horizon, model in stats["recent_models"].items() if model["eligible"]]
-    if not passed:
-        return WAITING, "No forecast has passed its own test yet."
-    return ON, f"Forecasts that passed their test: {', '.join(map(str, passed))}."
-
-
 def _polymarket(bot, facts):
     seen = facts["feeds"].get("polymarket", {})
     if seen.get("state") == "DOWN":
@@ -143,7 +133,6 @@ IDEAS = (
     ("whale_trade", "Large trades", "Follows trades above $100,000 on Crypto.com.", "whale_scanner", _large_trades),
     ("polymarket", "Polymarket odds", "Takes fast moves in crypto questions as a hint. It only reads them.",
      "polymarket", _polymarket),
-    ("ml_alpha", "Learned forecast", "Learns from past prices where a coin goes next.", "alpha_pipeline", _learned),
 )
 
 
