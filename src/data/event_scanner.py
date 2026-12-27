@@ -19,24 +19,23 @@ import config
 log = logging.getLogger(__name__)
 
 EASTERN = ZoneInfo("America/New_York")
-FIGURES = {"Employment Situation", "Consumer Price Index", "Producer Price Index"}
-DECISIONS = {"FOMC Meeting", "FOMC Press Conference"}
 
 
 def figures(text):
-    """From the calendar file of the Bureau of Labor Statistics."""
-    for entry in text.split("BEGIN:VEVENT")[1:]:
-        start, title = re.search(r"DTSTART[^:]*:(\d{8}T\d{4})", entry), re.search(r"SUMMARY:(.*)", entry)
-        if start and title and title[1].strip() in FIGURES:
-            yield datetime.strptime(start[1], "%Y%m%dT%H%M").replace(tzinfo=EASTERN), title[1].strip()
+    """From the page of one release of the Bureau of Labor Statistics.  Their calendar file gets a new year too late."""
+    what = re.search(r"Schedule of Releases for (?:the )?([^<]+)<", text)[1].strip()
+    for month, day, time in re.findall(r"<td>\s*(\w{3})\.? (\d+, \d{4})\s*</td>\s*<td>\s*(\d+:\d\d [AP]M)", text):
+        yield datetime.strptime(f"{month} {day} {time}", "%b %d, %Y %I:%M %p").replace(tzinfo=EASTERN), what
 
 
 def decisions(text):
-    """From the calendar file of the Federal Reserve.  A few very old entries have no month."""
-    for entry in json.loads(text.lstrip("\ufeff"))["events"]:
-        if entry.get("title") in DECISIONS and entry.get("month"):
-            when = f"{entry['month']}-{entry['days']} {entry['time'].replace('.', '')}"
-            yield datetime.strptime(when, "%Y-%m-%d %I:%M %p").replace(tzinfo=EASTERN), entry["title"]
+    """From the Fed's page of meetings.  The decision comes at 2 pm on the last day, the press conference at 2:30 pm."""
+    for year, meetings in re.findall(r">(\d{4}) FOMC Meetings<(.*?)(?=>\d{4} FOMC Meetings<|\Z)", text, re.S):
+        # "Apr/May 30-1" ends in May. A vote without a meeting has more words behind its day.
+        for month, day in re.findall(r"meeting__month[^>]*>\s*<strong>(?:\w+/)?(\w{3})\w*</strong>\s*</div>\s*<div[^>]*meeting__date[^>]*>\s*(?:\d+-)?(\d+)\*?\s*<", meetings):
+            last_day = datetime.strptime(f"{month} {day} {year}", "%b %d %Y").replace(tzinfo=EASTERN)
+            yield last_day.replace(hour=14), "FOMC Meeting"
+            yield last_day.replace(hour=14, minute=30), "FOMC Press Conference"
 
 
 def outages(text):
@@ -48,8 +47,10 @@ def outages(text):
 
 # Name, address, reader, minutes between two looks
 CALENDARS = (
-    ("US jobs and inflation dates", "https://www.bls.gov/schedule/news_release/bls.ics", figures, 720),
-    ("Fed dates", "https://www.federalreserve.gov/json/calendar.json", decisions, 720),
+    ("US jobs dates", "https://www.bls.gov/schedule/news_release/empsit.htm", figures, 720),
+    ("US consumer price dates", "https://www.bls.gov/schedule/news_release/cpi.htm", figures, 720),
+    ("US producer price dates", "https://www.bls.gov/schedule/news_release/ppi.htm", figures, 720),
+    ("Fed dates", "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm", decisions, 720),
 )
 STATUS_PAGES = (
     ("Coinbase", "https://status.coinbase.com/api/v2/incidents/unresolved.json", outages, 15),
@@ -76,8 +77,8 @@ class EventScanner:
                 answer = self.session.get(address, timeout=15)
                 answer.raise_for_status()
                 found = list(reader(answer.content.decode("utf-8", "replace")))
-                if not found and reader is not outages:
-                    raise ValueError("no dates in it")
+                if reader is not outages and not any(when > now for when, _ in found):
+                    raise ValueError("no date ahead in it")
             except (requests.RequestException, ValueError, KeyError, TypeError) as error:
                 log.warning("Cannot read %s: %s", name, error)
                 self.sources[name] = {"ok": False, "looked": now, "error": str(error)[:160]}
