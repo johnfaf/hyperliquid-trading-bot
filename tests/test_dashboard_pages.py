@@ -129,9 +129,10 @@ def test_the_real_positions_are_shown_with_their_stops(client, trader):
     page = client.get("/positions").text
     assert "daily loss of $52" in page and page.count('data-open="close-position"') == 2
     assert page.count("No stop") == 1 and "85,100" in page and "87,300" in page and "No price" in page
-    trader.dry_run = True                       # Without real orders this part is left out
+    trader.dry_run = True                       # Without real orders this part is left out, and nobody asks for it
+    trader.get_positions = None
     invalidate()
-    assert "Real positions" not in client.get("/positions").text
+    assert "Real positions" not in client.get("/positions").text and client.get("/api/positions").json()["positions"] == []
 
 
 def test_what_the_exchange_does_not_answer_is_never_shown_as_nothing(client, trader):

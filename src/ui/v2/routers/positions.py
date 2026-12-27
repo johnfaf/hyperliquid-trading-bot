@@ -79,12 +79,13 @@ def _real_book(trader: Any) -> Dict[str, Any]:
 def _build_payload() -> Dict[str, Any]:
     bot = get_components()
     trader = bot.live_trader
+    dry_run = bool(getattr(trader, "dry_run", True)) if trader else True
     return {
         "paper": open_book(),
         "live_available": trader is not None,
-        "dry_run": bool(getattr(trader, "dry_run", True)) if trader else True,
+        "dry_run": dry_run,
         "calibration": {"live_paused": bool(bot.calibration and _ask(bot.calibration, "is_live_paused"))},
-        **(_real_book(trader) if trader else {"positions": [], "kill_switch": {"active": False}}),
+        **({"positions": [], "kill_switch": {"active": False}} if dry_run else _real_book(trader)),
     }
 
 
