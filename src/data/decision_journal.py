@@ -50,15 +50,10 @@ def _record_write_failure(area: str, exc: Exception) -> None:
         )
 
 
-def get_write_failure_stats() -> Dict[str, Any]:
+def write_failures() -> int:
+    """How many entries could not be stored since the start."""
     with _WRITE_FAILURE_LOCK:
-        by_area = dict(_WRITE_FAILURES)
-        last_log = dict(_WRITE_FAILURE_LAST_LOG)
-    return {
-        "total": int(sum(by_area.values())),
-        "by_area": by_area,
-        "last_log_ts": last_log,
-    }
+        return sum(_WRITE_FAILURES.values())
 
 
 POSTGRES_DECISION_SNAPSHOT_DDL = """

@@ -27,7 +27,7 @@ The bot runs on three clocks:
 
 - **Every minute:** checks open trades against their stop and target, looks for new trades of the best wallets.
 - **Every 15 minutes:** reads the market phase of each coin, scores strategies, and sends every idea through the [signal pipeline](#signal-pipeline).
-- **Once a day:** goes through the exchange's leaderboard, looks at the 500 best wallets that trade as much as a person can, tests what copying each would have paid, and works out how they trade.
+- **Once a day:** goes through the exchange's leaderboard, looks at the 500 best wallets that trade as much as a person can, tests what copying each would have paid, and works out how they trade. Copies have [not made a profit](docs/copying-wallets.md) so far.
 
 Most ideas are refused, on purpose. Each one has to pass checks on its data, its size, the limits for losses and open trades, waiting times, funding, and the coin's own trend. [Which price rules are used, and how they did on real prices since 2020](docs/entry-rules.md). Every refusal has a name: the dashboard page **Refusals** counts them and shows an hour later whether each kind was right.
 

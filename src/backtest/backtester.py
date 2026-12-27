@@ -1,26 +1,13 @@
-"""
-Vectorized Backtester
-=====================
-Phase 1 of the institutional roadmap: event-driven backtester that replays
-golden wallet fills through the copy-trading logic with configurable parameters.
+"""Replays the stored trades of the tested wallets through a small copy of the bot: stop, target, sizes, limits.
 
-Architecture:
-  1. Load historical fills from the `wallet_fills` table (already penalised)
-  2. Generate copy-trade signals from the fill stream (lag-adjusted)
-  3. Run signals through a simulated DecisionFirewall + position manager
-  4. Compute strategy-level metrics: Sharpe, max DD, profit factor, win rate
-  5. Store each run in the `experiments` table for comparison
+It reads the table `wallet_fills`, which the daily wallet search fills, and asks the network for nothing.  Each run is
+kept in the table `experiments`, so that runs can be compared:
 
-Usage:
-    python -m src.backtester --wallet 0xabc... --initial-balance 10000
-    python -m src.backtester --all-golden --sweep         # parameter sweep
-    python -m src.backtester --experiment exp_001 --show   # view past run
+    python -m src.backtest.backtester --all-golden                 # every wallet whose copies would have paid
+    python -m src.backtest.backtester --all-golden --sweep         # many settings, one after the other
+    python -m src.backtest.backtester --list-experiments           # earlier runs
 
-Design decisions:
-  - Vectorised where possible (numpy for equity curves, drawdown, returns)
-  - No live API calls — everything from DB
-  - Deterministic: same params + same data = same result (seeded RNG)
-  - Slippage model matches golden_wallet.py (configurable bps)
+Whether copying wallets pays at all is answered by scripts/check_wallet_copies.py (docs/copying-wallets.md).
 """
 import logging
 import json
@@ -1086,23 +1073,23 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Backtest a specific golden wallet
-  python -m src.backtester --wallet 0xabc123...
+  # One wallet
+  python -m src.backtest.backtester --wallet 0xabc123...
 
-  # Backtest all golden wallets
-  python -m src.backtester --all-golden
+  # Every wallet whose copies would have paid
+  python -m src.backtest.backtester --all-golden
 
   # Parameter sweep across stop-loss values
-  python -m src.backtester --all-golden --sweep
+  python -m src.backtest.backtester --all-golden --sweep
 
   # Custom config
-  python -m src.backtester --all-golden --stop-loss 0.03 --take-profit 0.15
+  python -m src.backtest.backtester --all-golden --stop-loss 0.03 --take-profit 0.15
 
   # List past experiments
-  python -m src.backtester --list-experiments
+  python -m src.backtest.backtester --list-experiments
 
   # Show a specific experiment
-  python -m src.backtester --show-experiment bt_20260324_120000_42
+  python -m src.backtest.backtester --show-experiment bt_20260324_120000_42
         """
     )
 

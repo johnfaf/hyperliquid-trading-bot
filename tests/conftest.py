@@ -6,6 +6,7 @@ don't need their own sys.path.insert hacks.
 """
 import sys
 import os
+import contextlib
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -20,7 +21,10 @@ import pytest  # noqa: E402  -- must follow the sys.path shim above
 
 _TEST_DB_DIR = tempfile.TemporaryDirectory(prefix="hyperliquid-pytest-")
 _TEST_DB = os.path.join(_TEST_DB_DIR.name, "bot.db")
+_KILL_SWITCH = os.path.join(_TEST_DB_DIR.name, "kill_switch.json")
 os.environ["HL_BOT_DB"] = _TEST_DB
+# Where a real bot keeps its files in /data, an emergency stop that a test pulls would stop that bot.
+os.environ["LIVE_KILL_SWITCH_STATE_FILE"] = _KILL_SWITCH
 os.environ["DB_BACKEND"] = "sqlite"
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
@@ -34,6 +38,8 @@ _RESET_TABLES = (
 
 
 def _clear_test_state():
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(_KILL_SWITCH)
     # Never follow a runtime config override from this destructive fixture.
     with closing(sqlite3.connect(_TEST_DB)) as _conn, _conn:
         for table in _RESET_TABLES:
@@ -62,6 +68,7 @@ def _reset_persistent_runtime_state(monkeypatch):
     monkeypatch.setenv("DB_BACKEND", "sqlite")
     monkeypatch.setattr(config, "DB_PATH", _TEST_DB)
     monkeypatch.setattr(config, "DB_BACKEND", "sqlite")
+    monkeypatch.setattr(config, "LIVE_KILL_SWITCH_STATE_FILE", _KILL_SWITCH)
     monkeypatch.setattr(database, "_DB_PATH", _TEST_DB)
     try:
         _clear_test_state()

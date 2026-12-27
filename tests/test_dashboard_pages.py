@@ -230,6 +230,13 @@ def test_a_part_that_works_badly_is_not_shown_as_working():
     assert row("Trade memory")["now"] == "Remembers 1 trade. The last three saves failed."
 
 
+def test_entries_that_could_not_be_stored_show_up(monkeypatch):
+    running("bg-housekeeping")
+    assert row("Database")["state"] == parts.ON
+    monkeypatch.setattr(decision_journal, "_WRITE_FAILURES", {"snapshot_write": 1, "status_update": 2})
+    assert row("Database")["state"] == parts.LIMITED and "3 entries about ideas could not be stored" in row("Database")["now"]
+
+
 def test_a_source_shows_what_its_ideas_became(client):
     running("options_flow")
     refuse("Low confidence 14% < 40%", source="options_flow")
