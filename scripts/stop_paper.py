@@ -82,7 +82,7 @@ def main():
     try:
         compare(args.database, read_receipt(args.receipt))
         if args.container:
-            subprocess.run(["docker", "stop", "--time", "60", args.container], check=True)
+            subprocess.run(["docker", "stop", "-t", "60", args.container], check=True)
     except (NoSafeCopy, sqlite3.Error, OSError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"The paper bot was not stopped: {exc}\n")
 
