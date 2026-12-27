@@ -9,7 +9,7 @@ import pytest
 
 import config
 from src.data import database as db
-from src.trading.trade_decision_memory import COPY_CONCENTRATION_STUDY, entry_memory
+from src.trading.trade_decision_memory import COPY_CONCENTRATION_STUDY, COPY_REASONS, entry_memory
 from src.ui.v2.app import create_app
 from src.ui.v2.trade_review import detail, how_it_ended, review
 
@@ -80,8 +80,8 @@ def test_detail_only_links_an_exact_record_and_never_guesses(ledger):
     path, _ = ledger
     trade = detail(1, path=path)
     assert trade["entry_reason"] == "Followed wallet increased BTC long exposure"
-    assert trade["events"][0]["stage"] == "paper_execution"
-    assert trade["events"][-1]["stage"] == "paper_close"
+    assert [(event["step"], event["reason"]) for event in trade["events"]] == [
+        ("Paper trade", "Paper trade opened"), ("Paper trade closed", "Stop loss")]
     assert trade["selected_at"] is None
     old = detail(2, path=path)
     assert old["entry_reason"] is None and not old["linked"] and not old["events"]
@@ -180,11 +180,27 @@ def test_review_requires_sign_in_and_exposes_trade_details(ledger, monkeypatch):
     response = client.get("/trades/1")
     assert response.status_code == 200
     assert "Followed wallet increased BTC long exposure" in response.text
-    assert "paper trade opened" in response.text and 'href="/audit/matching"' in response.text
+    assert "Paper trade opened" in response.text and 'href="/audit/matching"' in response.text
     assert "-4.0% of the money used" not in response.text and "-40.0% of the money used" in response.text
     assert "It is still open" in client.get("/trades/5").text
     assert "test-review-token" not in response.text
     assert client.get("/trades/9999").status_code == 404
+
+
+@pytest.mark.parametrize("lag, words", [(120.0, "Worse than the wallet by"), (-701.0, "Better than the wallet by")])
+def test_a_copy_says_in_plain_words_why_and_at_what_price_it_went_in(ledger, monkeypatch, operator_session, lag, words):
+    path, _ = ledger
+    memory = entry_memory(SimpleNamespace(regime="ranging"), route="copy_trade", reason=COPY_REASONS["copy_open"],
+                          copy={"type": "copy_open", "source_entry_price": 101.0, "copy_lag_bps": lag})
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE paper_trades SET metadata=? WHERE id=1", (json.dumps({
+            "source": "copy_trade", "source_trader": "0x" + "a" * 40, "entry_decision": memory}),))
+    monkeypatch.setattr(config, "DB_PATH", str(path))
+    client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
+    page = operator_session(client).get("/trades/1").text
+    assert "The wallet went into this coin, or already held it when the bot first looked." in page
+    assert words in page and f"{abs(lag) / 100:.2f}%" in page
+    assert "Without direction" in page and "ranging" not in page
 
 
 @pytest.mark.parametrize("reason, stop_type, words", [

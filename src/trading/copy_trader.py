@@ -650,9 +650,10 @@ class CopyTrader:
         """This signal ends here without a position."""
         release(self.firewall, signal)
         decision_id = decision_journal.resolve_decision_id(signal)
+        seen = {name: signal.context[name] for name in ("market_side_alignment", "ev_breakdown") if signal.context.get(name)}
         if decision_journal.finalize_decision(
             decision_id, final_status=status, stage=stage, reason=reason,
-            confidence=signal.confidence, firewall_decision=firewall_decision,
+            confidence=signal.confidence, firewall_decision=firewall_decision, metadata=seen or None,
         ):
             decision_journal.record_decision_outcome(decision_id)
 

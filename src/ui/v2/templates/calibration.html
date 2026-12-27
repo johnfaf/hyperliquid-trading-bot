@@ -4,7 +4,7 @@
 <div class="desk-content">
   <header class="desk-pagehead">
     <div><div class="desk-kicker">{{ icon("activity", 15) }} <a class="desk-table-link" href="/sources">Sources</a></div><h1>Confidence check</h1>
-      <p class="desk-muted">Every idea says how sure it is. The bot compares that with how often such ideas won, and corrects it</p></div>
+      <p class="desk-muted">Every idea says how sure it is. This shows how often such ideas really won</p></div>
     <div class="desk-actions"><a href="/calibration" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
   </header>
   {% include "partials/calibration_summary.html" %}
@@ -25,15 +25,15 @@
 
   <section class="desk-panel" id="groups">
     <div class="desk-panel-heading"><div><h2>By source, side and market phase</h2>
-      <p>With fewer than {{ data.global.min_outcomes }} trades, no idea of a group counts as more than 50% sure</p></div></div>
+      {% if data.global.new_leverage %}<p>With fewer than {{ data.global.enough }} finished trades, a group trades with at most {{ "{:g}".format(data.global.new_leverage) }}&times; leverage</p>{% endif %}</div></div>
     {% if data.sources %}
     <div class="desk-table-scroll" tabindex="0" aria-label="By source, side and market phase">
       <table class="desk-table desk-parts"><thead><tr><th scope="col">Source</th><th scope="col">Side</th><th scope="col">Market phase</th><th scope="col">Trades</th><th scope="col">Average error</th><th scope="col">State</th></tr></thead>
         <tbody>{% for row in data.sources %}
           <tr><th scope="row">{{ row.name }}{% if row.which %}<small>{{ row.which }}</small>{% endif %}</th>
-            <td>{{ "Both" if row.side == "_" else row.side|capitalize }}</td><td>{{ "Any" if row.regime == "any" else row.regime|replace("_", " ")|capitalize }}</td>
+            <td>{{ "Both" if row.side == "_" else row.side|capitalize }}</td><td>{{ row.phase }}</td>
             <td>{{ "{:.0f}".format(row.samples) }}</td><td>{{ "{:.0f} points".format(100 * row.ece) if row.ece is not none else "" }}</td>
-            <td>{{ badge("Too few yet") if row.samples < data.global.min_outcomes else badge("Used", "good") }}</td></tr>
+            <td>{{ badge("New") if row.samples < data.global.enough else badge("Enough trades", "good") }}</td></tr>
         {% endfor %}</tbody></table>
     </div>
     {% else %}<p class="desk-decision-empty">No finished paper trade to learn from yet.</p>{% endif %}

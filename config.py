@@ -721,46 +721,6 @@ LIVE_DAILY_PNL_REFRESH_FAILURE_THRESHOLD = max(
 CALIBRATION_HALF_LIFE_DAYS = float(
     os.environ.get("CALIBRATION_HALF_LIFE_DAYS", "30")
 )
-# Per-source minimum outcomes before we trust calibrated confidence at
-# all. Below this threshold, predictions are capped to the cold-start
-# prior (CALIBRATION_COLDSTART_PRIOR) so an uncalibrated source cannot
-# emit aggressive confidences.
-CALIBRATION_MIN_OUTCOMES = int(
-    os.environ.get("CALIBRATION_MIN_OUTCOMES", "30")
-)
-CALIBRATION_COLDSTART_PRIOR = float(
-    os.environ.get("CALIBRATION_COLDSTART_PRIOR", "0.50")
-)
-# Above this minimum we still apply Bayesian shrinkage; we only trust
-# the empirical isotonic fit once a source crosses this many outcomes.
-CALIBRATION_ISOTONIC_MIN_OUTCOMES = int(
-    os.environ.get("CALIBRATION_ISOTONIC_MIN_OUTCOMES", "100")
-)
-# Hierarchical / empirical-Bayes calibration (default OFF).
-# Problem it solves: outcomes fragment across (source|side|regime) cells, so on
-# a thin account every cell sits below CALIBRATION_MIN_OUTCOMES and confidence
-# collapses to the cold-start prior (the flat ~0.50 we observed). When enabled,
-# a thin fine cell BORROWS STRENGTH from its parents up the ladder
-#   global -> source|*|any -> source|side|any -> source|side|regime
-# via beta-binomial shrinkage, so a source with enough *total* evidence (spread
-# across regimes) gets a real calibrated confidence instead of the prior cap.
-# Falls back to the exact legacy cold-start cap when even the parents are thin,
-# so it never makes an evidence-free source more aggressive. OFF => byte-for-byte
-# identical to current behaviour.
-CALIBRATION_HIERARCHICAL_ENABLED = os.environ.get(
-    "CALIBRATION_HIERARCHICAL_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-# Beta-binomial shrinkage strength K when blending a ladder level toward its
-# parent estimate: est = (wins + K*parent_est) / (n + K). Higher = more
-# shrinkage toward the parent (more conservative).
-CALIBRATION_HIERARCHICAL_SHRINKAGE = float(
-    os.environ.get("CALIBRATION_HIERARCHICAL_SHRINKAGE", "10.0")
-)
-# Blend strength between the empirical-Bayes rate and the raw predicted
-# confidence: w_emp = src_n / (src_n + N). Lower N = trust the EB rate sooner.
-CALIBRATION_HIERARCHICAL_BLEND_N = float(
-    os.environ.get("CALIBRATION_HIERARCHICAL_BLEND_N", "10.0")
-)
 # ── DecisionEngine EV-first ranking (algo #3, default OFF) ──
 # The engine ranks candidates on a heuristic composite (score 0.35, regime
 # 0.25, freshness/consensus/diversity 0.45 combined) -- so the thing that

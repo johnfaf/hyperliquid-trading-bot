@@ -16,8 +16,11 @@ and collects results. `COPY_TRADER_ENABLED=false` switches it off.
 4. It copies the best of those with at least 10 (`TRADER_MIN_CLOSED_TRADES`) finished positions and a profit in that
    test. The minute scan watches the first 10 (`COPY_TRADER_SCAN_TOP_N`), a live feed the next 10.
 
-A copy opens when the wallet goes into a coin. It closes at the bot's own stop, target or time limit, or when the
-wallet closes or halves its position. The Traders page shows the test of every wallet, and you can leave one out by hand.
+A copy opens when the wallet goes into a coin. When the bot looks at a wallet for the first time (after a start, or when
+the daily search has found it), it treats what the wallet already holds the same way. Each scan opens only the best new
+copy (`COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE`); the others are not offered again. A copy closes at the bot's own stop,
+target or time limit, or when the wallet closes or halves its position. The Traders page shows the test of every wallet,
+and you can leave one out by hand.
 
 ## What the test showed
 
@@ -36,6 +39,10 @@ average nine times out of ten.
 - Wallets whose earlier copies had paid did 0.18% better than the others (−0.01 to +0.36). That is not certain: one half
   of the sample showed it clearly, the other half not at all.
 - The bot's exits did no worse than the wallet's own, and no worse than wider stops or more time.
+- The wallets were chosen on the last day, among those that had made money by then. So these numbers are too good rather
+  than too bad.
+- Going in late is no worse than going in with the wallet. Copies of what the wallets already held at noon of each day
+  lost 0.22% (−0.26 to −0.17), although half of those positions were more than 140 hours old.
 
 `python -m scripts.check_wallet_copies` draws new wallets and makes this table again. It takes about 45 minutes.
 

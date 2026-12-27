@@ -1,7 +1,6 @@
 """Confidence check: how sure the ideas were, against how often they won.
 
-The bot corrects every idea's confidence with these numbers (``CalibrationTracker``), so an idea that says 60% counts
-as much as such ideas have really won.
+``CalibrationTracker`` only measures this.  What follows from it: a group with few finished trades gets little leverage.
 """
 from __future__ import annotations
 
@@ -10,11 +9,13 @@ from typing import Any, Dict
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+import config
 from src.signals.calibration import decompose_calibration_key
 from src.ui.v2.auth import require_auth
 from src.ui.v2.cache import get_ttl
 from src.ui.v2.refusal_report import source_name
 from src.ui.v2.state import get_components
+from src.ui.v2.words import phase
 
 router = APIRouter()
 
@@ -27,12 +28,15 @@ def _summary_payload(cal) -> Dict[str, Any]:
         source, side, regime = decompose_calibration_key(key)
         name, which = source_name(source)
         rows.append({"key": key, "source": source, "name": name, "which": which, "side": side, "regime": regime,
+                     "phase": phase(regime),
                      "samples": row["total_records"], "ece": row["ece"], "brier": row["brier"],
                      "quality": row["calibration_quality"]})
     rows.sort(key=lambda row: -row["samples"])
     return {
         "global": {"ece": overall["ece"], "brier": overall["brier"], "samples": overall["total_records"],
-                   "live_paused": cal.is_live_paused(), "n_sources": len(rows), "min_outcomes": cal.min_outcomes},
+                   "live_paused": cal.is_live_paused(), "n_sources": len(rows),
+                   "enough": config.COLDSTART_CALIBRATION_MIN_SAMPLES,
+                   "new_leverage": config.COLDSTART_MAX_LEVERAGE if config.COLDSTART_LEVERAGE_CLAMP_ENABLED else None},
         "sources": rows,
         "curve": [row for row in cal.get_calibration_curve("global") if row["count"] > 0],
     }

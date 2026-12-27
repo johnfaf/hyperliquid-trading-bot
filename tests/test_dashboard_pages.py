@@ -19,6 +19,7 @@ from src.ui.v2.app import _TEMPLATES_DIR, create_app, price
 from src.ui.v2.cache import invalidate
 from src.ui.v2.routers import audit, tested, traders
 from src.ui.v2.trade_review import open_book
+from src.ui.v2.words import plain
 
 NOW = datetime.now(timezone.utc)
 PAGES = ("/running", "/refusals", "/crash-buyer", "/positions", "/traders", "/audit", "/tested")
@@ -231,6 +232,7 @@ def test_a_part_that_works_badly_is_not_shown_as_working():
 
 
 def test_entries_that_could_not_be_stored_show_up(monkeypatch):
+    monkeypatch.setattr(decision_journal, "_WRITE_FAILURES", {})      # Other tests break the database on purpose.
     running("bg-housekeeping")
     assert row("Database")["state"] == parts.ON
     monkeypatch.setattr(decision_journal, "_WRITE_FAILURES", {"snapshot_write": 1, "status_update": 2})
@@ -637,7 +639,21 @@ def test_a_decision_shows_what_its_costs_ask_of_it(client):
 
 def test_a_decision_without_details_can_be_opened(client):
     refuse("rejected_data_readiness")
-    assert "BTC long" in client.get("/audit/page0").text
+    page = client.get("/audit/page0").text
+    assert "BTC long" in page and "The market then" not in page
+
+
+@pytest.mark.parametrize("reason, words", [
+    ("Current market read blocks short: BTC is trending_up (61% sure)", "Current market read blocks short: BTC is rising (61% sure)"),
+    ("Regime pauses breakout: ETH is ranging (conf 80%)", "Regime pauses breakout: ETH is without direction (conf 80%)"),
+    ("copy_execution_cap", "Copy execution cap"), ("", ""), (None, ""),
+])
+def test_a_reason_is_shown_without_the_bots_own_names(client, reason, words):
+    assert plain(reason) == words
+    if reason:
+        refuse(reason)
+        for page in ("/refusals", "/audit", "/audit/page0"):
+            assert words in client.get(page).text and reason not in client.get(page).text
 
 
 def test_an_unreadable_journal_is_named(client, monkeypatch):

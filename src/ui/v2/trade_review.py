@@ -8,9 +8,10 @@ from pathlib import Path
 import sqlite3
 
 import config
-from src.trading.trade_decision_memory import COPY_CONCENTRATION_STUDY, is_copy_metadata, number
+from src.trading.trade_decision_memory import COPY_CONCENTRATION_STUDY, COPY_REASONS, is_copy_metadata, number
 from src.ui.v2.desk import host_status, read_sqlite
 from src.trading.paper_reporting import completed_week, metrics, valuation
+from src.ui.v2.words import outcome, phase, plain, step
 
 COLUMNS = "id, coin, side, status, opened_at, closed_at, entry_price, exit_price, size, leverage, pnl, stop_loss, take_profit, metadata"
 STOP_REASONS = {"stop_loss", "trailing_stop"}
@@ -18,6 +19,10 @@ MAX_ROWS = 5000
 ENDS = {"take_profit": "Target reached", "stop_loss": "Stop-loss", "trailing_stop": "Stop-loss moved closer", "time_limit": "Time was up",
         "source_exit": "The wallet closed", "source_reduce": "The wallet closed a part", "manual_dashboard_close": "Closed by hand",
         "live_reconciled_closed": "Closed at the exchange"}
+COPIED = {"copy_open": "The wallet went into this coin, or already held it when the bot first looked.",
+          "copy_scale_in": "The wallet made its position much larger.", "copy_flip": "The wallet turned its position around.",
+          "golden_copy": "The wallet held this position."}
+WHY = {COPY_REASONS[event]: text for event, text in COPIED.items()}      # Trades keep the text, not the event.
 STOPS = {"equity_history_unavailable": "the value of the account has not been recorded yet",
          "equity_snapshot_stale": "the last value of the account is too old", "equity_quotes_incomplete": "a price is missing",
          "daily_equity_loss_limit": "the loss limit of the day is reached",
@@ -279,20 +284,21 @@ def detail(trade_id, *, path=None, immutable=False):
                         SELECT created_at, stage, status, reason FROM decision_stage_events
                         WHERE decision_id=? ORDER BY created_at,event_id LIMIT 50
                         """, (linked["decision_id"],))]
-                    for event in events:
-                        event["created_at"] = utc_text(event["created_at"])
+                    events = [{"at": utc_text(event["created_at"]), "step": step(event["stage"]), "result": outcome(event["status"]),
+                               "reason": plain(event["reason"])} for event in events]
         evidence = as_dict(linked.get("metadata"))
         why = as_dict(evidence.get("why_entered"))
         regime = as_dict(evidence.get("market_read"))
         entry = trade["entry"]
+        reason = entry.get("reason") or why.get("signal_reason")
         trade.update(
             linked=linked, events=events,
             decision_id=linked.get("decision_id") or decision_id,
-            entry_reason=entry.get("reason") or why.get("signal_reason"),
+            entry_reason=WHY.get(reason, reason),
             selected_at=utc_text(entry.get("selected_at")),
             signal_at=utc_text(entry.get("signal_at") or linked.get("signal_timestamp")),
             journal_at=utc_text(linked.get("created_at")),
-            regime=entry.get("regime") or regime.get("overall_regime") or trade["meta"].get("regime"),
+            phase=phase(entry.get("regime") or regime.get("overall_regime") or trade["meta"].get("regime")),
             firewall=entry.get("firewall") or linked.get("firewall_decision"),
             confidence=number(entry.get("confidence", trade["meta"].get("confidence"))),
         )

@@ -40,7 +40,7 @@ def candidates(board) -> List[Dict]:
             continue
         if (account >= MIN_ACCOUNT and volume >= MIN_VOLUME and profit > 0 and week >= MIN_WEEK_TURNOVER * account
                 and MONTH_TURNOVER[0] <= month / account <= MONTH_TURNOVER[1]):
-            found.append({"address": address, "lifetime_pnl": profit, "lifetime_volume": volume})
+            found.append({"address": address, "account_value": account, "lifetime_pnl": profit, "lifetime_volume": volume})
     return sorted(found, key=lambda wallet: wallet["lifetime_pnl"] / wallet["lifetime_volume"], reverse=True)
 
 
@@ -159,7 +159,8 @@ class TraderDiscovery:
         copies = [] if bot else golden_wallet.copied_trades(fills)
         db.upsert_trader(
             address=address, total_pnl=trades["total_closed_pnl"], roi_pct=trades["avg_roi"],
-            account_value=state["account_value"], win_rate=trades["win_rate"], trade_count=trades["total_trades"],
+            account_value=wallet["account_value"],       # What the exchange says of the perpetuals alone is 0 for many.
+            win_rate=trades["win_rate"], trade_count=trades["total_trades"],
             metadata={
                 "status": "bot_detected" if bot else "active_candidate", "bot_score": config.BOT_THRESHOLD if bot else 0,
                 "bot_detector": evidence, "last_profile": placed,

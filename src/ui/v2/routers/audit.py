@@ -14,6 +14,7 @@ from src.notifications.telegram_bot import stop_log_folder
 from src.ui.v2.auth import verify_cookie
 from src.ui.v2.cache import get_ttl
 from src.ui.v2.refusal_report import source_name
+from src.ui.v2.words import outcome, phase, plain, step, words
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -21,16 +22,6 @@ router = APIRouter()
 SHOWN, LOOK_AT = 200, 20_000
 OUTCOMES = {"trades": "Became trades", "refused": "Refused", "open": "Not decided"}
 BADGES = {"trades": ("Trade", "good"), "refused": ("Refused", "neutral"), "open": ("Not decided", "neutral")}
-PHASES = {
-    "trending_up": "Rising", "trending_down": "Falling", "ranging": "Without direction", "volatile": "Wild",
-    "low_liquidity": "Hardly traded", "unknown": "Unknown",
-    "bullish": "Rising", "neutral": "Without direction", "crash": "Crash",
-}
-STEPS = {
-    "candidate": "The idea arrived", "candidate_pool": "Compared with the other ideas",
-    "firewall_prescreen": "First check", "firewall_execution": "Last check", "llm_filter": "Second look",
-    "paper_execution": "Paper trade", "paper_open": "Paper trade", "copy_execution_observation_v1": "Copied wallet looked at",
-}
 
 
 def _dict(raw):
@@ -39,11 +30,6 @@ def _dict(raw):
     except (TypeError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
-
-
-def _words(name):
-    text = str(name or "").replace("_", " ").strip()
-    return text[:1].upper() + text[1:]
 
 
 def _time(raw):
@@ -121,7 +107,7 @@ def _decision(decision_id):
             return None
         row = dict(row)
         try:
-            steps = [dict(step) for step in conn.execute("""
+            steps = [dict(event) for event in conn.execute("""
                 SELECT created_at, stage, status, reason FROM decision_stage_events
                 WHERE decision_id = ? ORDER BY created_at, event_id LIMIT 60
             """, (decision_id,)).fetchall()]
@@ -135,11 +121,11 @@ def _decision(decision_id):
     refusal = refusals.explain(shown["reason"]) if shown["reason"] else None
     return {
         **shown, "raw_sure": row["raw_confidence"], "refusal": refusal and refusal._asdict(),
-        "says": why.get("signal_reason") or idea.get("reason"), "kind": _words(row["strategy_type"]),
+        "says": why.get("signal_reason") or idea.get("reason"), "kind": words(row["strategy_type"]),
         "volume": idea.get("volume_confirmed"), "options": idea.get("options_flow_aligned"),
-        "phase": PHASES.get(coin.get("regime"), _words(coin.get("regime"))), "phase_sure": _number(coin.get("confidence")),
-        "market": PHASES.get(read.get("overall_regime"), _words(read.get("overall_regime"))),
-        "forecast": PHASES.get(market.get("forecaster_regime"), _words(market.get("forecaster_regime"))),
+        "phase": phase(coin.get("regime")), "phase_sure": _number(coin.get("confidence")),
+        "market": phase(read.get("overall_regime")),
+        "forecast": phase(market.get("forecaster_regime")),
         "forecast_sure": _number(market.get("forecaster_confidence")),
         "forecast_untaught": bool(market.get("forecaster_synthetic_warm_start")),
         "entry": _number(row["entry_price"]), "stop": _number(row["proposed_sl_price"]),
@@ -147,8 +133,8 @@ def _decision(decision_id):
         "size": _number(row["proposed_size_usd"]), "hours": _number(policy.get("time_limit_hours")),
         "costs": _number(expected.get("cost_bps")), "must_win": _number(expected.get("must_win")),
         "by_chance": _number(expected.get("by_chance")),
-        "steps": [{"at": _time(step["created_at"])[:19].replace("T", " "), "step": STEPS.get(step["stage"], _words(step["stage"])),
-                   "result": _words(step["status"]), "reason": step["reason"] or ""} for step in steps],
+        "steps": [{"at": _time(event["created_at"])[:19].replace("T", " "), "step": step(event["stage"]),
+                   "result": outcome(event["status"]), "reason": plain(event["reason"])} for event in steps],
     }
 
 

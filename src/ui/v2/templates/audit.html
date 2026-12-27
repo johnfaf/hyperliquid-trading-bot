@@ -30,7 +30,7 @@
           <tr><th scope="row"><a class="desk-table-link" href="/audit/{{ d.id|urlencode }}">{{ d.at[5:] }}</a></th><td>{{ d.coin }}</td>
             <td>{% if d.side in ("long", "short") %}{{ badge(d.side|capitalize, "good" if d.side == "long" else "bad") }}{% endif %}</td>
             <td>{{ d.source }}{% if d.which %}<small>{{ d.which }}</small>{% endif %}</td>
-            <td>{{ d.rule }}{% if d.reason %}<small>{{ d.reason[:160] }}</small>{% endif %}</td>
+            <td>{{ d.rule }}{% if d.reason %}<small>{{ (d.reason|plain)[:160] }}</small>{% endif %}</td>
             <td>{{ "{:.0%}".format(d.sure) if d.sure is not none else "" }}</td>
             <td>{% if d.trade %}<a href="/trades/{{ d.trade }}">{{ badge(*d.outcome) }}</a>{% else %}{{ badge(*d.outcome) }}{% endif %}</td></tr>
         {% endfor %}</tbody></table>

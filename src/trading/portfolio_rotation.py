@@ -259,7 +259,7 @@ class PortfolioRotationManager:
         if open_count < normal_slot_limit:
             decision = RotationDecision(
                 action="open",
-                reason=f"normal capacity available ({open_count}/{normal_slot_limit})",
+                reason=f"{open_count} of {normal_slot_limit} places taken",
                 candidate_score=candidate_score,
             )
             self._record_decision(decision)

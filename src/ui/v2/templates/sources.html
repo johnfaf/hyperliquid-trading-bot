@@ -18,7 +18,7 @@
         <tbody>{% for r in data.rows %}
           <tr><th scope="row">{{ r.name }}{% if r.which %}<small>{{ r.which }}</small>{% endif %}</th>
             <td>{{ r.completed_trades }}</td><td>{{ "{:.0%}".format(r.win_rate) if r.completed_trades else "" }}</td>
-            <td>{% if r.completed_trades %}{{ "{:+.2%}".format(r.avg_return) }}{% if r.completed_trades > 1 %}<small>Give or take {{ "{:.2%}".format(r.error) }}</small>{% endif %}{% endif %}</td>
+            <td>{% if r.completed_trades %}{{ "{:+.2%}".format(r.avg_return) }}{% if r.completed_trades > 1 %}<small class="desk-one-line">Give or take {{ "{:.2%}".format(r.error) }}</small>{% endif %}{% endif %}</td>
             <td>{% if r.completed_trades %}<span class="{{ 'tone-text-bad' if r.recent_pnl < 0 else 'tone-text-good' }}">{{ money(r.recent_pnl, true) }}</span>{% endif %}</td>
             <td>{{ "{:.0%}".format(r.dynamic_weight) }}</td>
             <td>{% if r.source in helps %}{{ badge(*helps[r.source]) }}{% else %}No finished trade yet{% endif %}</td>

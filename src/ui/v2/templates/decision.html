@@ -14,7 +14,7 @@
   {% if d.refusal %}
   <section class="desk-panel" id="refusal">
     <div class="desk-panel-heading"><div><h2>{{ d.refusal.title }}</h2><p>{{ d.refusal.meaning }}</p></div>{{ badge(d.refusal.kind) }}</div>
-    <p class="desk-decision-empty">{{ d.reason }}</p>
+    <p class="desk-decision-empty">{{ d.reason|plain }}</p>
   </section>
   {% endif %}
   <div class="desk-grid desk-settings-grid" style="margin-top: 18px">
@@ -23,7 +23,7 @@
       <dl class="desk-settings-list">
         {{ row("Kind", d.kind) }}
         {{ row("How sure it says it is", share(d.raw_sure)) }}
-        {{ row("How sure such ideas really are", share(d.sure)) }}
+        {{ row("How sure the bot was of it", share(d.sure)) }}
         {{ row("Volume above average", yes(d.volume)) }}
         {{ row("Options traders agree", yes(d.options)) }}
         {{ row("Costs", "{:.2f}%".format(d.costs / 100) if d.costs is not none) }}
@@ -31,6 +31,7 @@
       </dl>
     </section>
     <section class="desk-panel">
+      {% if d.phase or d.market or d.forecast %}
       <div class="desk-panel-heading"><div><h2>The market then</h2><p>As the bot read it</p></div></div>
       <dl class="desk-settings-list">
         {{ row(d.coin, d.phase ~ (", " ~ share(d.phase_sure) ~ " sure" if d.phase_sure is not none and d.phase else "")) }}
@@ -38,7 +39,8 @@
         {{ row("Forecast", d.forecast ~ (", " ~ share(d.forecast_sure) ~ " sure" if d.forecast_sure is not none and d.forecast else "")) }}
         {% if d.forecast and d.forecast_untaught %}{{ row("What the forecast is worth", "Nothing yet: it only knows made-up prices") }}{% endif %}
       </dl>
-      <div class="desk-panel-heading" style="border-top: 1px solid var(--desk-line)"><div><h2>The plan</h2></div></div>
+      {% endif %}
+      <div class="desk-panel-heading"{% if d.phase or d.market or d.forecast %} style="border-top: 1px solid var(--desk-line)"{% endif %}><div><h2>The plan</h2></div></div>
       <dl class="desk-settings-list">
         {{ row("Price", d.entry|price if d.entry) }}
         {{ row("Stop loss", away(d.stop)) }}

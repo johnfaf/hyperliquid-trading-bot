@@ -30,7 +30,7 @@
         {{ row("Leverage", "{:g}×".format(trade.leverage) if trade.leverage) }}
         {{ row("Confidence", "{:.0%}".format(trade.confidence) if trade.confidence is not none else "") }}
         {{ row("Expected costs", "{:.2f}%".format(entry.estimated_cost_bps / 100) if entry.get("estimated_cost_bps") is not none else "") }}
-        {{ row("The coin's phase", words(trade.regime)) }}
+        {{ row("The coin's phase", trade.phase) }}
         {{ row("Safety rules", words(trade.firewall)|capitalize) }}
         {{ row("Room for it", words(entry.get("rotation"))) }}
         {{ row("Volume above average", {true: "Yes", false: "No"}.get(entry.get("volume_confirmed"), "")) }}
@@ -38,7 +38,7 @@
         {{ row("First stop-loss", trade.initial_stop|price if trade.initial_stop else "") }}
         {{ row("Target", entry.initial_target|price if entry.get("initial_target") else "") }}
         {{ row("The wallet paid", copy.source_entry_price|price if copy.get("source_entry_price") else "") }}
-        {{ row("Worse than the wallet by", "{:.2f}%".format(copy.lag_bps / 100) if copy.get("lag_bps") is not none else "") }}
+        {% if copy.get("lag_bps") %}{{ row(("Worse" if copy.lag_bps > 0 else "Better") ~ " than the wallet by", "{:.2f}%".format(copy.lag_bps|abs / 100)) }}{% endif %}
         {{ row("Other copies already open", trade.study_peers if trade.copy) }}
         {{ row("Idea of", at(trade.signal_at)) }}
         {{ row("Chosen at", at(trade.selected_at)) }}
@@ -71,7 +71,7 @@
       <table class="desk-table timeline-table">
         <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Step</th><th scope="col">Result</th><th scope="col">Note</th></tr></thead>
         <tbody>{% for event in trade.events %}
-        <tr><td>{{ at(event.created_at) }}</td><td>{{ words(event.stage)|capitalize }}</td><td>{{ words(event.status)|capitalize }}</td><td>{{ words(event.reason) }}</td></tr>
+        <tr><td>{{ at(event.at) }}</td><td>{{ event.step }}</td><td>{{ event.result }}</td><td>{{ event.reason }}</td></tr>
         {% endfor %}</tbody>
       </table>
     </div>

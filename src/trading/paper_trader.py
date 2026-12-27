@@ -928,22 +928,6 @@ class PaperTrader:
                         )
                         continue
 
-                # How often ideas this sure have really won so far, for the pages that show it.
-                decision_id = self._decision_id_for_signal(trade_signal, sig)
-                if self.calibration and decision_id:
-                    try:
-                        decision_journal.update_calibrated_confidence(
-                            decision_id,
-                            self.calibration.get_adjustment_factor(
-                                self._books(trade_signal, sig),
-                                trade_signal.confidence,
-                                side=(sig.get("side") or "").lower(),
-                                regime=_bucket_regime((regime_data or {}).get("overall_regime", "")),
-                            ),
-                        )
-                    except Exception as exc:
-                        logger.debug("calibrated_confidence snapshot update failed for %s: %s", decision_id, exc)
-
                 # Trade memory lookup — check similar past trades
                 memory_result, one_try = None, False
                 if self.trade_memory:
@@ -1929,10 +1913,7 @@ class PaperTrader:
                     regime=_bucket_regime(trade_meta.get("regime") or trade.get("regime")),
                 )
             except Exception as e:
-                # Calibration is the ground truth the EV / bucketed-
-                # threshold gates learn from. A silent failure here is
-                # exactly the class of bug that starved the calibration
-                # tables -- surface it.
+                # A silent failure here once left the table empty for weeks.
                 logger.warning(
                     "LEARN-WRITE calibration.record FAILED "
                     "(source=%s coin=%s side=%s trade=%s): %s",

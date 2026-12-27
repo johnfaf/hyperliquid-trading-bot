@@ -27,6 +27,7 @@ from starlette.exceptions import HTTPException
 from src.ui.v2.cache import invalidate as invalidate_dashboard_cache
 from src.ui.v2.auth import login_rate_allowed, origin_allowed, transport_allowed, verify_cookie
 from src.ui.v2.events import get_bus
+from src.ui.v2.words import plain
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ def get_templates() -> Jinja2Templates:
     if _templates is None:
         _templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
         _templates.env.filters["price"] = price
+        _templates.env.filters["plain"] = plain
     return _templates
 
 

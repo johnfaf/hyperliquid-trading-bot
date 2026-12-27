@@ -271,7 +271,8 @@ def test_calibration_page_compares_how_sure_ideas_were_with_how_often_they_won(c
     r = client.get("/calibration")
     assert r.status_code == 200
     assert "70 to 80% sure" in r.text and "left: 75.0%" in r.text and "50%" in r.text    # 20 of 40 ideas at 0.7 won
-    assert "25 points" in r.text and "Too few yet" in r.text
+    assert "25 points" in r.text and "New" in r.text and "With a trend" in r.text
+    assert "With fewer than 30 finished trades, a group trades with at most 3&times; leverage" in r.text
     assert "Blocked</span>" not in r.text and "live entries" not in r.text
 
 

@@ -53,7 +53,7 @@ def exchange(tmp_path, monkeypatch):
     def state(address):
         world.asked.append(address)
         held = world.held.get(address, [])
-        return None if held is None else {"positions": held, "account_value": 100_000.0, "total_margin_used": 0.0}
+        return None if held is None else {"positions": held, "account_value": 0.0, "total_margin_used": 0.0}
 
     monkeypatch.setattr(hl, "get_leaderboard", lambda: {"leaderboardRows": world.board} if world.board else None)
     monkeypatch.setattr(hl, "get_user_state", state)
@@ -94,6 +94,7 @@ def test_a_search_keeps_people_and_sorts_out_machines(exchange):
     assert {address: row["active"] for address, row in found.items()} == {PERSON: 1, BUSY: 0, MACHINE: 0, WIDE: 0}
     person = found[PERSON]
     assert (person["trade_count"], person["win_rate"], person["total_pnl"]) == (12, 1.0, 12.0)
+    assert person["account_value"] == 100_000        # The exchange says 0 when the money lies outside the perpetuals.
     assert (person["metadata"]["status"], person["metadata"]["copies"], person["metadata"]["raw_fill_count"]) == ("active_candidate", 12, 24)
     assert found[BUSY]["metadata"]["bot_detector"]["reason"] == "More than 4,000 trades in 60 days"
     assert found[WIDE]["metadata"]["bot_detector"]["reason"] == "16 positions at a time"

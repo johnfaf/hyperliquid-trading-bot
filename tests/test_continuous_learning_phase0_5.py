@@ -104,7 +104,6 @@ def test_decision_journal_records_updates_and_links_paper_trade(monkeypatch):
         signal, raw_signal={"raw_confidence": 0.99, "features": {"return_3": 0.9}},
         final_status="candidate",
     ) == decision_id
-    decision_journal.update_calibrated_confidence(decision_id, 0.99)
 
     row = conn.execute(
         "SELECT * FROM decision_snapshots WHERE decision_id = ?",

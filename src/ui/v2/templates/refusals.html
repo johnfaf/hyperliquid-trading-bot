@@ -30,7 +30,7 @@
       <table class="desk-table desk-parts"><thead><tr><th scope="col">Reason</th><th scope="col">Last time</th><th scope="col">Times refused</th><th scope="col">Would have made</th><th scope="col">Was it right?</th></tr></thead>
         <tbody>{% for row in report.rules %}
           <tr><th scope="row">{{ row.title }}<small>{{ row.meaning }}</small></th>
-            <td>{{ row.latest.coin }} {{ row.latest.side or "" }}, {{ row.latest.at[5:16]|replace("T", " ") }}<small>{{ row.latest.text }}</small></td>
+            <td>{{ row.latest.coin }} {{ row.latest.side or "" }}, {{ row.latest.at[5:16]|replace("T", " ") }}<small>{{ row.latest.text|plain }}</small></td>
             <td>{{ row.count }}<small>{{ row.different }} different idea{{ "" if row.different == 1 else "s" }}</small></td><td>{{ result(row.played) }}</td><td>{{ badge(*row.verdict) }}</td></tr>
         {% endfor %}</tbody></table>
     </div>

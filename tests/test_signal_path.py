@@ -128,6 +128,20 @@ def test_a_coin_that_goes_its_own_way_is_traded_against_the_market(bot, own, who
     assert [(t["coin"], t["side"]) for t in db.get_open_paper_trades()] == [("ETH", side)], verdicts()
 
 
+def test_a_refused_copy_keeps_what_the_bot_saw(bot, monkeypatch):
+    """The minute scan has no market read of its own.  The decision page showed an empty one, although the rules had looked."""
+    monkeypatch.setattr(bot.firewall, "_detect_phase", lambda _coin: {"regime": "trending_up", "confidence": 0.9})
+    bot.copy_trader.execute_copy_signals([{
+        "type": "copy_open", "coin": "kPEPE", "side": "short", "price": 105.0, "leverage": 3, "confidence": 0.7,
+        "source_trader": "0x" + "5e" * 20,
+    }])
+    assert verdicts()[-1][1:] == ("firewall_prescreen_rejected", "Current market read blocks short: kPEPE is trending_up (90% sure)")
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT metadata FROM decision_snapshots ORDER BY rowid DESC LIMIT 1").fetchone()
+    seen = json.loads(row["metadata"])["market_side_alignment"]
+    assert (seen["regime"], seen["confidence"]) == ("trending_up", 0.9)
+
+
 def test_a_ranked_coin_without_a_price_is_not_swapped_for_another(bot):
     """The side was chosen for the first coin.  The next one in the list may move the other way."""
     idea = {"id": None, "name": "x", "strategy_type": "breakout", "current_score": 0.7, "_decision_coin": "SOL",

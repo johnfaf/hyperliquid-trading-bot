@@ -245,7 +245,6 @@ Each of them has tests, but nobody has shown yet that it makes the results bette
 | `COPY_SUBBOOK_EDGE_ENABLED` | Copies a wallet only in coins and directions in which copying it paid |
 | `DECISION_EV_FIRST_ENABLED` | Ranks ideas by what they should earn after costs instead of by the mixed score |
 | `MICROSTRUCTURE_IC_WEIGHT_ENABLED` | Trusts a source more when its confidence predicted results. Needs the one above |
-| `CALIBRATION_HIERARCHICAL_ENABLED` | Lets a source with few trades borrow from similar ones when its confidence is corrected |
 | `META_LABEL_ENABLED` | Larger trades when the chance to win is better, smaller ones when it is worse |
 | `LEVERAGE_EDGE_PROPORTIONAL_ENABLED` | Leverage follows the confidence instead of the copied trader's habit |
 | `RL_SIZER_APPLY_TO_ORDERS` | Lets the learned position sizer change the size. Without it, it only says what it would do |
