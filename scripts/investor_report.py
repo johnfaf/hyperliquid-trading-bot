@@ -43,7 +43,6 @@ def generate_investor_report(
     db_path: str | None = None,
     candle_cache_db: str = "data/candle_cache.db",
     dataset_dir: str | Path | None = None,
-    require_parquet: bool = False,
 ) -> dict:
     out_path = Path(out or _default_out())
     run_dir = out_path.parent / f"{out_path.stem}_artifacts"
@@ -76,7 +75,6 @@ def generate_investor_report(
                 conn,
                 dataset_path,
                 window_days=days,
-                require_parquet=require_parquet,
             )
             walk_forward = build_walk_forward_report(
                 conn,
@@ -132,7 +130,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db-path")
     parser.add_argument("--candle-cache-db", default="data/candle_cache.db")
     parser.add_argument("--dataset-dir")
-    parser.add_argument("--require-parquet", action="store_true")
     args = parser.parse_args(argv)
     result = generate_investor_report(
         window=args.window,
@@ -142,7 +139,6 @@ def main(argv: list[str] | None = None) -> int:
         db_path=args.db_path,
         candle_cache_db=args.candle_cache_db,
         dataset_dir=args.dataset_dir,
-        require_parquet=args.require_parquet,
     )
     print(json.dumps({
         "out": result["out"],

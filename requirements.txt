@@ -3,15 +3,14 @@
 # validator will refuse to launch if any of these are missing.
 python-dotenv>=1.0.0
 requests>=2.32.0
-pandas>=2.1.4,<3.0
 numpy>=1.26.4,<3.0
-pyarrow>=24.0.0,<25.0
 websocket-client>=1.7.0,<2.0
 eth_account>=0.10.0,<1.0
 msgpack>=1.2.3
 boto3>=1.34.0
 psycopg[binary]>=3.1.0
 psycopg_pool>=3.1.0
+tzdata>=2026.2    # US time for the calendar and the stock parts; Windows and small images have no list of time zones
 
 # ─── Dashboard ────────────────────────────────────────────────
 # src/ui/v2: FastAPI with Jinja templates, a script of its own and a WebSocket.

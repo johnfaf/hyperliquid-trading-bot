@@ -477,6 +477,6 @@ docker run -p 127.0.0.1:8080:8080 -v "$(pwd)/data:/data" -e HL_BOT_DB=/data/bot.
 ## Notes
 
 - No API key is needed for research/monitoring (uses Hyperliquid's public info endpoint)
-- Paper trading is fully simulated with realistic slippage, fees, and partial fills
+- Paper trades pay fees, funding and each coin's own spread; nothing is sent to an exchange
 - All logs are structured JSON with automatic secret scrubbing
 - CI gates every merge on **lint (ruff E,F,W) + the full test suite + a dependency safety check**; `.gitattributes` normalizes line endings to LF in-repo

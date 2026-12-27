@@ -92,8 +92,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset-dir", default=str(_default_dataset_dir()))
     parser.add_argument("--out", default=str(_default_report_path()))
     parser.add_argument("--json-out")
-    parser.add_argument("--require-parquet", action="store_true",
-                        help="Fail if Parquet cannot be written")
     parser.add_argument("--run-replay", action="store_true",
                         help="Invoke scripts/run_replay.py for validation/test windows")
     parser.add_argument("--coins", default="BTC,ETH")
@@ -116,7 +114,6 @@ def main(argv: list[str] | None = None) -> int:
             conn,
             args.dataset_dir,
             window_days=parse_window(args.window),
-            require_parquet=args.require_parquet,
         )
         report = build_walk_forward_report(
             conn,
