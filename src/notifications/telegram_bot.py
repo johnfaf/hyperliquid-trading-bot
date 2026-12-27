@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from src.core.price_text import price_text
+
 logger = logging.getLogger(__name__)
 
 _TELEGRAM_SUBSYSTEM = "telegram"
@@ -164,11 +166,11 @@ def notify_trade_opened(trade: Dict, source: str = "strategy"):
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"<b>Coin:</b> {trade.get('coin', '?')}\n"
         f"<b>Side:</b> {trade.get('side', '?').upper()}\n"
-        f"<b>Entry:</b> ${trade.get('entry_price', trade.get('price', 0)):,.4f}\n"
+        f"<b>Entry:</b> ${price_text(trade.get('entry_price', trade.get('price', 0)))}\n"
         f"<b>Size:</b> {trade.get('size', 0):.4f}\n"
         f"<b>Leverage:</b> {leverage}x\n"
-        f"<b>SL:</b> ${trade.get('stop_loss', 0):,.4f}\n"
-        f"<b>TP:</b> ${trade.get('take_profit', 0):,.4f}\n"
+        f"<b>SL:</b> ${price_text(trade.get('stop_loss', 0))}\n"
+        f"<b>TP:</b> ${price_text(trade.get('take_profit', 0))}\n"
     )
 
     if confidence:
@@ -216,8 +218,8 @@ def notify_trade_closed(trade: Dict, exit_price: float, pnl: float, reason: str 
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"<b>Coin:</b> {trade.get('coin', '?')}\n"
         f"<b>Side:</b> {trade.get('side', '?').upper()}\n"
-        f"<b>Entry:</b> ${trade.get('entry_price', 0):,.4f}\n"
-        f"<b>Exit:</b> ${exit_price:,.4f}\n"
+        f"<b>Entry:</b> ${price_text(trade.get('entry_price', 0))}\n"
+        f"<b>Exit:</b> ${price_text(exit_price)}\n"
         f"<b>PnL:</b> ${pnl:+,.2f}{pnl_pct}\n"
         f"<b>Reason:</b> {reason_text}\n"
         f"\n⏰ {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}"

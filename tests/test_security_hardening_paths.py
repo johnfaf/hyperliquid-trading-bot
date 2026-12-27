@@ -1,21 +1,6 @@
 import pytest
 
-from src.ui import report_exporter
-
-
-def test_reports_work_offline_and_preserve_text(tmp_path, monkeypatch):
-    from pathlib import Path
-
-    db = report_exporter.db
-    monkeypatch.setattr(db, "get_paper_account", lambda: {})
-    monkeypatch.setattr(db, "get_active_strategies", lambda: [{"name": "A & B <test>"}])
-    monkeypatch.setattr(db, "get_active_traders", lambda: [])
-    monkeypatch.setattr(db, "get_paper_trade_history", lambda **_: [])
-    html = Path(report_exporter.export_html_report(str(tmp_path))).read_text(encoding="utf-8")
-    assert "Paper Performance Report" in html
-    assert "A &amp; B &lt;test&gt;" in html
-    assert "<script" not in html
-    assert "Content-Security-Policy" in html
+from src.analysis.spreadsheet import csv_safe_cell
 
 
 def test_vault_credentials_require_https_and_do_not_follow_redirects(monkeypatch):
@@ -43,10 +28,10 @@ def test_vault_credentials_require_https_and_do_not_follow_redirects(monkeypatch
 
 
 def test_csv_export_sanitizes_formula_cells():
-    assert report_exporter._csv_safe_cell("=HYPERLINK('https://evil')") == "'=HYPERLINK('https://evil')"
-    assert report_exporter._csv_safe_cell("+SUM(1,1)") == "'+SUM(1,1)"
-    assert report_exporter._csv_safe_cell(" BTC") == "' BTC"
-    assert report_exporter._csv_safe_cell("BTC") == "BTC"
+    assert csv_safe_cell("=HYPERLINK('https://evil')") == "'=HYPERLINK('https://evil')"
+    assert csv_safe_cell("+SUM(1,1)") == "'+SUM(1,1)"
+    assert csv_safe_cell(" BTC") == "' BTC"
+    assert csv_safe_cell("BTC") == "BTC"
 
 
 def test_keys_are_blanked_out_in_the_log_file_too(tmp_path, monkeypatch):

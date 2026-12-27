@@ -28,6 +28,7 @@ from src.analysis.trade_analytics import (
     ONE_TRY_SIZE, _is_trade_tainted, _trade_source_label, may_try_again, money_verdict, return_stats, trade_metadata,
     trade_return,
 )
+from src.core.price_text import price_text
 from src.backtest.copy_risk_replay import STAGE as COPY_RISK_SNAPSHOT, code_digest as copy_risk_code
 from src.backtest.research_counterfactual import HOUR, SYMBOLS as COPY_RESEARCH_COINS
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal, signal_from_copy_trade
@@ -1280,7 +1281,7 @@ class CopyTrader:
                     },
                 )
             logger.info(
-                f"Copy trade: {side.upper()} {signal['coin']} @ ${filled:,.2f} "
+                f"Copy trade: {side.upper()} {signal['coin']} @ ${price_text(filled)} "
                 f"(from trader {signal.get('source_trader', '?')})"
             )
             return {
@@ -1392,8 +1393,8 @@ class CopyTrader:
             close_reason,
             trade["side"].upper(),
             trade["coin"],
-            f"{trade['entry_price']:,.2f}",
-            f"{exit_price:,.2f}",
+            price_text(trade["entry_price"]),
+            price_text(exit_price),
             f"{gross_pnl:,.2f}",
             f"{total_fees:,.2f}",
             f"{pnl:,.2f}",

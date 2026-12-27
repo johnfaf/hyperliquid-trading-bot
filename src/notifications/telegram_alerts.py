@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 
+from src.core.price_text import price_text
 from src.notifications.telegram_bot import _send_message, is_configured
 from src.data import database as db
 
@@ -288,7 +289,7 @@ def send_portfolio_snapshot() -> bool:
 
             emoji = "🟢" if side == "long" else "🔴"
             position_lines.append(
-                f"  {emoji} {coin} {side.upper()}: {size:.4f} @ ${entry:,.4f} ({leverage}x)"
+                f"  {emoji} {coin} {side.upper()}: {size:.4f} @ ${price_text(entry)} ({leverage}x)"
             )
 
         # Check for correlation risk (same coin, different sides)

@@ -11,11 +11,13 @@ from fastapi.testclient import TestClient
 
 import config
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
+from src.core.price_text import price_text
 from src.data import database as db, decision_journal, refusals, signal_log
 from src.notifications import telegram_bot
 from src.trading import crash_buyer
+from src.ui.reporter import Reporter
 from src.ui.v2 import crash_page, parts, refusal_report, state
-from src.ui.v2.app import _TEMPLATES_DIR, create_app, price
+from src.ui.v2.app import _TEMPLATES_DIR, create_app
 from src.ui.v2.cache import invalidate
 from src.ui.v2.routers import audit, tested, traders
 from src.ui.v2.trade_review import open_book
@@ -432,10 +434,18 @@ def test_a_ledger_that_cannot_be_read_is_not_an_empty_one(tmp_path):
 
 @pytest.mark.parametrize("value, text", [
     (None, "—"), (0, "0"), (95_123.456, "95,123.5"), (1577.55, "1,577.55"), (0.049434, "0.049434"), (0.00005, "0.00005"),
-    (0.0000123456, "0.0000123456"), (1234567.8, "1,234,568"),
+    (0.0000123456, "0.0000123456"), (1234567.8, "1,234,568"), (float("nan"), "—"),
 ])
 def test_prices_have_enough_digits(value, text):
-    assert price(value) == text
+    assert price_text(value) == text
+
+
+def test_the_daily_report_shows_the_price_of_a_cheap_coin(tmp_path, monkeypatch):
+    """Two decimals made the entry, the stop and the target of a coin at 1.2 cents all the same $0.01."""
+    monkeypatch.setattr(config, "REPORTS_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "get_open_paper_trades", lambda: [
+        {"coin": "MON", "side": "short", "entry_price": 0.0123, "size": 7000, "leverage": 3, "stop_loss": 0.0125, "take_profit": 0.0119}])
+    assert "| MON | SHORT | $0.0123 | 7000.0000 | 3x | $0.0125 | $0.0119 |" in Reporter().generate_daily_report()
 
 
 # ── Traders ──────────────────────────────────────────────────────

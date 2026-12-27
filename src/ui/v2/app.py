@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import math
 import os
 import sys
 import threading
@@ -24,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException
 
+from src.core.price_text import price_text
 from src.ui.v2.cache import invalidate as invalidate_dashboard_cache
 from src.ui.v2.auth import login_rate_allowed, origin_allowed, transport_allowed, verify_cookie
 from src.ui.v2.events import get_bus
@@ -53,20 +53,11 @@ def _configure_stdio_encoding() -> None:
             pass
 
 
-def price(value: Optional[float]) -> str:
-    """With enough digits for a coin at $100,000 and for one at $0.00005."""
-    if value is None:
-        return "—"
-    digits = max(0, min(12, 5 - math.floor(math.log10(abs(value))))) if value else 0
-    text = f"{value:,.{digits}f}"
-    return text.rstrip("0").rstrip(".") if digits else text
-
-
 def get_templates() -> Jinja2Templates:
     global _templates
     if _templates is None:
         _templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
-        _templates.env.filters["price"] = price
+        _templates.env.filters["price"] = price_text
         _templates.env.filters["plain"] = plain
     return _templates
 

@@ -1,7 +1,7 @@
 """
 Reporting & Maintenance Cycle
 =============================
-Module status logging, Telegram alerts, HTML report export, DB backup,
+Module status logging, Telegram alerts, DB backup,
 and health-registry staleness checks.
 
 Extracted from the tail end of ``_run_trading_cycle`` so the trading
@@ -79,10 +79,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
         from src.notifications import telegram_alerts as tg_alerts
     except ImportError:
         tg_alerts = None
-    try:
-        from src.ui import report_exporter
-    except ImportError:
-        report_exporter = None
     try:
         from src.data.hyperliquid_client import get_api_stats
     except ImportError:
@@ -218,14 +214,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
             logger.info("  Sent weekly Telegram digest")
     except Exception as exc:
         logger.debug("  Enhanced alerts error: %s", exc)
-
-    # ── HTML report (daily) ──
-    try:
-        if report_exporter and cycle_count % cycles_per_day == 0:
-            report_path = report_exporter.export_html_report()
-            logger.info("  HTML report exported: %s", report_path)
-    except Exception as exc:
-        logger.debug("  Report export error: %s", exc)
 
     # ── Orphan position reaper (opt-in via ORPHAN_REAPER_ENABLED) ──
     try:

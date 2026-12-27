@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
+from src.core.price_text import price_text
 from src.data import database as db
 
 logger = logging.getLogger(__name__)
@@ -98,10 +99,10 @@ class Reporter:
                 coin = _text(t.get("coin"), "?")
                 side = _text(t.get("side"), "?").upper()
                 report.append(
-                    f"| {coin} | {side} | ${_num(t.get('entry_price')):,.2f} | "
+                    f"| {coin} | {side} | ${price_text(_num(t.get('entry_price')))} | "
                     f"{_num(t.get('size')):.4f} | {_num(t.get('leverage'), 1):g}x | "
-                    f"${_num(t.get('stop_loss')):,.2f} | "
-                    f"${_num(t.get('take_profit')):,.2f} |"
+                    f"${price_text(_num(t.get('stop_loss')))} | "
+                    f"${price_text(_num(t.get('take_profit')))} |"
                 )
             report.append("")
 
@@ -117,8 +118,8 @@ class Reporter:
                 pnl = _num(t.get("pnl"))
                 pnl_str = f"${pnl:+,.2f}" if pnl else "$0"
                 report.append(
-                    f"| {coin} | {side} | ${_num(t.get('entry_price')):,.2f} | "
-                    f"${_num(t.get('exit_price')):,.2f} | {pnl_str} | "
+                    f"| {coin} | {side} | ${price_text(_num(t.get('entry_price')))} | "
+                    f"${price_text(_num(t.get('exit_price')))} | {pnl_str} | "
                     f"{_num(t.get('leverage'), 1):g}x |"
                 )
             report.append("")
@@ -155,7 +156,7 @@ class Reporter:
         # Save to file
         filename = f"report_{now.strftime('%Y%m%d_%H%M')}.md"
         filepath = os.path.join(config.REPORTS_DIR, filename)
-        with open(filepath, "w") as f:
+        with open(filepath, "w", encoding="utf-8") as f:
             f.write(report_text)
 
         logger.info(f"Daily report saved to {filepath}")

@@ -1,11 +1,6 @@
-"""
-Trading Cycle (Tier 2)
-======================
-Lightweight trading cycle: score strategies, detect regime, trade.
-Uses existing DB data from last discovery — no leaderboard scanning.
-Runs every ~5 minutes to react to market changes quickly.
+"""One trading round: rank the found strategies, read the market, trade.  Every ``TRADING_CYCLE_INTERVAL`` seconds.
 
-Extracted from ``HyperliquidResearchBot._run_trading_cycle``.
+It uses the wallets and strategies of the last daily search (``research_cycle``) and searches for none itself.
 """
 import json
 import logging
@@ -16,6 +11,7 @@ from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
 from src.data.options_flow import flow_confidence
+from src.core.price_text import price_text
 from src.signals.decision_firewall import DecisionFirewall, release
 from src.trading.paper_risk import PaperEntryBlocked
 from src.trading.trade_decision_memory import entry_memory
@@ -1032,7 +1028,7 @@ def _follow_options(container, conv, ref, price, regime_data) -> bool:
             decision_journal.resolve_decision_id(signal), trade_id, confidence=signal.confidence,
         )
         logger.info("  Options flow trade: %s %s @ $%s (conviction: %d%%)",
-                    side.upper(), conv["ticker"], f"{price:,.2f}", conv["conviction_pct"])
+                    side.upper(), conv["ticker"], price_text(price), conv["conviction_pct"])
     if tg.is_configured():
         tg.notify_trade_opened({"coin": conv["ticker"], "side": side, "entry_price": price}, source="options_flow")
     return True

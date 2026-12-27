@@ -105,6 +105,7 @@ import config
 from src.analysis.trade_analytics import normalise_hyperliquid_fill_history
 from src.data import database as db
 from src.core.api_manager import Priority, get_manager
+from src.core.price_text import price_text
 from src.core.secret_manager import load_agent_private_key
 from src.signals.decision_firewall import DecisionFirewall
 from src.signals.risk_policy import RiskPolicyEngine
@@ -2435,7 +2436,7 @@ class LiveTrader:
                     active_coins.append(coin)
                     logger.info(
                         f"EXISTING POSITION found: {side.upper()} {coin} "
-                        f"size={abs(size)} entry=${entry_px:,.2f} "
+                        f"size={abs(size)} entry=${price_text(entry_px)} "
                         f"uPnL=${unrealized_pnl:+,.2f}"
                     )
                     unprotected.append(pos)
@@ -4465,8 +4466,8 @@ class LiveTrader:
                     self._price_history[coin] = price
                     return True
                 logger.error(
-                    f"PRICE REJECTED: {coin} price=${price:,.2f} deviates "
-                    f"{deviation:.1%} from last known ${last_good:,.2f}. "
+                    f"PRICE REJECTED: {coin} price=${price_text(price)} deviates "
+                    f"{deviation:.1%} from last known ${price_text(last_good)}. "
                     f"Possible corrupt data -- blocking order."
                 )
                 return False
@@ -5381,9 +5382,9 @@ class LiveTrader:
         }
 
         logger.info(
-            "Placing %s limit order: %s %s %.6f @ $%.2f (notional: $%.2f) cloid=%s",
+            "Placing %s limit order: %s %s %.6f @ $%s (notional: $%.2f) cloid=%s",
             "post-only" if post_only else "GTC",
-            coin, side, size, price, notional, cloid[:10],
+            coin, side, size, price_text(price), notional, cloid[:10],
         )
         result = self._post_order(action)
         if isinstance(result, dict):
@@ -6263,10 +6264,10 @@ class LiveTrader:
             capped_size = self.max_order_usd / mid
             if capped_size <= 0:
                 logger.warning(
-                    "Order cap $%.2f produces zero size for %s @ $%.4f -- dropping trade",
+                    "Order cap $%.2f produces zero size for %s @ $%s -- dropping trade",
                     self.max_order_usd,
                     signal.coin,
-                    mid,
+                    price_text(mid),
                 )
                 return None
 
@@ -7115,7 +7116,7 @@ class LiveTrader:
                     "close_result": close_result,
                 }
 
-            logger.info(f"Placed SL @ ${sl_price:.2f}, TP @ ${tp_price:.2f}")
+            logger.info(f"Placed SL @ ${price_text(sl_price)}, TP @ ${price_text(tp_price)}")
 
             # Schedule deferred protective order resize if we over-protected
             # due to pending fill verification (protective_size >> actual_fill).

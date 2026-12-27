@@ -23,6 +23,7 @@ import config
 from src.core import clock_provider
 from src.core.api_manager import Priority
 from src.core.coin_names import exchange_coin, strategy_coins
+from src.core.price_text import price_text
 from src.analysis.regime_detector import own_trend
 from src.analysis.trade_analytics import ONE_TRY_SIZE, may_try_again, trade_metadata, trade_return
 from src.data import database as db
@@ -1535,7 +1536,7 @@ class PaperTrader:
         try:
             spread = half_spread(signal["coin"])
             slipped_price = self._apply_slippage(signal["price"], signal["side"], is_entry=True, half_spread=spread)
-            logger.debug(f"Slippage: {signal['coin']} entry {signal['price']:.2f} -> {slipped_price:.2f} "
+            logger.debug(f"Slippage: {signal['coin']} entry {price_text(signal['price'])} -> {price_text(slipped_price)} "
                         f"({signal['side']})")
 
             # H5 (audit): use the signal's stable id (when the signal
@@ -1602,9 +1603,9 @@ class PaperTrader:
 
             logger.info(
                 f"Paper trade opened: {signal['side'].upper()} {signal['coin']} "
-                f"@ ${signal['price']:,.2f} | size={size:.4f} | "
-                f"leverage={signal['leverage']}x | SL=${signal['stop_loss']:,.2f} | "
-                f"TP=${signal['take_profit']:,.2f}"
+                f"@ ${price_text(signal['price'])} | size={size:.4f} | "
+                f"leverage={signal['leverage']}x | SL=${price_text(signal['stop_loss'])} | "
+                f"TP=${price_text(signal['take_profit'])}"
             )
 
             return {
@@ -1785,8 +1786,8 @@ class PaperTrader:
             close_reason,
             trade["side"].upper(),
             trade["coin"],
-            f"{trade['entry_price']:,.2f}",
-            f"{slipped_exit:,.2f}",
+            price_text(trade["entry_price"]),
+            price_text(slipped_exit),
             f"{gross_pnl:,.2f}",
             f"{total_fees:,.2f}",
             f"{funding_accrued:,.4f}",
