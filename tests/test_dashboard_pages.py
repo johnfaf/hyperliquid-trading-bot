@@ -561,6 +561,8 @@ def test_a_wallet_shows_what_it_holds_and_what_our_copies_earned(client):
 def test_the_status_counts_the_wallets_that_are_copied():
     running("copy_trader", guardrail={"status": "active"})
     assert row("Copy trading")["now"].startswith("No wallet to copy now.")
+    wallet()
+    assert row("Copy trading")["now"] == "Knows 1 wallet worth a copy, but has not seen one in the last 15 minutes."
     state.get_components().copy_trader.looks = lambda: {OTHER: {"at": time.time(), "positions": {}}}
     assert row("Copy trading")["state"] == parts.ON and row("Copy trading")["now"] == "Copies 1 wallet."
 

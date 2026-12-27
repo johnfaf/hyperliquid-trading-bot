@@ -11,7 +11,7 @@ import time
 
 import config
 from src.core.api_manager import get_manager
-from src.data import decision_journal, refusals, signal_log
+from src.data import database as db, decision_journal, refusals, signal_log
 from src.trading.crash_buyer import path_for as crash_buyer_file
 from src.trading.equity_risk import paper_status
 from src.trading.paper_watch import WATCH
@@ -81,6 +81,8 @@ def _copies(bot, facts):
         return OFF, "COPY_TRADER_ENABLED is false."
     wallets = len(copied_wallets())
     if not wallets:
+        if good := len(db.get_copyable_traders(valid_only=True)):
+            return WAITING, f"Knows {many(good, 'wallet')} worth a copy, but has not seen one in the last 15 minutes."
         return WAITING, "No wallet to copy now. Copies of what it did in the last 60 days must have paid, after our costs."
     guard, text = copy.get_stats()["guardrail"], f"Copies {many(wallets, 'wallet')}."
     if guard["status"] == "unknown":

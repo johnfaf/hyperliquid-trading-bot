@@ -606,7 +606,7 @@ def export_csv_strategies(output_dir: str = None) -> str:
     output_dir = _ensure_reports_dir(output_dir)
 
     # Get both active and inactive strategies
-    with db.get_connection() as conn:
+    with db.get_connection(for_read=True) as conn:
         rows = conn.execute(
             "SELECT * FROM strategies ORDER BY current_score DESC"
         ).fetchall()
