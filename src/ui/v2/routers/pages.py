@@ -1,9 +1,4 @@
-"""Top-level page routes for the v2 dashboard.
-
-Each route renders an HTMX-friendly Jinja template. Sub-pages live
-in their own routers (``calibration``, future: ``positions``,
-``traders``, ``audit``).
-"""
+"""The pages that need little more than a query and a template: overview, status, trades, research, settings."""
 from __future__ import annotations
 
 import logging

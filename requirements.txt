@@ -14,7 +14,7 @@ psycopg[binary]>=3.1.0
 psycopg_pool>=3.1.0
 
 # ─── Dashboard ────────────────────────────────────────────────
-# src/ui/v2: FastAPI with Jinja templates, HTMX and a WebSocket.
+# src/ui/v2: FastAPI with Jinja templates, a script of its own and a WebSocket.
 fastapi>=0.110.0
 uvicorn[standard]>=0.27.0
 jinja2>=3.1.0
