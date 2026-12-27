@@ -49,12 +49,12 @@ _ARENA_INTERVAL = str(getattr(config, "ARENA_INTERVAL", "1h") or "1h").strip() o
 _ARENA_LOOKBACK_HOURS = int(getattr(config, "ARENA_LOOKBACK_HOURS", 720))
 
 
-def _apply_dynamic_risk_policy(container, trade_signal, regime_data=None, source_policy=None):
+def _apply_dynamic_risk_policy(container, trade_signal, regime_data=None):
     engine = getattr(container, "risk_policy_engine", None)
     if not engine:
         return trade_signal
     try:
-        return engine.apply(trade_signal, regime_data=regime_data, source_policy=source_policy)
+        return engine.apply(trade_signal, regime_data=regime_data)
     except Exception as exc:
         logger.debug("  Risk policy apply error for %s: %s", getattr(trade_signal, "coin", "?"), exc)
         return trade_signal
@@ -1077,9 +1077,12 @@ def _direct_entry_refused(container, signal, ref, stage, blocked):
 
 def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
     """All direct routes execute the approved size, leverage and stop budget."""
-    from src.trading.paper_risk import size_for_planned_stop
+    from src.signals.trade_costs import half_spread
+    from src.trading.paper_risk import paper_fill, size_for_planned_stop
 
     price, side = signal.entry_price, signal.side.value
+    spread = half_spread(signal.coin)
+    filled = paper_fill(price, side, half_spread=spread)
     sl, tp = signal.risk.resolve_trigger_prices(
         price, side, signal.leverage, atr_pct=(signal.context or {}).get("atr_pct"),
     )
@@ -1089,8 +1092,8 @@ def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
     try:
         size, budget = size_for_planned_stop(
             coin=signal.coin,
-            balance=balance, side=side, entry=price, stop=sl,
-            size=proposed_size, leverage=signal.leverage, execution_role="taker",
+            balance=balance, side=side, entry=filled, stop=sl,
+            size=proposed_size, leverage=signal.leverage, execution_role="taker", half_spread=spread,
         )
     except PaperEntryBlocked as exc:
         _direct_entry_refused(container, signal, ref, "planned_stop", exc)
@@ -1102,13 +1105,14 @@ def _open_direct_paper_trade(container, signal, balance, ref, route, metadata):
     }) if scorer else None
     try:
         return db.open_paper_trade(
-            strategy_id=None, coin=signal.coin, side=side, entry_price=price,
+            strategy_id=None, coin=signal.coin, side=side, entry_price=filled,
             size=size, leverage=signal.leverage, stop_loss=sl, take_profit=tp,
             metadata={**metadata, "source": route, "strategy_type": signal.strategy_type,
                       "source_key": source_key, "signal_id": signal_id, "evaluation_ref": ref,
                       "decision_id": decision_journal.resolve_decision_id(signal),
                       "entry_decision": entry_memory(signal, route=route, firewall="approved"),
-                      "planned_stop": budget, "confidence": signal.confidence,
+                      "planned_stop": budget, "confidence": signal.confidence, "initial_stop_loss": sl,
+                      "intended_entry_price": price, "entry_slipped_price": filled, "half_spread": spread,
                       "risk_policy": dict((signal.context or {}).get("risk_policy", {}) or {})},
         )
     except PaperEntryBlocked as exc:
@@ -1156,7 +1160,6 @@ def _execute_options_flow_trades(container, regime_data):
             flow_signal.entry_price = price
             flow_signal.context = {
                 "features": {},
-                "expected_return": None,
                 "volatility": None,
             }
             flow_signal = _apply_dynamic_risk_policy(container, flow_signal, regime_data=regime_data)

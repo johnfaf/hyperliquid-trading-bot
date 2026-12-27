@@ -26,9 +26,8 @@
         {{ row("How sure such ideas really are", share(d.sure)) }}
         {{ row("Volume above average", yes(d.volume)) }}
         {{ row("Options traders agree", yes(d.options)) }}
-        {{ row("Chance to win", share(d.chance)) }}
         {{ row("Costs", "{:.2f}%".format(d.costs / 100) if d.costs is not none) }}
-        {{ row("Expected gain after costs", "{:+.2f}%".format(d.gain / 100) if d.gain is not none) }}
+        {{ row("Must win to pay them", "{:.0%} of the time, {:.0%} would be chance".format(d.must_win, d.by_chance) if d.must_win and d.by_chance) }}
       </dl>
     </section>
     <section class="desk-panel">

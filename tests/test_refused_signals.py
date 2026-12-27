@@ -74,6 +74,24 @@ def test_a_refused_signal_gets_the_result_it_would_have_had(prices):
     assert refused_signals.summary()["sources"]["strategy"]["average"] == pytest.approx((-costs * 2 - rise - costs) / 3, abs=0.01)
 
 
+def test_a_refused_trade_would_have_paid_the_spread_of_its_coin(prices, monkeypatch):
+    monkeypatch.setattr("src.data.hyperliquid_client.get_asset_contexts", lambda: {"DOGE": {"impactPxs": ["99", "101"]}})
+    decide(48, coin="DOGE", side="short")
+    assert refused_signals.update() == 1
+    rise, costs = 0.6, 2 * (4.5 + 100) / 100 - 0.0075  # half the spread is 1%, twice; a short receives the funding
+    assert refused_signals.summary()["rules"]["low_confidence"]["average"] == pytest.approx(rise - costs, abs=0.03)
+
+
+def test_what_was_allowed_is_measured_like_what_was_refused(prices):
+    """The result was divided by the bot's own money, so with 3x leverage it looked three times as large."""
+    day = datetime.fromtimestamp(NOW / 1000 - 86_400, timezone.utc).isoformat()
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO paper_trades (opened_at, closed_at, coin, side, entry_price, exit_price, size, leverage, pnl,"
+                     " status, metadata) VALUES (?, ?, 'BTC', 'long', 100, 101, 2, 3, 6, 'closed', '{}')", (day, day))
+    allowed = refused_signals.summary()["allowed"]
+    assert (allowed["trades"], allowed["average"]) == (1, pytest.approx(1.0))
+
+
 def test_the_same_refusal_every_few_minutes_is_one_trade(prices):
     for minutes in range(0, 12 * 60, 15):
         decide(60 - minutes / 60)

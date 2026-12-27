@@ -102,7 +102,7 @@ except ImportError:  # pragma: no cover
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
-from src.analysis.trade_analytics import evaluate_side_source_policy, normalise_hyperliquid_fill_history
+from src.analysis.trade_analytics import normalise_hyperliquid_fill_history
 from src.data import database as db
 from src.core.api_manager import Priority, get_manager
 from src.core.secret_manager import load_agent_private_key
@@ -429,17 +429,11 @@ class LiveTrader:
         self._live_recent_loss_side_min_closed = int(
             getattr(config, "LIVE_RECENT_LOSS_SIDE_MIN_CLOSED", 5)
         )
-        self._live_recent_loss_side_block_win_rate = float(
-            getattr(config, "LIVE_RECENT_LOSS_SIDE_BLOCK_WIN_RATE", 0.40)
-        )
         self._live_recent_loss_side_block_net_pnl = float(
             getattr(config, "LIVE_RECENT_LOSS_SIDE_BLOCK_NET_PNL", -5.0)
         )
         self._live_recent_loss_coin_side_min_closed = int(
             getattr(config, "LIVE_RECENT_LOSS_COIN_SIDE_MIN_CLOSED", 2)
-        )
-        self._live_recent_loss_coin_side_block_win_rate = float(
-            getattr(config, "LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_WIN_RATE", 0.50)
         )
         self._live_recent_loss_coin_side_block_net_pnl = float(
             getattr(config, "LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_NET_PNL", -2.0)
@@ -1962,8 +1956,6 @@ class LiveTrader:
                 "source_key": source_key,
                 "status": "unknown",
                 "blocked": False,
-                "dynamic_weight": 0.0,
-                "min_confidence": 0.0,
             }
         try:
             policy = scorer(source_key) or {}
@@ -4182,29 +4174,8 @@ class LiveTrader:
         with self._state_lock:
             self._recent_live_fill_trades = rows
 
-        if hasattr(self.firewall, "set_live_fill_history"):
-            try:
-                subtract_fees = bool(getattr(config, "LIVE_SUBTRACT_FEES_FROM_PNL", True))
-                try:
-                    self.firewall.set_live_fill_history(
-                        fills,
-                        limit=limit,
-                        subtract_fees=subtract_fees,
-                    )
-                except TypeError as type_exc:
-                    if "subtract_fees" not in str(type_exc):
-                        raise
-                    self.firewall.set_live_fill_history(fills, limit=limit)
-            except Exception as exc:
-                logger.debug("Could not inject live fill history into firewall: %s", exc)
-
     def _passes_live_recent_loss_guard(self, signal: TradeSignal) -> Tuple[bool, str]:
-        """Block fresh live entries after recent real-money losses.
-
-        This lives in ``LiveTrader`` as well as the firewall so paper-to-live
-        mirrors, which intentionally bypass firewall cooldowns, still respect
-        the exchange's actual losing streaks.
-        """
+        """Block fresh live entries after recent real-money losses, on one side or on one side of one coin."""
         if not self._live_recent_loss_guard_enabled:
             return True, ""
 
@@ -4218,61 +4189,17 @@ class LiveTrader:
         if not trades:
             return True, ""
 
-        def _net_loss_breached(policy: Dict[str, Any], min_trades: int, block_net_pnl: float) -> Tuple[bool, str]:
-            metrics = policy.get("metrics", {}) or {}
-            try:
-                count = int(metrics.get("count", 0) or 0)
-            except Exception:
-                count = 0
-            try:
-                net_pnl = float(metrics.get("net_pnl", 0.0) or 0.0)
-            except Exception:
-                net_pnl = 0.0
-            threshold = float(block_net_pnl)
-            if count >= int(min_trades) and net_pnl <= threshold:
-                return True, (
-                    f"{count} closed trades net {net_pnl:.2f} breached "
-                    f"loss floor {threshold:.2f}"
-                )
-            return False, ""
-
-        coin_policy = evaluate_side_source_policy(
-            trades,
-            side=side,
-            coin=coin,
-            min_trades=self._live_recent_loss_coin_side_min_closed,
-            degrade_win_rate=self._live_recent_loss_coin_side_block_win_rate,
-            block_win_rate=self._live_recent_loss_coin_side_block_win_rate,
-            block_net_pnl=self._live_recent_loss_coin_side_block_net_pnl,
-        )
-        if str(coin_policy.get("status", "")).lower() == "blocked":
-            return False, f"recent_live_coin_side_loss:{coin_policy.get('reason')}"
-        breached, reason = _net_loss_breached(
-            coin_policy,
-            self._live_recent_loss_coin_side_min_closed,
-            self._live_recent_loss_coin_side_block_net_pnl,
-        )
-        if breached:
-            return False, f"recent_live_coin_side_net_loss:{reason}"
-
-        side_policy = evaluate_side_source_policy(
-            trades,
-            side=side,
-            min_trades=self._live_recent_loss_side_min_closed,
-            degrade_win_rate=self._live_recent_loss_side_block_win_rate,
-            block_win_rate=self._live_recent_loss_side_block_win_rate,
-            block_net_pnl=self._live_recent_loss_side_block_net_pnl,
-        )
-        if str(side_policy.get("status", "")).lower() == "blocked":
-            return False, f"recent_live_side_loss:{side_policy.get('reason')}"
-        breached, reason = _net_loss_breached(
-            side_policy,
-            self._live_recent_loss_side_min_closed,
-            self._live_recent_loss_side_block_net_pnl,
-        )
-        if breached:
-            return False, f"recent_live_side_net_loss:{reason}"
-
+        same_side = [t for t in trades if str(t.get("side") or "").strip().lower() == side]
+        same_coin = [t for t in same_side if str(t.get("coin") or "").strip().upper() == coin]
+        for scope, such, min_closed, floor in (
+            ("coin_side", same_coin, self._live_recent_loss_coin_side_min_closed,
+             self._live_recent_loss_coin_side_block_net_pnl),
+            ("side", same_side, self._live_recent_loss_side_min_closed, self._live_recent_loss_side_block_net_pnl),
+        ):
+            net = sum(float(t.get("pnl") or 0.0) for t in such)
+            if len(such) >= min_closed and net <= floor:
+                return False, (f"recent_live_{scope}_net_loss:{len(such)} closed trades net {net:.2f} breached "
+                               f"loss floor {floor:.2f}")
         return True, ""
 
     def update_daily_pnl_from_fills(self, trigger_check: bool = True):
@@ -6382,7 +6309,7 @@ class LiveTrader:
                 if self.min_order_allow_policy_error_floorup:
                     allowed_source_status.add("policy_error")
                 if self.min_order_allow_degraded_sources:
-                    allowed_source_status.update({"warmup", "degraded"})
+                    allowed_source_status.add("warmup")
                 side_value = self._signal_side_value(signal)
                 confidence = float(signal.confidence or 0.0)
                 side_floor_ok = (
@@ -6788,7 +6715,6 @@ class LiveTrader:
                 signal = self.risk_policy_engine.apply(
                     signal,
                     regime_data={"regime": signal.regime} if signal.regime else None,
-                    source_policy=source_policy,
                 )
 
             signal = self._apply_risk_based_live_sizing(
@@ -7342,11 +7268,6 @@ class LiveTrader:
                 self.firewall.get_stats().get("source_policies", [])
                 if self.firewall and hasattr(self.firewall, "get_stats")
                 else []
-            ),
-            "short_side_policy": (
-                self.firewall.get_stats().get("short_side_policy", {})
-                if self.firewall and hasattr(self.firewall, "get_stats")
-                else {}
             ),
             "entry_metrics": state_snapshot["entry_metrics"],
             "min_order_rejects_today": int(state_snapshot["entry_metrics"].get("rejected_below_min_notional", 0)),

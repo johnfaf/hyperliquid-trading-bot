@@ -288,56 +288,12 @@ def build_subsystems(
         "agent_scorer",
         lambda: AgentScorer(
             {
-                "policy_enabled": getattr(config, "SOURCE_POLICY_ENABLED", True),
-                "policy_min_closed_trades": getattr(config, "SOURCE_POLICY_MIN_CLOSED_TRADES", 3),
-                "policy_keep_top_n": getattr(config, "SOURCE_POLICY_KEEP_TOP_N", 5),
-                "policy_pause_weight": getattr(config, "SOURCE_POLICY_PAUSE_WEIGHT", 0.12),
-                "policy_degrade_weight": getattr(config, "SOURCE_POLICY_DEGRADE_WEIGHT", 0.32),
-                "policy_warmup_max_signals_per_day": getattr(
-                    config, "SOURCE_POLICY_WARMUP_MAX_SIGNALS_PER_DAY", 1
-                ),
-                "policy_degraded_max_signals_per_day": getattr(
-                    config, "SOURCE_POLICY_DEGRADED_MAX_SIGNALS_PER_DAY", 1
-                ),
-                "policy_warmup_size_multiplier": getattr(
-                    config, "SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER", 0.75
-                ),
-                "policy_degraded_size_multiplier": getattr(
-                    config, "SOURCE_POLICY_DEGRADED_SIZE_MULTIPLIER", 0.60
-                ),
-                "policy_warmup_min_confidence": getattr(
-                    config, "SOURCE_POLICY_WARMUP_MIN_CONFIDENCE", 0.45
-                ),
-                "policy_degraded_min_confidence": getattr(
-                    config, "SOURCE_POLICY_DEGRADED_MIN_CONFIDENCE", 0.55
-                ),
-                "policy_dynamic_caps_enabled": getattr(
-                    config, "SOURCE_POLICY_DYNAMIC_CAPS_ENABLED", True
-                ),
-                "policy_active_min_signals_per_day": getattr(
-                    config, "SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY", 3
-                ),
-                "policy_active_max_signals_per_day": getattr(
-                    config, "SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY", 8
-                ),
-                "policy_strong_min_closed_trades": getattr(
-                    config, "SOURCE_POLICY_STRONG_MIN_CLOSED_TRADES", 12
-                ),
-                "policy_strong_win_rate": getattr(
-                    config, "SOURCE_POLICY_STRONG_WIN_RATE", 0.55
-                ),
-                "policy_strong_recent_pnl_floor": getattr(
-                    config, "SOURCE_POLICY_STRONG_RECENT_PNL_FLOOR", 0.0
-                ),
-                "options_flow_cap_graduation_enabled": getattr(
-                    config, "OPTIONS_FLOW_CAP_GRADUATION_ENABLED", True
-                ),
-                "options_flow_cap_min_trades": getattr(
-                    config, "OPTIONS_FLOW_CAP_MIN_TRADES", 3
-                ),
-                "options_flow_graduated_cap": getattr(
-                    config, "OPTIONS_FLOW_GRADUATED_CAP", 4
-                ),
+                "policy_enabled": config.SOURCE_POLICY_ENABLED,
+                "policy_judge_after_trades": config.SOURCE_POLICY_JUDGE_AFTER_TRADES,
+                "policy_losing_t": config.SOURCE_POLICY_LOSING_T,
+                "policy_new_max_trades_per_day": config.SOURCE_POLICY_NEW_MAX_TRADES_PER_DAY,
+                "policy_max_trades_per_day": config.SOURCE_POLICY_MAX_TRADES_PER_DAY,
+                "policy_new_size_multiplier": config.SOURCE_POLICY_NEW_SIZE_MULTIPLIER,
             }
         ),
         health,
@@ -388,9 +344,6 @@ def build_subsystems(
             "block_unknown_sources": bool(
                 getattr(_fw_cfg, "FIREWALL_BLOCK_UNKNOWN_SOURCES", True)
             ),
-            "use_bucketed_thresholds": bool(
-                getattr(_fw_cfg, "FIREWALL_USE_BUCKETED_THRESHOLDS", True)
-            ),
             "coldstart_leverage_clamp_enabled": bool(
                 getattr(_fw_cfg, "COLDSTART_LEVERAGE_CLAMP_ENABLED", True)
             ),
@@ -402,92 +355,6 @@ def build_subsystems(
             ),
             "max_signals_per_source_per_day": getattr(
                 _fw_cfg, "FIREWALL_MAX_SIGNALS_PER_SOURCE_PER_DAY", 0
-            ),
-            # Long-side hardening (mirror of short-side block below).  The
-            # firewall reads cfg.get("long_hardening_enabled", True), so when
-            # this key is absent the gate defaults ON.  Wiring it here lets
-            # operators flip LONG_HARDENING_ENABLED=false to release the
-            # long-side throttle when the recent-window history is
-            # contaminated (e.g. after a deploy thrash).
-            "long_hardening_enabled": bool(getattr(_fw_cfg, "LONG_HARDENING_ENABLED", True)),
-            "long_hardening_lookback_trades": int(
-                getattr(_fw_cfg, "LONG_HARDENING_LOOKBACK_TRADES", 120)
-            ),
-            "long_hardening_min_closed_trades": int(
-                getattr(_fw_cfg, "LONG_HARDENING_MIN_CLOSED_TRADES", 12)
-            ),
-            "long_hardening_degrade_win_rate": float(
-                getattr(_fw_cfg, "LONG_HARDENING_DEGRADE_WIN_RATE", 0.48)
-            ),
-            "long_hardening_block_win_rate": float(
-                getattr(_fw_cfg, "LONG_HARDENING_BLOCK_WIN_RATE", 0.40)
-            ),
-            "long_hardening_block_net_pnl": float(
-                getattr(_fw_cfg, "LONG_HARDENING_BLOCK_NET_PNL", -0.5)
-            ),
-            "long_hardening_confidence_multiplier": float(
-                getattr(_fw_cfg, "LONG_HARDENING_CONFIDENCE_MULTIPLIER", 0.80)
-            ),
-            "long_hardening_size_multiplier": float(
-                getattr(_fw_cfg, "LONG_HARDENING_SIZE_MULTIPLIER", 0.50)
-            ),
-            "short_hardening_enabled": bool(getattr(_fw_cfg, "SHORT_HARDENING_ENABLED", True)),
-            "short_hardening_lookback_trades": int(
-                getattr(_fw_cfg, "SHORT_HARDENING_LOOKBACK_TRADES", 120)
-            ),
-            "short_hardening_min_closed_trades": int(
-                getattr(_fw_cfg, "SHORT_HARDENING_MIN_CLOSED_TRADES", 12)
-            ),
-            "short_hardening_degrade_win_rate": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_DEGRADE_WIN_RATE", 0.45)
-            ),
-            "short_hardening_block_win_rate": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_WIN_RATE", 0.35)
-            ),
-            "short_hardening_block_net_pnl": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_NET_PNL", -1.0)
-            ),
-            "short_hardening_confidence_multiplier": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_CONFIDENCE_MULTIPLIER", 0.80)
-            ),
-            "short_hardening_size_multiplier": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_SIZE_MULTIPLIER", 0.50)
-            ),
-            "short_hardening_block_override_enabled": bool(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_OVERRIDE_ENABLED", True)
-            ),
-            "short_hardening_block_override_min_confidence": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE", 0.70)
-            ),
-            "short_hardening_block_override_min_regime_confidence": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE", 0.60)
-            ),
-            "short_hardening_block_override_size_multiplier": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER", 0.35)
-            ),
-            "short_hardening_market_adaptive_override_enabled": bool(
-                getattr(_fw_cfg, "SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED", True)
-            ),
-            "short_hardening_market_adaptive_scoped_size_multiplier": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER", 0.25)
-            ),
-            "short_hardening_source_guard_enabled": bool(
-                getattr(_fw_cfg, "SHORT_HARDENING_SOURCE_GUARD_ENABLED", True)
-            ),
-            "short_hardening_source_min_closed_trades": int(
-                getattr(_fw_cfg, "SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES", 3)
-            ),
-            "short_hardening_source_block_net_pnl": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_SOURCE_BLOCK_NET_PNL", -0.25)
-            ),
-            "short_hardening_coin_guard_enabled": bool(
-                getattr(_fw_cfg, "SHORT_HARDENING_COIN_GUARD_ENABLED", True)
-            ),
-            "short_hardening_coin_min_closed_trades": int(
-                getattr(_fw_cfg, "SHORT_HARDENING_COIN_MIN_CLOSED_TRADES", 4)
-            ),
-            "short_hardening_coin_block_net_pnl": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_COIN_BLOCK_NET_PNL", -0.25)
             ),
             "market_side_guard_enabled": bool(
                 getattr(_fw_cfg, "FIREWALL_MARKET_SIDE_GUARD_ENABLED", True)
@@ -519,24 +386,6 @@ def build_subsystems(
             ),
             "entry_max_price_extension_pct": float(
                 getattr(_fw_cfg, "FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.035)
-            ),
-            "side_imbalance_guard_enabled": bool(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_GUARD_ENABLED", True)
-            ),
-            "side_imbalance_lookback_trades": int(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES", 60)
-            ),
-            "side_imbalance_min_samples": int(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES", 12)
-            ),
-            "side_imbalance_max_share": float(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_MAX_SHARE", 0.80)
-            ),
-            "side_imbalance_confidence_bump": float(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP", 0.15)
-            ),
-            "side_imbalance_size_multiplier": float(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER", 0.50)
             ),
             "canary_mode": bool(getattr(_fw_cfg, "FIREWALL_CANARY_MODE", False)),
             "canary_max_positions": int(getattr(_fw_cfg, "FIREWALL_CANARY_MAX_POSITIONS", 2)),
@@ -606,9 +455,7 @@ def build_subsystems(
         c.calibration = _safe_init("calibration", CalibrationTracker, health, affects_trading=False)
         # Wire the calibration tracker into the firewall now that both
         # exist. The firewall is constructed earlier in the boot order
-        # (it doesn't *need* calibration -- treat it as optional). When
-        # present, the firewall uses it to quarantine miscalibrated
-        # sources at the source-policy gate.
+        # (it doesn't *need* calibration -- treat it as optional).
         if c.firewall is not None and c.calibration is not None:
             try:
                 c.firewall.calibration = c.calibration
@@ -617,8 +464,8 @@ def build_subsystems(
 
         # ★ Phase 1.3: optional boot-time calibration bootstrap.
         # When CALIBRATION_BOOTSTRAP_ON_BOOT=1, seed empty bins from
-        # clean closed paper_trades so the EV gate's bucketed floor
-        # has realistic priors immediately.  Idempotent -- skips
+        # clean closed paper_trades so the expected-value gate has
+        # realistic priors immediately.  Idempotent -- skips
         # buckets that already have enough data.  Default OFF.
         if c.calibration is not None:
             try:

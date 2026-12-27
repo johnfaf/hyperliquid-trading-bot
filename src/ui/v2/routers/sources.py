@@ -10,15 +10,15 @@ import sqlite3
 import time
 from typing import Any, Dict
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 import config
 from src.analysis.signal_ic import compute_source_ic, load_records
 from src.learning.forward_edge import subbook_edge_table
 from src.signals.calibration import decompose_calibration_key
-from src.ui.v2.auth import require_auth, verify_cookie
-from src.ui.v2.cache import get_ttl, invalidate
+from src.ui.v2.auth import require_auth
+from src.ui.v2.cache import get_ttl
 from src.ui.v2.refusal_report import source_name
 from src.ui.v2.state import get_components
 
@@ -27,10 +27,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-SCORES = ("rank", "status", "completed_trades", "win_rate", "weighted_accuracy", "dynamic_weight", "sharpe",
-          "avg_return", "recent_pnl", "total_pnl", "last_trade_at")
-STATES = {"active": ("Trusted", "good"), "warmup": ("New", "neutral"), "degraded": ("Held back", "warn"),
-          "paused": ("Paused", "bad")}
+SCORES = ("status", "completed_trades", "win_rate", "avg_return", "error", "dynamic_weight", "recent_pnl", "total_pnl",
+          "last_trade_at")
+STATES = {"active": ("Trusted", "good"), "warmup": ("New", "neutral"), "paused": ("Paused", "bad")}
 HELPS = {"predictive": ("Yes", "good"), "noise": ("No", "warn"), "negative": ("The opposite", "bad"),
          "flat": ("Always equally sure", "neutral"), "insufficient": ("Too few trades", "neutral")}
 WALLET_ROWS = 10    # The best and the worst records
@@ -46,16 +45,15 @@ def _calibration_of(source: str, stats: Dict[str, Dict[str, Any]]) -> Dict[str, 
         weight = sum(row["total_records"] for row in rows)
         return sum(row[name] * row["total_records"] for row in rows) / weight if weight else None
 
-    return {"samples": samples or None, "ece": average("ece"), "brier": average("brier"),
-            "quarantined": sum(row["quarantined"] for row in parts), "subkeys": len(parts)}
+    return {"samples": samples or None, "ece": average("ece"), "brier": average("brier"), "subkeys": len(parts)}
 
 
 def _build_summary_payload() -> Dict[str, Any]:
     bot = get_components()
     if bot.agent_scorer is None:
-        return {"available": False, "rows": [], "totals": {}}
+        return {"available": False, "rows": [], "totals": {}, "judge_after": 0}
     stats = bot.calibration.get_all_stats() if bot.calibration else {}
-    rows, totals = [], dict.fromkeys(("active", "warmup", "degraded", "paused"), 0)
+    rows, totals = [], dict.fromkeys(STATES, 0)
     for entry in bot.agent_scorer.get_scorecard():
         source, status = entry["source_key"], entry["status"]
         name, which = source_name(source)
@@ -63,7 +61,7 @@ def _build_summary_payload() -> Dict[str, Any]:
                      "state": STATES.get(status, (status, "neutral")), "calibration": _calibration_of(source, stats)})
         totals[status] = totals.get(status, 0) + 1
     rows.sort(key=lambda row: -row["completed_trades"])
-    return {"available": True, "rows": rows, "totals": totals}
+    return {"available": True, "rows": rows, "totals": totals, "judge_after": bot.agent_scorer.judge_after}
 
 
 def _summary_payload() -> Dict[str, Any]:
@@ -107,49 +105,6 @@ async def sources_microstructure(request: Request):
     if redirect is not None:
         return JSONResponse({"error": "auth_required"}, status_code=401)
     return JSONResponse(_microstructure_payload())
-
-
-@router.post("/api/sources/clear_quarantine")
-async def clear_quarantine(
-    request: Request,
-    key: str = Form(...),
-    audit_reason: str = Form(""),
-):
-    """Forget the outcomes of one source, side and market phase that is blocked for being far too sure.
-
-    It starts to learn again from nothing.  The reason goes to the log.
-    """
-    if not verify_cookie(request):
-        return JSONResponse({"error": "auth_required"}, status_code=401)
-    composed = (key or "").strip()
-    if not composed:
-        return JSONResponse({"error": "key_required"}, status_code=400)
-    reason = (audit_reason or "").strip()
-    if len(reason) < 4:
-        return JSONResponse(
-            {"error": "audit_reason_required",
-             "message": "Provide a short note (4+ chars) for the audit log."},
-            status_code=400,
-        )
-    cal = get_components().calibration
-    if cal is None:
-        return JSONResponse({"error": "calibration_unavailable"}, status_code=503)
-    try:
-        result = cal.operator_clear_quarantine(composed, audit_reason=reason)
-    except AttributeError:
-        return JSONResponse({"error": "operator_clear_unsupported"}, status_code=501)
-    except Exception as exc:
-        logger.error("clear_quarantine failed: %s", exc, exc_info=True)
-        return JSONResponse({"error": "clear_failed", "message": str(exc)}, status_code=500)
-    # Push to WS so the audit feed updates live.
-    try:
-        from src.ui.v2.events import publish_event
-        publish_event("calibration", transition="quarantine_cleared", key=composed, reason=reason)
-    except Exception:
-        pass
-    invalidate("sources_summary")
-    invalidate("calibration_summary")
-    return JSONResponse({"ok": True, "result": result})
 
 
 @router.get("/sources", response_class=HTMLResponse)

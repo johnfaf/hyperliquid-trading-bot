@@ -251,22 +251,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
     except Exception as exc:
         logger.debug("  Report export error: %s", exc)
 
-    # ── Calibration trend monitor (auto-derisk on deteriorating Brier) ──
-    try:
-        from src.signals.calibration_trend import apply_trend_derisk
-        adjusted = apply_trend_derisk(getattr(container, "agent_scorer", None))
-        if adjusted:
-            logger.warning(
-                "  Calibration trend derisked %d source(s): %s",
-                len(adjusted),
-                ", ".join(
-                    f"{a['source_key']} ({a['old_weight']:.2f}->{a['new_weight']:.2f})"
-                    for a in adjusted
-                ),
-            )
-    except Exception as exc:
-        logger.debug("  Calibration trend monitor error: %s", exc)
-
     # ── Orphan position reaper (opt-in via ORPHAN_REAPER_ENABLED) ──
     try:
         from src.trading.orphan_reaper import reap_orphan_positions
@@ -457,18 +441,6 @@ def _fmt_calibration(cal):
         f"({quality})",
         f"{len(cal.get_all_stats())} sources tracked",
     ]
-    quarantined = []
-    try:
-        quarantined = cal.get_quarantined_sources()
-    except Exception:
-        quarantined = []
-    if quarantined:
-        worst = quarantined[:3]
-        worst_str = ", ".join(
-            f"{q['source']}|{q['side']}|{q['regime']}(ECE={q['ece']:.2f},n={int(q['samples'])})"
-            for q in worst
-        )
-        parts.append(f"quarantined={len(quarantined)} [{worst_str}]")
     if getattr(cal, "is_live_paused", None):
         try:
             if cal.is_live_paused():

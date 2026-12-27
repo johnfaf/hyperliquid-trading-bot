@@ -1,69 +1,72 @@
-"""Trade-cost estimator tests."""
-from __future__ import annotations
+"""What a trade costs: fees, the coin's real spread, and funding when it has to be paid."""
+from types import SimpleNamespace
 
 import pytest
 
 import config
-from src.signals.trade_costs import estimate_signal_costs_bps
+from src.signals.trade_costs import estimate_signal_costs_bps, half_spread
+
+FEEDS = "src.data.hyperliquid_client.get_asset_contexts"
 
 
-class _FakeSide:
-    def __init__(self, v): self.value = v
-
-
-def _signal(*, coin="BTC", side="long"):
-    s = type("Sig", (), {})()
-    s.coin = coin
-    s.side = _FakeSide(side)
-    return s
+def _signal(coin="BTC", side="long", **more):
+    return SimpleNamespace(coin=coin, side=SimpleNamespace(value=side), **more)
 
 
 @pytest.fixture(autouse=True)
-def _stub_funding(monkeypatch):
-    monkeypatch.setattr(config, "PAPER_TRADING_MAKER_FEE_BPS", 0.2, raising=False)
-    monkeypatch.setattr(config, "PAPER_TRADING_TAKER_FEE_BPS", 2.5, raising=False)
-    monkeypatch.setattr(config, "TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", 5.0, raising=False)
-    monkeypatch.setattr(config, "TRADE_COSTS_DEFAULT_HOLDING_HOURS", 24.0, raising=False)
-    # Default funding stub: 0.01% per hour (sensible mid)
-    monkeypatch.setattr(
-        "src.data.hyperliquid_client.get_asset_contexts",
-        lambda: {"BTC": {"funding": 0.0001}},
-    )
+def market(monkeypatch):
+    monkeypatch.setattr(config, "PAPER_TRADING_MAKER_FEE_BPS", 0.2)
+    monkeypatch.setattr(config, "PAPER_TRADING_TAKER_FEE_BPS", 2.5)
+    monkeypatch.setattr(config, "PAPER_TRADING_DEFAULT_EXECUTION_ROLE", "taker")
+    monkeypatch.setattr(config, "TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", 5.0)
+    monkeypatch.setattr(config, "TRADE_COSTS_DEFAULT_HOLDING_HOURS", 24.0)
+    seen = {"BTC": {"funding": 0.0001, "impactPxs": ["99.99", "100.01"]},
+            "THIN": {"funding": 0.0, "impactPxs": ["99", "101"]}}
+    monkeypatch.setattr(FEEDS, lambda: seen)
+    return seen
 
 
-def test_taker_default_round_trip():
+def test_fees_spread_and_a_day_of_funding():
     costs = estimate_signal_costs_bps(_signal())
-    assert costs["fees_bps"] == pytest.approx(5.0, abs=1e-6)        # 2.5 * 2
-    assert costs["slippage_bps"] == pytest.approx(10.0, abs=1e-6)    # 5.0 * 2
-    # 24h * 0.0001 = 0.0024 = 24 bps; long pays positive funding
-    assert costs["funding_bps"] == pytest.approx(24.0, abs=1e-3)
-    assert costs["total_bps"] == pytest.approx(39.0, abs=1e-3)
+    assert costs["fees_bps"] == pytest.approx(5.0)
+    assert costs["slippage_bps"] == pytest.approx(10.0)          # half the spread is only 1, so the usual 5 count
+    assert costs["funding_bps"] == pytest.approx(24.0)           # 24 hours at 0.01%, paid by a long
+    assert costs["total_bps"] == pytest.approx(39.0)
 
 
-def test_maker_role_lower_fees():
-    costs = estimate_signal_costs_bps(_signal(), role="maker")
-    assert costs["fees_bps"] == pytest.approx(2.7, abs=1e-6)  # maker entry, taker exit
+def test_resting_orders_cost_less(monkeypatch):
+    monkeypatch.setattr(config, "PAPER_TRADING_DEFAULT_EXECUTION_ROLE", "maker")
+    assert estimate_signal_costs_bps(_signal())["fees_bps"] == pytest.approx(2.7)
 
 
-def test_short_funding_sign_flips():
+def test_a_wide_spread_is_paid_twice():
+    assert half_spread("THIN") == pytest.approx(0.01)
+    assert estimate_signal_costs_bps(_signal("THIN"))["slippage_bps"] == pytest.approx(200.0)
+
+
+def test_funding_that_would_be_received_makes_nothing_cheaper():
     costs = estimate_signal_costs_bps(_signal(side="short"))
-    # Short with positive funding earns the long-side premium (negative cost)
-    assert costs["funding_bps"] < 0
+    assert costs["funding_bps"] == pytest.approx(-24.0) and costs["total_bps"] == pytest.approx(15.0)
 
 
-def test_holding_hours_scales_funding():
-    short = estimate_signal_costs_bps(_signal(), holding_hours=1.0)
-    long_hold = estimate_signal_costs_bps(_signal(), holding_hours=48.0)
-    assert long_hold["funding_bps"] > short["funding_bps"]
-    assert long_hold["funding_bps"] == pytest.approx(2 * short["funding_bps"] * 24, abs=1e-3)
+def test_funding_counts_for_as_long_as_the_trade_may_stay_open():
+    costs = estimate_signal_costs_bps(_signal(risk=SimpleNamespace(time_limit_hours=8.0)))
+    assert costs["holding_hours"] == 8.0 and costs["funding_bps"] == pytest.approx(8.0)
+    assert estimate_signal_costs_bps(_signal(), holding_hours=48)["funding_bps"] == pytest.approx(48.0)
 
 
-def test_missing_funding_doesnt_crash(monkeypatch):
-    monkeypatch.setattr(
-        "src.data.hyperliquid_client.get_asset_contexts",
-        lambda: {},
-    )
-    costs = estimate_signal_costs_bps(_signal())
-    assert costs["funding_bps"] == 0.0
-    # Fees + slippage still apply
-    assert costs["total_bps"] == pytest.approx(15.0, abs=1e-3)
+@pytest.mark.parametrize("prices", [None, [], ["0", "1"], ["101", "99"], ["x", "y"], [None, None], ["1", "inf"]])
+def test_an_unusable_answer_counts_as_no_spread(market, prices):
+    market["BTC"]["impactPxs"] = prices
+    assert half_spread("BTC") == 0.0
+
+
+def test_no_answer_leaves_the_fees_and_the_usual_slippage(monkeypatch):
+    def broken():
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(FEEDS, broken)
+    assert half_spread("BTC") == 0.0
+    assert estimate_signal_costs_bps(_signal())["total_bps"] == pytest.approx(15.0)
+    monkeypatch.setattr(FEEDS, dict)
+    assert estimate_signal_costs_bps(_signal())["total_bps"] == pytest.approx(15.0)

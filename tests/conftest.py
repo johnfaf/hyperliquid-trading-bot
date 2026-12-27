@@ -33,6 +33,7 @@ _RESET_TABLES = (
     "decision_outcomes",
     "shadow_trades",
     "paper_trades",
+    "agent_scores",
     "bot_state",
 )
 
@@ -60,7 +61,8 @@ def _reset_persistent_runtime_state(monkeypatch):
     after each test so ordering does not hide state bugs.
     """
     import config
-    from src.data import database
+    from src.core import api_manager
+    from src.data import database, hyperliquid_client
 
     # Replay tests temporarily bind Python modules to other scratch ledgers.
     # Pin the baseline again before any test-specific overrides are applied.
@@ -70,6 +72,15 @@ def _reset_persistent_runtime_state(monkeypatch):
     monkeypatch.setattr(config, "DB_BACKEND", "sqlite")
     monkeypatch.setattr(config, "LIVE_KILL_SWITCH_STATE_FILE", _KILL_SWITCH)
     monkeypatch.setattr(database, "_DB_PATH", _TEST_DB)
+    # Every paper trade looks up its coin's spread. No test waits for the real exchange: what a test does not bring
+    # itself is answered with nothing.
+    ask, manager = hyperliquid_client._post, hyperliquid_client.get_manager
+
+    def only_stand_ins(payload, *args, **kwargs):
+        real = hyperliquid_client.get_manager is manager and isinstance(api_manager._manager, (type(None), api_manager.APIManager))
+        return None if real else ask(payload, *args, **kwargs)
+
+    monkeypatch.setattr(hyperliquid_client, "_post", only_stand_ins)
     try:
         _clear_test_state()
     except Exception as exc:

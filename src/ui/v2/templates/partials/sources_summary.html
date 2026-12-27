@@ -1,10 +1,9 @@
 {% set t = data.totals %}
 <section id="sources-summary" class="desk-kpis" aria-label="Sources by state"
-         data-renew="/sources?fragment=summary" data-every="30" data-on="cycle,calibration">
+         data-renew="/sources?fragment=summary" data-every="30" data-on="cycle">
   {% if data.available %}
   <div><span>Trusted</span><strong>{{ t.active }}</strong><small>Their ideas trade at normal size</small></div>
-  <div><span>New</span><strong>{{ t.warmup }}</strong><small>Smaller trades until enough have finished</small></div>
-  <div><span>Held back</span><strong>{{ t.degraded }}</strong><small>Weak lately: fewer and smaller trades</small></div>
-  <div><span>Paused</span><strong>{{ t.paused }}</strong><small>Lost too much: one small try a day</small></div>
+  <div><span>New</span><strong>{{ t.warmup }}</strong><small>Smaller and fewer trades until {{ data.judge_after }} have finished</small></div>
+  <div><span>Paused</span><strong>{{ t.paused }}</strong><small>Clearly lost money: one small try a day</small></div>
   {% else %}<div><span>Track record</span><strong>Not started</strong><small>This part of the bot does not run</small></div>{% endif %}
 </section>

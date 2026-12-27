@@ -8,11 +8,13 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 import config
+from src.analysis.trade_analytics import trade_return
 from src.backtest.simulator import DAY_MS, HOUR_MS, Costs, Exits, Market, Order, simulate
 from src.core import clock_provider
 from src.data import database as db
 from src.data import decision_journal, hyperliquid_client, refusals
 from src.signals.signal_schema import RiskParams
+from src.signals.trade_costs import half_spread
 from src.trading.paper_reporting import fields, timestamp
 
 logger = logging.getLogger(__name__)
@@ -78,8 +80,7 @@ def update():
             until = signal["time"] - 1    # the rest waits for the next run
             break
         by_coin.setdefault(signal["coin"], []).append(signal)
-    costs = Costs(fee_bps=config.PAPER_TRADING_TAKER_FEE_BPS, slippage_bps=(
-        config.PAPER_TRADING_SLIPPAGE_MIN_BPS + config.PAPER_TRADING_SLIPPAGE_MAX_BPS) / 2)
+    usual = (config.PAPER_TRADING_SLIPPAGE_MIN_BPS + config.PAPER_TRADING_SLIPPAGE_MAX_BPS) / 2
     added = []
     for coin, signals in by_coin.items():
         try:
@@ -87,6 +88,7 @@ def update():
         except (KeyError, TypeError, ValueError) as exc:
             logger.warning("Refused signals in %s not played: %s", coin, exc)
             continue
+        costs = Costs(fee_bps=config.PAPER_TRADING_TAKER_FEE_BPS, slippage_bps=max(usual, half_spread(coin) * 10_000))
         for signal in signals if market else ():
             idea = "|".join(str(signal[key]) for key in ("rule", "source_key", "coin", "side"))
             order = _order(signal)
@@ -124,11 +126,11 @@ def summary(days=30):
     state, since = db.get_bot_state(STATE) or {}, clock_provider.unix_ms() - days * DAY_MS
     trades, allowed = [trade for trade in state.get("trades", []) if trade[0] >= since], []
     with db.get_connection(for_read=True) as conn:
-        for row in conn.execute("SELECT opened_at, entry_price, size, pnl FROM paper_trades "
+        for row in conn.execute("SELECT opened_at, entry_price, size, leverage, pnl FROM paper_trades "
                                 "WHERE status = 'closed' AND opened_at >= ?", (_iso(since),)).fetchall():
-            opened, notional = timestamp(str(row["opened_at"])), (row["entry_price"] or 0) * (row["size"] or 0)
-            if opened and notional and row["pnl"] is not None:
-                allowed.append((int(opened.timestamp() * 1000), row["pnl"] / notional * 100))
+            opened, result = timestamp(str(row["opened_at"])), trade_return(dict(row))
+            if opened and result is not None:
+                allowed.append((int(opened.timestamp() * 1000), result * 100))
 
     def by(place):
         groups = defaultdict(list)

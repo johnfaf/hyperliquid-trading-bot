@@ -110,8 +110,9 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── signal_processor.py      # Drops, merges and sorts ideas
 │   │   ├── decision_engine.py       # Ranks them
 │   │   ├── decision_firewall.py     # Every check before a trade
-│   │   ├── ev_gate.py               # Does the idea earn more than it costs?
-│   │   ├── agent_scoring.py         # How reliable each source is
+│   │   ├── ev_gate.py               # Are the costs small against what it can win?
+│   │   ├── trade_costs.py           # Fees, the coin's own spread, funding
+│   │   ├── agent_scoring.py         # What the trades of each source earned
 │   │   ├── calibration.py           # Does 60% sure mean right in 60% of cases?
 │   │   ├── kelly_sizing.py          # Size
 │   │   ├── alpha_arena.py           # Ten built-in strategies compete
@@ -245,7 +246,6 @@ Each of them has tests, but nobody has shown yet that it makes the results bette
 | `DECISION_EV_FIRST_ENABLED` | Ranks ideas by what they should earn after costs instead of by the mixed score |
 | `MICROSTRUCTURE_IC_WEIGHT_ENABLED` | Trusts a source more when its confidence predicted results. Needs the one above |
 | `CALIBRATION_HIERARCHICAL_ENABLED` | Lets a source with few trades borrow from similar ones when its confidence is corrected |
-| `AGENT_BANDIT_ALLOCATOR_ENABLED` | Rates sources by their wins and losses instead of by fixed rules (`scripts/a2_thompson_divergence_report.py` compares the two) |
 | `META_LABEL_ENABLED` | Larger trades when the chance to win is better, smaller ones when it is worse |
 | `LEVERAGE_EDGE_PROPORTIONAL_ENABLED` | Leverage follows the confidence instead of the copied trader's habit |
 | `RL_SIZER_APPLY_TO_ORDERS` | Lets the learned position sizer change the size. Without it, it only says what it would do |
@@ -283,12 +283,14 @@ Decision Firewall (multi-gate validation)
   │        per-coin limits · cooldown · conflict detection
   │  Risk: aggregate leveraged-notional exposure cap + absolute
   │        $ floor (FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD) · margin
-  │        cap · funding-rate risk · daily drawdown · EV gate
+  │        cap · funding-rate risk · daily drawdown · costs against
+  │        what the trade can win
   │  Direction: not against the coin's own trend · no short after a
   │        steep fall · strategies rest in a phase that does not suit
-  │        them · long/short hardening, with one small try a day
-  │  Sources: per-source/day cap · calibration quarantine · source
-  │        confidence floor · low-evidence trader gate
+  │        them
+  │  Sources: trades per day · smaller size until 30 trades have
+  │        finished · a pause when they clearly lost money, with one
+  │        small try a day
   │  Live-only: account-basis is the real live wallet, never the
   │        paper balance (require_live_balance) · cold-start clamps
   ▼
@@ -393,7 +395,9 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `FIREWALL_CANARY_MAX_POSITIONS` | `2` | Max open positions enforced when firewall canary mode is on |
 | `FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD` | `5000` | Absolute $ floor for the leveraged-notional exposure cap so a tiny live wallet isn't structurally deadlocked (margin cap stays the real capital-at-risk control) |
 | `FIREWALL_MARKET_READ_USES_OPTIONS_FLOW` | `true` | Let an idea that comes from what options traders pay, and that is sure enough, go against the coin's own trend |
-| `FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS` | `24` | What is blocked for past losses (a side, source, coin or copied wallet) may try one reduced paper trade after this many hours without such a trade; 0 = never, and never with real money |
+| `SOURCE_POLICY_JUDGE_AFTER_TRADES` | `30` | So many finished trades it takes before the results of a source decide whether it may go on. See [past results](docs/entry-rules.md#past-results) |
+| `FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS` | `24` | What is paused for past losses (a source, copying, trades like earlier ones) may try one paper trade of half the size after this many hours without such a trade; 0 = never, and never with real money |
+| `EV_GATE_MAX_COST_SHARE` | `0.10` | Refuse an idea when its costs are more than this share of the way from its stop to its target. See [costs](docs/entry-rules.md#costs) |
 | `ATR_STOP_FLOOR_ENABLED` | `false` | Keep every stop at least a normal move away. See [Switched-off parts](#switched-off-parts) |
 | `DECISION_JOURNAL_ENABLED` | `true` | Record decision snapshots/outcomes that power the why-not-trading and source-PnL rollups |
 | `POLYMARKET_MAX_MARKETS_PER_SCAN` | `100` | Hard cap of ranked markets processed each scan |

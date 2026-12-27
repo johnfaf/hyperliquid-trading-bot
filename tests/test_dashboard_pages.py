@@ -562,6 +562,20 @@ def test_the_status_counts_the_wallets_that_are_copied():
     assert row("Copy trading")["state"] == parts.ON and row("Copy trading")["now"] == "Copies 1 wallet."
 
 
+def test_the_status_says_when_copying_lost_too_much_to_go_on():
+    def copying(status, **metrics):
+        running("copy_trader", guardrail={"status": status, "metrics": metrics})
+        state.get_components().copy_trader.looks = lambda: {OTHER: {"at": time.time(), "positions": {}}}
+        return row("Copy trading")
+
+    seen = copying("blocked", count=40, avg_return=-0.0068)
+    assert seen["state"] == parts.LIMITED
+    assert seen["now"] == ("Copies 1 wallet. Its last 40 copies returned -0.68% each, so only one small copy a day may still open.")
+    seen = copying("unknown")
+    assert seen["state"] == parts.BROKEN and seen["now"].endswith("so nothing new opens.")
+    assert copying("insufficient", count=4, avg_return=-0.02)["state"] == parts.ON    # Too few to say anything
+
+
 def test_a_wallet_that_the_scan_dropped_is_no_longer_copied():
     looks = {WALLET.lower(): {"at": time.time() - 1_800, "positions": {}}}
     closing = {OTHER: {"at": time.time(), "positions": {}, "exits_only": True}}
@@ -608,6 +622,17 @@ def test_a_decision_shows_what_the_bot_knew(client):
         assert words in page, words
     assert "Expected gain after costs" not in page   # The bot had not worked it out, so no empty line.
     assert client.get(f"/audit?decision_id={number}", follow_redirects=False).headers["location"] == f"/audit/{number}"
+
+
+def test_a_decision_shows_what_its_costs_ask_of_it(client):
+    signal = {"signal_id": "costly", "coin": "INIT", "side": "long", "source": "options_flow", "confidence": 0.61, "entry_price": 0.12}
+    context = {"ev_breakdown": {"cost_bps": 71.0, "must_win": 0.386, "by_chance": 0.286}}
+    number = decision_journal.record_decision_snapshot(SimpleNamespace(**signal, context=context), raw_signal=signal)
+    why = "Costs too high: 0.71% for a stop at 2.00% and a target at 5.00%, so 39% must win instead of 29%"
+    decision_journal.finalize_decision(number, final_status="rejected", stage="firewall_execution", reason=why)
+    page = " ".join(client.get(f"/audit/{number}").text.split())
+    for words in ("Costs too much", why, "0.71%", "Must win to pay them", "39% of the time, 29% would be chance"):
+        assert words in page, words
 
 
 def test_a_decision_without_details_can_be_opened(client):

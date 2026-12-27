@@ -31,8 +31,8 @@ def copy_trader(monkeypatch):
     monkeypatch.setattr(db, "get_paper_trade_history", lambda **kwargs: [])
     monkeypatch.setattr(config, "PAPER_MAX_PLANNED_STOP_LOSS_PCT", 0.0025)
     trader = CopyTrader(agent_scorer=SimpleNamespace(
-        get_weight=lambda _: 0.8, record_signal=lambda *args: "separate-scorer-id",
-        record_outcome=lambda *args: None,
+        record_signal=lambda *args: "separate-scorer-id", record_outcome=lambda *args: None,
+        apply_weights_to_signals=lambda signals: signals,
     ))
     monkeypatch.setattr(trader.rotation_manager, "decide", lambda *a, **k: RotationDecision("open", "test", 0.8))
     monkeypatch.setattr(trader, "_refresh_copy_guardrail_status", lambda: {"status": "active"})

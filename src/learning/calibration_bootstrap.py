@@ -2,16 +2,13 @@
 
 Problem
 -------
-On boot (or after a calibration reset / quarantine clear), the in-memory
+On boot (or after a calibration reset), the in-memory
 calibration bins are empty for most ``(source_key, side, regime)``
-buckets.  The EV gate's bucketed confidence floor then defaults to a
-conservative prior that rejects most signals, even when the underlying
-strategies are healthy.
+buckets, and no idea counts as more than 50% sure until 30 trades of
+its bucket have finished.
 
 This module replays clean closed paper_trades through the calibration
-tracker so its bins have realistic priors immediately, breaking the
-"need outcomes to update calibration, but no outcomes flow because
-calibration is conservative" loop on cold start.
+tracker so its bins have realistic priors immediately.
 
 Safety
 ------

@@ -19,15 +19,18 @@ Beyond the basic "predicted vs realized" check, this tracker also:
   5. Reports both ECE and Brier score (Brier penalises lack of
      discrimination; a constant 0.5 predictor has perfect ECE but
      zero edge).
-  6. Hard-gates: cold-start cap below MIN_OUTCOMES, source
-     quarantine above QUARANTINE_ECE, global live-pause above
-     LIVE_PAUSE_ECE.
+  6. Caps the confidence of a source with fewer than MIN_OUTCOMES
+     finished trades, and stops real entries when everything together
+     is wrong by LIVE_PAUSE_ECE or more.
+
+It refuses no single source: sources that were far too sure did no worse
+than the others afterwards (docs/entry-rules.md).
 """
 from __future__ import annotations
 
 import logging
 import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 from collections import defaultdict
 
@@ -42,8 +45,6 @@ _DEFAULT_HALF_LIFE_DAYS = 30.0
 _DEFAULT_MIN_OUTCOMES = 30
 _DEFAULT_COLDSTART_PRIOR = 0.50
 _DEFAULT_ISOTONIC_MIN = 100
-_DEFAULT_QUARANTINE_ECE = 0.25
-_DEFAULT_QUARANTINE_MIN_SAMPLES = 50
 _DEFAULT_LIVE_PAUSE_ECE = 0.50
 
 _KEY_SEP = "|"
@@ -117,8 +118,6 @@ class CalibrationTracker:
                  min_outcomes: Optional[int] = None,
                  coldstart_prior: Optional[float] = None,
                  isotonic_min_outcomes: Optional[int] = None,
-                 quarantine_ece: Optional[float] = None,
-                 quarantine_min_samples: Optional[int] = None,
                  live_pause_ece: Optional[float] = None):
         import config
         self.db_path = db_path or config.DB_PATH
@@ -143,17 +142,6 @@ class CalibrationTracker:
             if isotonic_min_outcomes is not None
             else getattr(config, "CALIBRATION_ISOTONIC_MIN_OUTCOMES", _DEFAULT_ISOTONIC_MIN)
         )
-        # When True (default), the bucketed-threshold floor does NOT
-        # invent a cold-start confidence tax above the operator's
-        # min_confidence when there is simply no per-bucket evidence
-        # (no-data / thin / global-fallback). Absence of evidence is
-        # not evidence of badness -- a *measured* bad-ECE bucket still
-        # hard-quarantines. The cold-start risk control is the
-        # leverage clamp + reduced size + positive-EV requirement, not
-        # a redundant confidence tax that deadlocks bootstrap.
-        self.coldstart_uses_global_min = bool(
-            getattr(config, "CALIBRATION_COLDSTART_USES_GLOBAL_MIN", True)
-        )
         # Hierarchical / empirical-Bayes calibration (default OFF -> legacy path).
         self._hierarchical_enabled = bool(
             getattr(config, "CALIBRATION_HIERARCHICAL_ENABLED", False)
@@ -163,17 +151,6 @@ class CalibrationTracker:
         )
         self._hier_blend_n = float(
             getattr(config, "CALIBRATION_HIERARCHICAL_BLEND_N", 10.0)
-        )
-        self.quarantine_ece = float(
-            quarantine_ece
-            if quarantine_ece is not None
-            else getattr(config, "CALIBRATION_QUARANTINE_ECE", _DEFAULT_QUARANTINE_ECE)
-        )
-        self.quarantine_min_samples = int(
-            quarantine_min_samples
-            if quarantine_min_samples is not None
-            else getattr(config, "CALIBRATION_QUARANTINE_MIN_SAMPLES",
-                         _DEFAULT_QUARANTINE_MIN_SAMPLES)
         )
         self.live_pause_ece = float(
             live_pause_ece
@@ -661,223 +638,12 @@ class CalibrationTracker:
         self._curve_size_at_fit[source_key] = total
         return curve
 
-    def get_bucketed_min_confidence(
-        self,
-        source_key: str,
-        *,
-        side: Optional[str] = None,
-        regime: Optional[str] = None,
-        global_min: float = 0.40,
-    ) -> Tuple[float, str]:
-        """Return ``(threshold, reason)`` for a (source, side, regime) bucket.
-
-        Asymmetric on purpose: this method can *raise* the global
-        ``min_confidence`` floor for a noisy or thin bucket, but never
-        lowers it. A well-calibrated bucket gets the global default;
-        a miscalibrated bucket gets a tighter (higher) gate; an
-        unknown bucket falls back to whichever parent has data.
-
-        Resolution chain (most-specific first):
-          1. ``(source | side | regime)``
-          2. ``(source | side | any)``
-          3. ``(source | * | any)``
-          4. Legacy raw ``source_key``
-          5. ``"global"``
-
-        Rules applied to the resolved bucket:
-          * No data / thin / global-fallback → ``global_min`` (the
-            operator floor) when ``coldstart_uses_global_min`` (default);
-            absence of evidence is not evidence of badness. Set the knob
-            false to restore the old ``max(global_min, coldstart_prior)``
-            cold-start tax.
-          * ECE >= ``quarantine_ece`` → high threshold (effectively
-            block: ``max(global_min, 0.95)``) — measured bad bucket.
-          * ECE >= ``quarantine_ece * 0.6`` → mid threshold
-            (``max(global_min, 0.55)``) — measured shaky bucket.
-          * Otherwise → ``global_min``.
-        """
-        global_floor = float(global_min)
-        # Cold-start / no-evidence floor. When coldstart_uses_global_min
-        # is set we do NOT raise above the operator's configured
-        # min_confidence just because a bucket lacks data -- that
-        # invented tax deadlocks bootstrap (signals at ~0.4x cold-start
-        # confidence with strongly +EV regime-aligned setups were all
-        # rejected as "below bucket floor 50%"). Measured bad-ECE
-        # buckets still hard-quarantine below.
-        coldstart = (
-            global_floor
-            if self.coldstart_uses_global_min
-            else float(max(global_floor, self.coldstart_prior))
-        )
-
-        resolved = self._resolve_key(source_key, side=side, regime=regime)
-        total = self._source_total(resolved)
-        if total <= 0:
-            # No data at the most-specific bucket; try walking up the
-            # chain explicitly so we don't silently fall back to global.
-            for fallback in (
-                compose_calibration_key(source_key, side, _REGIME_ANY),
-                compose_calibration_key(source_key, None, _REGIME_ANY),
-                "global",
-            ):
-                if self._source_total(fallback) > 0:
-                    resolved = fallback
-                    total = self._source_total(fallback)
-                    break
-        if total <= 0:
-            return coldstart, f"coldstart_no_data:{resolved}"
-        if total < self.min_outcomes:
-            return coldstart, f"coldstart_thin:{resolved}|n={total:.0f}"
-
-        ece = self.get_ece(resolved)
-        if ece is None:
-            return coldstart, f"coldstart_no_ece:{resolved}"
-
-        # Critical: only apply *quarantine* (effective-block) to specific
-        # (source, side, regime) buckets, never to the ``global``
-        # fallback. The global bucket aggregates every source; a high
-        # ECE there means "some sources are miscalibrated", not "every
-        # source must be blocked". If we hit the global bucket here it
-        # means we couldn't find a specific bucket with data -- the
-        # right response is cold-start caution (raise to coldstart
-        # prior), not quarantine. Without this carve-out the gate
-        # locks the bot into its existing positions whenever overall
-        # calibration is shaky -- exactly the asymmetric short-only
-        # behaviour we saw in production on 2026-05-14.
-        is_global_fallback = resolved == "global"
-
-        if ece >= self.quarantine_ece and not is_global_fallback:
-            high = max(global_floor, 0.95)
-            return high, f"quarantine_high_ece:{resolved}|ece={ece:.3f}"
-        if ece >= self.quarantine_ece * 0.6 and not is_global_fallback:
-            mid = max(global_floor, 0.55)
-            return mid, f"caution_mid_ece:{resolved}|ece={ece:.3f}"
-        if is_global_fallback and ece >= self.quarantine_ece * 0.6:
-            # Global is shaky but we have no source-specific evidence;
-            # require coldstart-level confidence rather than a hard block.
-            return coldstart, f"global_fallback_caution:{resolved}|ece={ece:.3f}"
-
-        return global_floor, f"healthy:{resolved}|ece={ece:.3f}|n={total:.0f}"
-
-    # ── Operator / governance helpers ─────────────────────────────
-    def operator_clear_quarantine(self, source_key: str, *,
-                                  side: Optional[str] = None,
-                                  regime: Optional[str] = None,
-                                  audit_reason: str = "operator-cleared") -> Dict[str, Any]:
-        """Drop calibration outcomes for one (source, side, regime) key.
-
-        ``is_quarantined`` reads from accumulated bin counts; clearing
-        the bins forces the tracker back to cold-start, which both
-        lifts the quarantine and gives the source a fresh window to
-        re-prove itself. The DB rows are also pruned so a restart
-        doesn't restore the old state.
-
-        Returns ``{cleared, key, samples_removed, audit_reason}``.
-        """
-        composed = self._normalize_key(source_key, side=side, regime=regime)
-        samples_removed = self._source_total(composed)
-        # Drop in-memory state.
-        self._bins.pop(composed, None)
-        self._brier.pop(composed, None)
-        self._curve_cache.pop(composed, None)
-        self._curve_size_at_fit.pop(composed, None)
-        # Rebuild the global aggregate by replaying everything except the
-        # purged key. Cheaper than tracking per-source contribution to
-        # global, and only happens on rare operator action.
-        self._bins.pop("global", None)
-        self._brier.pop("global", None)
-        self._curve_cache.pop("global", None)
-        self._curve_size_at_fit.pop("global", None)
-        try:
-            self._delete_records(composed)
-        except Exception as exc:
-            logger.warning("Failed to delete calibration rows for %s: %s", composed, exc)
-        # Reload remaining records so global rebuilds correctly.
-        try:
-            self._load_from_db()
-        except Exception as exc:
-            logger.debug("Reload after quarantine clear failed: %s", exc)
-        logger.warning(
-            "Calibration QUARANTINE CLEARED for %s (samples_removed=%.0f, reason=%s)",
-            composed, samples_removed, audit_reason,
-        )
-        return {
-            "cleared": True,
-            "key": composed,
-            "samples_removed": samples_removed,
-            "audit_reason": audit_reason,
-        }
-
-    def _delete_records(self, source_key: str) -> None:
-        try:
-            if self._use_shared_db:
-                with db.get_connection() as conn:
-                    conn.execute(
-                        "DELETE FROM calibration_records WHERE source_key = ?",
-                        (source_key,),
-                    )
-            else:
-                import sqlite3
-                conn = sqlite3.connect(self.db_path)
-                conn.execute(
-                    "DELETE FROM calibration_records WHERE source_key = ?",
-                    (source_key,),
-                )
-                conn.commit()
-                conn.close()
-        except Exception as exc:
-            logger.debug("calibration_records delete failed: %s", exc)
-            raise
-
-    def is_quarantined(self, source_key: str, *,
-                       side: Optional[str] = None,
-                       regime: Optional[str] = None) -> bool:
-        """Return True if a source has reached the auto-quarantine bar.
-
-        Sources at or above ``quarantine_ece`` with at least
-        ``quarantine_min_samples`` outcomes should be routed to shadow
-        only until calibration recovers.
-        """
-        key = self._resolve_key(source_key, side=side, regime=regime)
-        total = self._source_total(key)
-        if total < self.quarantine_min_samples:
-            return False
-        ece = self.get_ece(key)
-        if ece is None:
-            return False
-        return ece >= self.quarantine_ece
-
     def is_live_paused(self) -> bool:
         """Return True if the global calibrator says live trading is unsafe."""
         ece = self.get_ece("global")
         if ece is None:
             return False
         return ece >= self.live_pause_ece
-
-    def get_quarantined_sources(self) -> List[Dict]:
-        """List sources currently above the auto-quarantine bar."""
-        out: List[Dict] = []
-        for key in self._bins:
-            if key == "global":
-                continue
-            total = self._source_total(key)
-            if total < self.quarantine_min_samples:
-                continue
-            ece = self.get_ece(key)
-            if ece is None or ece < self.quarantine_ece:
-                continue
-            source, side, regime = decompose_calibration_key(key)
-            out.append({
-                "source_key": key,
-                "source": source,
-                "side": side,
-                "regime": regime,
-                "ece": ece,
-                "brier": self.get_brier(key),
-                "samples": round(total, 2),
-            })
-        out.sort(key=lambda r: (-r["ece"], -r["samples"]))
-        return out
 
     def get_all_stats(self) -> Dict[str, Dict]:
         stats: Dict[str, Dict] = {}
@@ -891,7 +657,6 @@ class CalibrationTracker:
                 "ece": ece,
                 "brier": self.get_brier(key),
                 "calibration_quality": self._quality_label(ece),
-                "quarantined": self.is_quarantined(key),
             }
         return stats
 

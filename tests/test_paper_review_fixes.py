@@ -62,7 +62,7 @@ except ValueError:
 
 
 @pytest.mark.parametrize("policy", [None, {"size_multiplier": 0}, {"size_multiplier": float("nan")},
-                                    {"size_multiplier": -1}, {"min_confidence": 2}])
+                                    {"size_multiplier": -1}])
 def test_invalid_source_policy_rejects(policy):
     signal = TradeSignal(coin="BTC", side=SignalSide.LONG, source=SignalSource.STRATEGY,
                          strategy_type="scalping", confidence=.8, entry_price=100, position_pct=.03, reason="test")

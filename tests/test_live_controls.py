@@ -36,7 +36,6 @@ from src.signals.signal_schema import (
     TradeSignal,
     signal_from_execution_dict,
 )
-from src.signals.agent_scoring import AgentScorer, SourceScore
 from src.trading.portfolio_rotation import PortfolioRotationManager, RotationDecision
 from src.trading.live_trader import (
     HyperliquidSigner,
@@ -344,52 +343,6 @@ def test_live_dual_control_derives_missing_rolling_drawdown_cap(monkeypatch):
     assert trader.dry_run is False
     assert trader.status_reason == "live_ready"
     assert trader._max_drawdown_usd == pytest.approx(12.5)
-
-
-def test_dynamic_source_policy_caps_active_sources():
-    scorer = AgentScorer(
-        {
-            "policy_enabled": True,
-            "policy_min_closed_trades": 3,
-            "policy_keep_top_n": 5,
-            "policy_pause_weight": 0.12,
-            "policy_degrade_weight": 0.32,
-            "policy_dynamic_caps_enabled": True,
-            "policy_active_min_signals_per_day": 2,
-            "policy_active_max_signals_per_day": 6,
-            "policy_strong_min_closed_trades": 12,
-            "policy_strong_win_rate": 0.55,
-            "policy_strong_recent_pnl_floor": 0.0,
-        }
-    )
-    source = "strategy:edge"
-    scorer.scores = {}
-    scorer._trade_history = {}
-    scorer.scores[source] = SourceScore(
-        source_key=source,
-        total_signals=12,
-        correct_signals=9,
-        total_pnl=12.0,
-        accuracy=0.75,
-        weighted_accuracy=0.75,
-        dynamic_weight=0.80,
-    )
-    scorer._trade_history[source] = [
-        {
-            "signal_id": f"s{i}",
-            "pnl": 1.0,
-            "correct": i < 9,
-            "return_pct": 0.01,
-            "timestamp": "2026-01-01T00:00:00+00:00",
-        }
-        for i in range(12)
-    ]
-
-    policy = scorer.get_source_policy(source)
-
-    assert policy["status"] == "active"
-    assert 2 < policy["max_signals_per_day"] <= 6
-    assert policy["dynamic_cap_reason"].startswith("active_dynamic_edge=")
 
 
 def test_live_source_cap_honors_static_ceiling_unless_expansion_enabled():
@@ -3272,18 +3225,21 @@ def test_copy_trade_preserves_precise_stops_for_low_priced_assets(monkeypatch):
     # sync_reward_to_risk() to stop * reward_to_risk_ratio.
     # As of the May 2026 audit, reward_to_risk_ratio=2.5 (down from 5.0)
     # so TP becomes 0.04 * 2.5 = 0.10 (not 0.20).
+    # They count from the middle of the market; the copy itself is filled a little above it.
+    assert trade is not None
+    filled = trade["entry_price"]
+    assert price < filled <= price * 1.0005 and trade["metadata"]["intended_entry_price"] == price
     expected_stop_loss = price * (1 - 0.04 / leverage)
     expected_take_profit = price * (1 + 0.10 / leverage)
 
-    assert trade is not None
     assert abs(opened["stop_loss"] - expected_stop_loss) < 1e-12
     assert abs(opened["take_profit"] - expected_take_profit) < 1e-12
     assert abs(trade["stop_loss"] - expected_stop_loss) < 1e-12
     assert abs(trade["take_profit"] - expected_take_profit) < 1e-12
 
     signal = signal_from_execution_dict(trade)
-    assert abs(signal.risk.stop_loss_pct - (0.04 / leverage)) < 1e-12
-    assert abs(signal.risk.take_profit_pct - (0.10 / leverage)) < 1e-12
+    assert abs(signal.risk.stop_loss_pct - (1 - expected_stop_loss / filled)) < 1e-12
+    assert abs(signal.risk.take_profit_pct - (expected_take_profit / filled - 1)) < 1e-12
 
 
 def test_check_file_kill_switch_cancels_live_orders_and_stops(tmp_path, monkeypatch):
@@ -4940,7 +4896,6 @@ def test_execute_signal_blocks_firewall_bypass_after_recent_live_side_net_loss(m
     monkeypatch.setattr(config, "LIVE_RECENT_LOSS_GUARD_ENABLED", True, raising=False)
     monkeypatch.setattr(config, "LIVE_RECENT_LOSS_SIDE_MIN_CLOSED", 5, raising=False)
     monkeypatch.setattr(config, "LIVE_RECENT_LOSS_SIDE_BLOCK_NET_PNL", -5.0, raising=False)
-    monkeypatch.setattr(config, "LIVE_RECENT_LOSS_SIDE_BLOCK_WIN_RATE", 0.40, raising=False)
     monkeypatch.setattr(config, "LIVE_RECENT_LOSS_COIN_SIDE_MIN_CLOSED", 99, raising=False)
     monkeypatch.setattr(LiveTrader, "_load_credentials", _fake_live_credentials)
     monkeypatch.setattr(LiveTrader, "_load_asset_index_map", lambda self: None)

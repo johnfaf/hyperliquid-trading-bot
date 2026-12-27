@@ -1,7 +1,7 @@
 {% from "partials/desk_macros.html" import icon, badge, money %}
 {% set d = data %}
 {% set paper = d.paper %}
-<div id="positions-summary" data-renew="/positions?fragment=summary" data-every="15" data-on="cycle,kill_switch,calibration">
+<div id="positions-summary" data-renew="/positions?fragment=summary" data-every="15" data-on="cycle,kill_switch">
   <section class="desk-kpis" aria-label="Paper account">
     <div><span>Paper account</span><strong>{{ money(paper.equity) }}</strong><small>{{ money(paper.cash) }} without the open trades</small></div>
     <div><span>Open trades</span><strong>{{ paper.trades|length if paper.available else "Unavailable" }}</strong><small>Simulated, at real prices</small></div>

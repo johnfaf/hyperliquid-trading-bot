@@ -3,18 +3,17 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import config
-from src.core import clock_provider
 from src.core.cycles import trading_cycle as cycle
 from src.data import database as db
 from src.data.exchange_aggregator import ExchangeAggregator
 from src.signals import decision_firewall
+from src.signals.agent_scoring import AgentScorer
 from src.signals.decision_firewall import DecisionFirewall
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal
 from src.trading.copy_trader import CopyTrader
@@ -33,7 +32,7 @@ class ReducingFirewall:
         signal.confidence *= 0.5
         signal.position_pct *= 0.25
         signal.leverage = 1.0
-        signal.context["ev_breakdown"] = {"ev_bps": 80.0, "cost_bps": 17.0}
+        signal.context["ev_breakdown"] = {"cost_bps": 17.0}
         return True, "approved"
 
 
@@ -44,6 +43,8 @@ def paper(monkeypatch):
     for name in ("paper_trader", "copy_trader"):
         monkeypatch.setattr(f"src.trading.{name}.hl.get_all_mids", lambda: {"BTC": 100.0})
     monkeypatch.setattr(PaperTrader, "_apply_slippage", staticmethod(lambda price, *a, **k: price))
+    for module in ("copy_trader", "paper_risk"):  # copies, and the ideas that need no strategy
+        monkeypatch.setattr(f"src.trading.{module}.paper_fill", lambda price, *a, **k: price)
     monkeypatch.setattr(config, "PAPER_MAX_PLANNED_STOP_LOSS_PCT", 0.0)  # so that the size is not cut again
     monkeypatch.setattr(config, "PAPER_WATCH_ENABLED", False)
     monkeypatch.setattr(config, "COPY_TRADER_ENABLED", True)
@@ -115,7 +116,7 @@ def test_every_refusal_is_counted():
     """One without a counter raised a KeyError, so the direct routes reported a broken check instead."""
     source = Path(decision_firewall.__file__).read_text(encoding="utf-8")
     named = set(re.findall(r'_reject\(\s*"(\w+)"', source))
-    assert len(named) > 20 and named <= set(DecisionFirewall({}).stats)
+    assert len(named) > 15 and named <= set(DecisionFirewall({}).stats)
 
 
 def strategy(**kw):
@@ -127,18 +128,16 @@ def test_a_trial_stays_small_after_both_checks(paper):
     """The first check marks the trial; the second one must reduce the size all the same."""
     for name in ("DATA_READINESS_GATE_ENABLED", "EV_GATE_ENABLED"):
         paper.setattr(config, name, False)
-    now = clock_provider.utc_now()
-    with db.get_connection() as conn:
-        for hours in range(30, 42):
-            then = (now - timedelta(hours=hours)).isoformat()
-            conn.execute(
-                "INSERT INTO paper_trades (opened_at, closed_at, coin, side, entry_price, exit_price, size, leverage,"
-                " pnl, status, metadata) VALUES (?, ?, 'ETH', 'long', 100, 99, 1, 1, -5, 'closed', '{}')", (then, then))
     sizes = []
-    for _ in range(2):  # once after the losses, once without any
-        trader = PaperTrader(firewall=DecisionFirewall({
-            "enable_predictive_derisk": False, "funding_risk_enabled": False, "block_unknown_sources": False,
-            "side_imbalance_guard_enabled": False}))
+    for result in (-0.012, 0.012):  # a source that lost money with every trade, and one that made some
+        scorer = AgentScorer()
+        scorer._save_score = lambda source_key: None
+        for _ in range(40):
+            scorer.record_outcome("strategy:breakout", "", 100 * result, result)
+        scorer.apply_weights_to_signals = lambda signals: signals
+        trader = PaperTrader(agent_scorer=scorer, firewall=DecisionFirewall({
+            "agent_scorer": scorer, "enable_predictive_derisk": False, "funding_risk_enabled": False,
+            "block_unknown_sources": False}))
         paper.setattr(trader.rotation_manager, "decide", lambda *a, **k: RotationDecision("open", "test", 0.8))
         trader.execute_strategy_signals([strategy()], regime_data={})
         sizes.append(opened()[0]["size"])
@@ -164,7 +163,6 @@ def test_what_other_exchanges_do_is_noted_but_refuses_nothing(paper, bias, score
     """Entries it spoke against did as well as the others.  Without data the trade counted as confirmed."""
     trader = PaperTrader()
     paper.setattr(trader.rotation_manager, "decide", lambda *a, **k: RotationDecision("open", "test", 0.8))
-    paper.setattr(config, "TRADE_QUALITY_FEE_EV_GATE_ENABLED", False)
     trader.execute_strategy_signals([strategy()], regime_data={}, exchange_agg=Volume(bias, score))
     _, meta = opened()
     assert meta["confidence"] == pytest.approx(confidence) and meta["volume_confirmed"] is confirmed
@@ -180,14 +178,13 @@ def test_the_rule_filter_judges_what_the_steps_before_it_left(paper):
             return True, signal["confidence"] * 0.9, "ok"
 
     memory = SimpleNamespace(find_similar=lambda **_: SimpleNamespace(
-        recommendation="caution", reason="mixed", to_dict=dict))
+        recommendation="proceed", reason="mixed", to_dict=dict))
     trader = PaperTrader(llm_filter=Filter(), trade_memory=memory)
     paper.setattr(trader.rotation_manager, "decide", lambda *a, **k: RotationDecision("open", "test", 0.8))
-    paper.setattr(config, "TRADE_QUALITY_FEE_EV_GATE_ENABLED", False)
     trader.execute_strategy_signals([strategy()], regime_data={})
     _, meta = opened()
-    assert seen == [pytest.approx(0.8 * 0.8)]
-    assert meta["confidence"] == pytest.approx(0.8 * 0.8 * 0.9)
+    assert seen == [pytest.approx(0.8)]
+    assert meta["confidence"] == pytest.approx(0.8 * 0.9)
 
 
 def test_a_bad_memory_may_be_tested_once_a_day(paper):
@@ -195,7 +192,6 @@ def test_a_bad_memory_may_be_tested_once_a_day(paper):
         recommendation="avoid", reason="mostly lost money", to_dict=dict))
     trader = PaperTrader(trade_memory=memory)
     paper.setattr(trader.rotation_manager, "decide", lambda *a, **k: RotationDecision("open", "test", 0.8))
-    paper.setattr(config, "TRADE_QUALITY_FEE_EV_GATE_ENABLED", False)
     trader.execute_strategy_signals([strategy()], regime_data={})
     opened()
     trader.execute_strategy_signals([strategy(strategy_type="momentum_long")], regime_data={})

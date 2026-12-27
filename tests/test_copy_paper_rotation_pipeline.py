@@ -37,7 +37,6 @@ def _open_trade(
 
 def test_copy_trader_rotation_prescreen_bypasses_capacity(monkeypatch):
     monkeypatch.setattr(config, "COPY_TRADER_ENABLED", True, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 10, raising=False)
     account = {"balance": 10_000.0}
     open_trades = [
         _open_trade(i, f"C{i}", "long", confidence=0.2 + i * 0.01)
@@ -116,7 +115,6 @@ def test_copy_trader_execution_cap_does_not_starve_after_rejected_candidate(monk
     monkeypatch.setattr(config, "COPY_TRADER_ENABLED", True, raising=False)
     monkeypatch.setattr(config, "COPY_TRADER_MAX_CONCURRENT_TRADES", 5, raising=False)
     monkeypatch.setattr(config, "COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE", 1, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 10, raising=False)
 
     final_calls = []
 
@@ -131,7 +129,7 @@ def test_copy_trader_execution_cap_does_not_starve_after_rejected_candidate(monk
 
     monkeypatch.setattr("src.trading.copy_trader.db.get_paper_account", lambda: {"balance": 10_000.0})
     monkeypatch.setattr("src.trading.copy_trader.db.get_open_paper_trades", lambda: [])
-    monkeypatch.setattr("src.trading.copy_trader.db.get_paper_trade_history", lambda limit=250: [])
+    monkeypatch.setattr("src.trading.copy_trader.db.get_paper_trade_history", lambda limit=250, mode="any": [])
     monkeypatch.setattr("src.trading.copy_trader.hl.get_all_mids", lambda: {"ETH": 100.0, "BTC": 100.0})
 
     trader = CopyTrader(firewall=FakeFirewall())
@@ -195,7 +193,6 @@ def test_copy_trader_execution_cap_does_not_starve_after_rejected_candidate(monk
 
 def test_copy_trader_scale_out_signal_closes_source_reduce(monkeypatch):
     monkeypatch.setattr(config, "COPY_TRADER_ENABLED", True, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 10, raising=False)
     open_copy = _open_trade(7, "BTC", "long", confidence=0.8)
     open_copy["metadata"] = {
         "is_copy_trade": True,
@@ -234,64 +231,34 @@ def test_copy_trader_scale_out_signal_closes_source_reduce(monkeypatch):
     assert closed == [(7, "source_reduce", 101.0)]
 
 
-def test_copy_trader_auto_pauses_new_entries_when_copy_book_is_bad(monkeypatch):
+def test_copying_pauses_once_enough_copies_clearly_lost_money(monkeypatch):
     monkeypatch.setattr(config, "COPY_TRADER_ENABLED", True, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_MAX_CONCURRENT_TRADES", 2, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE", 1, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 3, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE", 0.40, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE", 0.25, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_BLOCK_NET_PNL", -25.0, raising=False)
-
+    just_now = datetime.now(timezone.utc).isoformat()
+    copies = [{"side": "short" if n % 2 else "long", "coin": "ETH", "entry_price": 100.0, "size": 5.0, "leverage": 2.0,
+               "pnl": 4.0 if n % 6 == 0 else -9.0, "closed_at": just_now,
+               "metadata": {"source_key": f"copy_trade:{COPY_ADDR_A if n % 3 else COPY_ADDR_B}"}} for n in range(30)]
     monkeypatch.setattr("src.trading.copy_trader.db.get_paper_account", lambda: {"balance": 10_000.0})
     monkeypatch.setattr("src.trading.copy_trader.db.get_open_paper_trades", lambda: [])
-    # H28: evaluate_source_policy now requires the win-rate to be
-    # statistically distinguishable from a 50% null (p < 0.20).  Three
-    # losing trades have p=0.25 -- not significant.  Five gives p=0.0625
-    # which trips the gate, so bumped sample.
-    just_now = datetime.now(timezone.utc).isoformat()
-    monkeypatch.setattr(
-        "src.trading.copy_trader.db.get_paper_trade_history",
-        lambda limit=250, mode="any": [{**trade, "closed_at": just_now} for trade in (
-            {"side": "short", "pnl": -12.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_A}"}},
-            {"side": "short", "pnl": -9.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_B}"}},
-            {"side": "long", "pnl": -8.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_A}"}},
-            {"side": "short", "pnl": -7.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_A}"}},
-            {"side": "long", "pnl": -6.0, "metadata": {"source_key": f"copy_trade:{COPY_ADDR_B}"}},
-        )],
-    )
+    monkeypatch.setattr("src.trading.copy_trader.db.get_paper_trade_history", lambda limit=250, mode="any": copies)
     monkeypatch.setattr("src.trading.copy_trader.hl.get_all_mids", lambda: {"BTC": 100.0})
-
     trader = CopyTrader()
     monkeypatch.setattr(trader, "_annotate_open_trades", lambda trades, mids: None)
 
-    executed = trader.execute_copy_signals(
-        [
-            {
-                "type": "copy_open",
-                "coin": "BTC",
-                "side": "long",
-                "price": 100.0,
-                "leverage": 2,
-                "confidence": 0.8,
-                "source_trader": COPY_ADDR_A,
-            }
-        ],
-        regime_data={"overall_regime": "neutral"},
-    )
+    executed = trader.execute_copy_signals([{
+        "type": "copy_open", "coin": "BTC", "side": "long", "price": 100.0, "leverage": 2, "confidence": 0.8,
+        "source_trader": COPY_ADDR_A,
+    }], regime_data={"overall_regime": "neutral"})
 
     assert executed == []
-    assert trader.get_stats()["guardrail"]["status"] == "blocked"
+    guard = trader.get_stats()["guardrail"]
+    assert (guard["status"], guard["metrics"]["count"], guard["metrics"]["net_pnl"]) == ("blocked", 30, -205.0)
+    assert guard["reason"] == "Recent copy_trade trades are underperforming (30 copies returned -0.68% each on average)"
 
 
 def test_copy_trader_hard_caps_concurrent_copy_positions(monkeypatch):
     monkeypatch.setattr(config, "COPY_TRADER_ENABLED", True, raising=False)
     monkeypatch.setattr(config, "COPY_TRADER_MAX_CONCURRENT_TRADES", 1, raising=False)
     monkeypatch.setattr(config, "COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE", 1, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 10, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE", 0.40, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE", 0.25, raising=False)
-    monkeypatch.setattr(config, "COPY_TRADER_AUTO_PAUSE_BLOCK_NET_PNL", -25.0, raising=False)
 
     open_copy = _open_trade(99, "SOL", "short")
     open_copy["metadata"] = {"is_copy_trade": True, "source": "copy_trade"}

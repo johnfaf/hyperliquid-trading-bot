@@ -13,7 +13,7 @@ Usage
 
 When to run
 -----------
-* After a calibration table reset / quarantine clear
+* After a calibration table reset
 * After a fresh deploy where calibration history is sparse
 * After running the tainted-trades migration (the bootstrap honours
   the tainted flag, so clean data only)

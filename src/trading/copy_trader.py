@@ -24,7 +24,9 @@ from src.data import decision_coverage
 from src.data import hyperliquid_client as hl
 from src.analysis.regime_detector import phase_side
 from src.discovery.wallet_automation_evidence import COPY_OBSERVATION, copy_wallet_receipt
-from src.analysis.trade_analytics import evaluate_side_source_policy, evaluate_source_policy, may_try_again
+from src.analysis.trade_analytics import (
+    ONE_TRY_SIZE, _is_trade_tainted, _trade_source_label, may_try_again, money_verdict, return_stats, trade_return,
+)
 from src.backtest.copy_risk_replay import STAGE as COPY_RISK_SNAPSHOT, code_digest as copy_risk_code
 from src.backtest.research_counterfactual import HOUR, SYMBOLS as COPY_RESEARCH_COINS
 from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal, signal_from_copy_trade
@@ -33,13 +35,14 @@ from src.signals.agent_scoring import AgentScorer
 from src.signals.kelly_sizing import KellySizer
 from src.trading.trade_memory import TradeMemory
 from src.trading.portfolio_rotation import PortfolioRotationManager
-from src.trading.paper_risk import PaperEntryBlocked, size_for_planned_stop
+from src.trading.paper_risk import PaperEntryBlocked, paper_fill, size_for_planned_stop, slippage_cost
 from src.trading.trade_decision_memory import COPY_REASONS, entry_memory, number
 from src.signals.calibration import (
     CalibrationTracker,
     bucket_regime as _calibration_bucket_regime,
 )
 from src.signals.risk_policy import RiskPolicyEngine
+from src.signals.trade_costs import half_spread
 
 logger = logging.getLogger(__name__)
 
@@ -103,68 +106,12 @@ class CopyTrader:
         self.max_new_trades_per_cycle = max(
             0, int(getattr(config, "COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE", 1))
         )
-        self.auto_pause_min_closed_trades = max(
-            1, int(getattr(config, "COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 6))
-        )
-        self.auto_pause_degrade_win_rate = float(
-            getattr(config, "COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE", 0.40)
-        )
-        self.auto_pause_block_win_rate = float(
-            getattr(config, "COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE", 0.25)
-        )
-        self.auto_pause_block_net_pnl = float(
-            getattr(config, "COPY_TRADER_AUTO_PAUSE_BLOCK_NET_PNL", -25.0)
-        )
-        self.source_side_guard_enabled = bool(
-            getattr(config, "COPY_TRADER_SOURCE_SIDE_GUARD_ENABLED", True)
-        )
-        self.source_side_min_closed_trades = max(
-            1, int(getattr(config, "COPY_TRADER_SOURCE_SIDE_MIN_CLOSED_TRADES", 3))
-        )
-        self.source_side_degrade_win_rate = float(
-            getattr(config, "COPY_TRADER_SOURCE_SIDE_DEGRADE_WIN_RATE", 0.45)
-        )
-        self.source_side_block_win_rate = float(
-            getattr(config, "COPY_TRADER_SOURCE_SIDE_BLOCK_WIN_RATE", 0.35)
-        )
-        self.source_side_block_net_pnl = float(
-            getattr(config, "COPY_TRADER_SOURCE_SIDE_BLOCK_NET_PNL", -0.25)
-        )
-        self.source_side_confidence_multiplier = float(
-            getattr(config, "COPY_TRADER_SOURCE_SIDE_CONFIDENCE_MULTIPLIER", 0.75)
-        )
-        self.source_side_size_multiplier = float(
-            getattr(config, "COPY_TRADER_SOURCE_SIDE_SIZE_MULTIPLIER", 0.50)
-        )
-        self._source_side_policy_cache: Dict[str, object] = {"ts": 0.0, "closed": [], "policies": {}}
-        self._source_side_policy_cache_ttl_s = 300.0
-        # Static blocklist (e.g., "0x350e33a7") and aggregate per-source hard cutoff.
+        # Static blocklist (e.g., "0x350e33a7")
         self.blocked_sources: frozenset[str] = frozenset(
             (addr or "").strip().lower()
             for addr in getattr(config, "COPY_TRADER_BLOCKED_SOURCES", ()) or ()
             if (addr or "").strip()
         )
-        self.hard_cutoff_enabled = bool(
-            getattr(config, "COPY_TRADER_HARD_CUTOFF_ENABLED", True)
-        )
-        self.hard_cutoff_min_trades = max(
-            1, int(getattr(config, "COPY_TRADER_HARD_CUTOFF_MIN_TRADES", 30))
-        )
-        self.hard_cutoff_win_rate = float(
-            getattr(config, "COPY_TRADER_HARD_CUTOFF_WIN_RATE", 0.50)
-        )
-        self._copy_guardrail_status: Dict[str, object] = {
-            "status": "healthy" if self.enabled else "paused",
-            "reason": (
-                "Copy trader enabled by config"
-                if self.enabled
-                else "Copy trader disabled by config"
-            ),
-            "metrics": {"count": 0, "win_rate": 0.0, "net_pnl": 0.0},
-            "source": "copy_trade",
-            "max_concurrent_trades": self.max_concurrent_trades,
-            "max_new_trades_per_cycle": self.max_new_trades_per_cycle,
-        }
 
     @staticmethod
     def _source_key(payload: Dict) -> str:
@@ -221,99 +168,6 @@ class CopyTrader:
             if addr == blocked or addr.startswith(blocked):
                 return True, f"source {addr[:10]} on COPY_TRADER_BLOCKED_SOURCES"
         return False, ""
-
-    def _is_source_hard_cutoff(self, signal: Dict) -> tuple[bool, str]:
-        """Stop copying a wallet that lost money over many closed copies, on both sides together."""
-        if not self.hard_cutoff_enabled:
-            return False, ""
-        source_key = self._source_key(signal)
-        policy = self._wallet_policy(
-            f"{source_key}:cutoff", source_key=source_key, side="", min_trades=self.hard_cutoff_min_trades,
-            degrade_win_rate=0.0, block_win_rate=self.hard_cutoff_win_rate, block_net_pnl=0.0,
-        )
-        if policy["status"] != "blocked" or self._on_trial(signal, source=source_key):
-            return False, ""
-        metrics = policy["metrics"]
-        return True, (f"hard cutoff: {source_key} lost {abs(metrics['net_pnl']):.2f} over {metrics['count']} trades "
-                      f"with {metrics['win_rate']:.0%} wins (cutoff {self.hard_cutoff_win_rate:.0%} "
-                      f"@ {self.hard_cutoff_min_trades}+ trades)")
-
-    def _wallet_policy(self, cache_key: str, **rule) -> Dict:
-        """What the closed copies of one wallet say, kept for a few minutes."""
-        closed = self._get_source_side_closed_trades()  # drops old results together with the old trades
-        policies = self._source_side_policy_cache["policies"]
-        if cache_key not in policies:
-            policies[cache_key] = evaluate_side_source_policy(closed, **rule)
-        return policies[cache_key]
-
-    def _on_trial(self, signal: Dict, **kind) -> bool:
-        """One reduced paper copy a day may test a block that rests on past losses."""
-        if not may_try_again(db, self._get_source_side_closed_trades(), **kind):
-            return False
-        signal["copy_source_size_multiplier"] = min(
-            float(signal.get("copy_source_size_multiplier", 1.0)), self.source_side_size_multiplier,
-        )
-        return True
-
-    def _get_source_side_closed_trades(self) -> List[Dict]:
-        now = clock_provider.unix_now()
-        cache_ts = float(self._source_side_policy_cache.get("ts", 0.0) or 0.0)
-        if (now - cache_ts) < self._source_side_policy_cache_ttl_s:
-            return list(self._source_side_policy_cache.get("closed") or [])
-        try:
-            closed = db.get_paper_trade_history(
-                limit=250, mode=db._resolve_history_mode_for_runtime()
-            )
-        except Exception as exc:
-            logger.debug("Copy source/side policy lookup failed: %s", exc)
-            closed = []
-        self._source_side_policy_cache = {
-            "ts": now,
-            "closed": list(closed or []),
-            "policies": {},
-        }
-        return list(closed or [])
-
-    def _apply_source_side_guard(self, signal: Dict) -> tuple[bool, str]:
-        if not self.source_side_guard_enabled:
-            return True, ""
-        side = str(signal.get("side", "") or "").strip().lower()
-        if not side:
-            return True, ""
-        source_key = self._source_key(signal)
-        policy = self._wallet_policy(
-            f"{source_key}:{side}",
-            side=side,
-            source_key=source_key,
-            min_trades=self.source_side_min_closed_trades,
-            degrade_win_rate=self.source_side_degrade_win_rate,
-            block_win_rate=self.source_side_block_win_rate,
-            block_net_pnl=self.source_side_block_net_pnl,
-        )
-        status = str(policy.get("status", "") or "").lower()
-        if status == "blocked":
-            if self._on_trial(signal, side=side, source=source_key):
-                return True, ""
-            return False, policy.get("reason", "copy source/side policy blocked signal")
-        if status == "degraded":
-            original_confidence = float(signal.get("confidence", 0.5) or 0.5)
-            signal["confidence"] = original_confidence * self.source_side_confidence_multiplier
-            signal["copy_source_size_multiplier"] = min(
-                float(signal.get("copy_source_size_multiplier", 1.0)),
-                self.source_side_size_multiplier,
-            )
-            signal["copy_source_side_policy"] = dict(policy)
-            logger.warning(
-                "Copy source/side guard de-risked %s %s from %s: confidence %.0f%% -> %.0f%%, size *= %.2f (%s)",
-                signal.get("coin", "?"),
-                side,
-                source_key,
-                original_confidence * 100,
-                float(signal.get("confidence", 0.0) or 0.0) * 100,
-                self.source_side_size_multiplier,
-                policy.get("reason", "recent source/side underperformance"),
-            )
-        return True, ""
 
     @staticmethod
     def _calculate_signal_confidence(signal_type: str, trader_win_rate: float) -> float:
@@ -465,42 +319,35 @@ class CopyTrader:
             )
         return None
 
+    @staticmethod
+    def _judge_copies(closed: List[Dict]) -> Dict[str, object]:
+        """Whether the finished copies, of all wallets together, show that copying loses money."""
+        copies = [(trade, trade_return(trade)) for trade in closed
+                  if _trade_source_label(trade) == "copy_trade" and not _is_trade_tainted(trade)]
+        stats = return_stats(result for _, result in copies if result is not None)
+        verdict = "off"
+        if config.SOURCE_POLICY_ENABLED:
+            verdict = money_verdict(**stats, judge_after=config.SOURCE_POLICY_JUDGE_AFTER_TRADES,
+                                    losing_t=config.SOURCE_POLICY_LOSING_T)
+        what = f"{stats['count']} copies returned {stats['avg_return']:+.2%} each on average"
+        return {
+            "status": "blocked" if verdict == "losing" else verdict,
+            "reason": f"Recent copy_trade trades are underperforming ({what})" if verdict == "losing" else what,
+            "metrics": {**stats, "net_pnl": sum(float(trade["pnl"]) for trade, result in copies if result is not None)},
+        }
+
     def _refresh_copy_guardrail_status(self) -> Dict[str, object]:
-        if not self.enabled:
-            self._copy_guardrail_status = {
-                "status": "paused",
-                "reason": "Copy trader disabled by config",
-                "metrics": {"count": 0, "win_rate": 0.0, "net_pnl": 0.0},
-                "source": "copy_trade",
-                "max_concurrent_trades": self.max_concurrent_trades,
-                "max_new_trades_per_cycle": self.max_new_trades_per_cycle,
-            }
-            return dict(self._copy_guardrail_status)
-
-        try:
-            closed = db.get_paper_trade_history(
-                limit=250, mode=db._resolve_history_mode_for_runtime()
-            )
-            policy = evaluate_source_policy(
-                closed,
-                source_label="copy_trade",
-                min_trades=self.auto_pause_min_closed_trades,
-                degrade_win_rate=self.auto_pause_degrade_win_rate,
-                block_win_rate=self.auto_pause_block_win_rate,
-                block_net_pnl=self.auto_pause_block_net_pnl,
-            )
-        except Exception as exc:
-            policy = {
-                "status": "unknown",
-                "reason": f"Copy guardrail unavailable: {exc}",
-                "metrics": {"count": 0, "win_rate": 0.0, "net_pnl": 0.0},
-                "source": "copy_trade",
-            }
-
-        policy["max_concurrent_trades"] = self.max_concurrent_trades
-        policy["max_new_trades_per_cycle"] = self.max_new_trades_per_cycle
-        self._copy_guardrail_status = dict(policy)
-        return dict(self._copy_guardrail_status)
+        guard = {"status": "paused", "reason": "Copy trader disabled by config", "source": "copy_trade",
+                 "metrics": {**return_stats(()), "net_pnl": 0.0},
+                 "max_concurrent_trades": self.max_concurrent_trades,
+                 "max_new_trades_per_cycle": self.max_new_trades_per_cycle}
+        if self.enabled:
+            try:
+                guard.update(self._judge_copies(list(db.get_paper_trade_history(
+                    limit=250, mode=db._resolve_history_mode_for_runtime()) or [])))
+            except Exception as exc:
+                guard.update(status="unknown", reason=f"Copy guardrail unavailable: {exc}")
+        return guard
 
     def get_stats(self) -> Dict:
         status = self._refresh_copy_guardrail_status()
@@ -843,11 +690,9 @@ class CopyTrader:
                 "code":copy_risk_code(),"paper_only":True,"status":guard.get("status"),
                 "signal":{"coin":coin,"side":side,"price":number(signal.get("price")),
                           "confidence":number(trade_signal.confidence),"source_gate":source_gate},
-                "metrics":{key:metrics.get(key) for key in ("count","win_rate","net_pnl","win_rate_pvalue")},
-                "settings":{"min_trades":self.auto_pause_min_closed_trades,
-                            "degrade_win_rate":self.auto_pause_degrade_win_rate,
-                            "block_win_rate":self.auto_pause_block_win_rate,
-                            "block_net_pnl":self.auto_pause_block_net_pnl},
+                "metrics":{key:metrics.get(key) for key in ("count","avg_return","error")},
+                "settings":{"judge_after":config.SOURCE_POLICY_JUDGE_AFTER_TRADES,
+                            "losing_t":config.SOURCE_POLICY_LOSING_T},
                 "account_balance":number(account.get("balance")),
                 "regime":run_regime if isinstance(run_regime,str) and run_regime in labels else "unclassified",
                 "single_signal":single,"rotation_enabled":bool(config.ROTATION_ENGINE_ENABLED),
@@ -888,9 +733,7 @@ class CopyTrader:
         self._annotate_open_trades(open_trades, mids)
         guardrail = self._refresh_copy_guardrail_status()
         # Blocked for past losses: one reduced copy a day may show whether that still holds.
-        trial = guardrail.get("status") == "blocked" and may_try_again(
-            db, self._get_source_side_closed_trades(), source="copy_trade",
-        )
+        trial = guardrail.get("status") == "blocked" and may_try_again(db, source="copy_trade")
         if trial:
             guardrail["status"] = "trial"  # the research replays the guard's own verdicts, and this is an exception
             logger.info("Copy trader opens one trial: %s", guardrail.get("reason"))
@@ -965,7 +808,7 @@ class CopyTrader:
                         reject(str(guardrail.get("reason") or "copy_guardrail_blocked"))
                         continue
                     if trial:
-                        signal["copy_source_size_multiplier"] = self.source_side_size_multiplier
+                        signal["copy_source_size_multiplier"] = ONE_TRY_SIZE
                     source_issue = self._entry_source_issue(signal)
                     if source_issue:
                         logger.warning(
@@ -988,16 +831,6 @@ class CopyTrader:
                         summary["sides"].add(str(signal.get("side", "?")).lower())
                         reject(blocklist_reason)
                         continue
-                    cutoff, cutoff_reason = self._is_source_hard_cutoff(signal)
-                    if cutoff:
-                        logger.warning(
-                            "  Copy source hard cutoff: %s %s rejected (%s)",
-                            signal["side"],
-                            signal["coin"],
-                            cutoff_reason,
-                        )
-                        reject(cutoff_reason)
-                        continue
                     if (
                         candidate_cap > 0
                         and len(pending_entries) >= candidate_cap
@@ -1016,16 +849,6 @@ class CopyTrader:
                         logger.info("  Copy refused %s %s: %s", signal["side"], signal["coin"], forecast_block)
                         reject(forecast_block)
                         continue
-                    source_side_ok, source_side_reason = self._apply_source_side_guard(signal)
-                    if not source_side_ok:
-                        logger.info(
-                            "  Copy source/side guard rejected %s %s: %s",
-                            signal["side"],
-                            signal["coin"],
-                            source_side_reason,
-                        )
-                        reject(source_side_reason)
-                        continue
                     trade_signal.confidence = signal.get("confidence", 0.5)
                     if not math.isfinite(float(signal["price"])) or float(signal["price"]) <= 0:
                         reject("invalid_entry_price")
@@ -1033,9 +856,7 @@ class CopyTrader:
 
                     if self.firewall:
                         if self.agent_scorer:
-                            source_key = self._source_key(signal)
-                            weight = self.agent_scorer.get_weight(source_key)
-                            trade_signal.confidence = trade_signal.confidence * 0.6 + weight * 0.4
+                            self.agent_scorer.apply_weights_to_signals([trade_signal])
 
                         # Rotation needs to see candidates even when the book is
                         # full.  Pre-screen only signal-level checks here; final
@@ -1347,7 +1168,6 @@ class CopyTrader:
             "source_key": signal.get("_source_key", ""),
             "source_accuracy": signal.get("source_accuracy", 0),
             "copy_source_size_multiplier": signal.get("copy_source_size_multiplier", 1.0),
-            "copy_source_side_policy": signal.get("copy_source_side_policy", {}),
             "regime": signal.get("regime", ""),
             "risk_policy": risk_policy,
             "is_copy_trade": True,
@@ -1397,17 +1217,17 @@ class CopyTrader:
                 signal.get("side", "?"), signal.get("coin", "?"), regime_mod, size_usd,
             )
         size_usd = size_usd * regime_mod
-        source_side_mod = float(signal.get("copy_source_size_multiplier", 1.0))
-        if source_side_mod < 0.0:
-            source_side_mod = 0.0
-        elif source_side_mod > 1.0:
-            source_side_mod = 1.0
-        if source_side_mod != 1.0:
+        source_mod = float(signal.get("copy_source_size_multiplier", 1.0))
+        if source_mod < 0.0:
+            source_mod = 0.0
+        elif source_mod > 1.0:
+            source_mod = 1.0
+        if source_mod != 1.0:
             logger.debug(
-                "Copy trade %s %s: applying source/side multiplier %.3f to size_usd $%.2f",
-                signal.get("side", "?"), signal.get("coin", "?"), source_side_mod, size_usd,
+                "Copy trade %s %s: applying source multiplier %.3f to size_usd $%.2f",
+                signal.get("side", "?"), signal.get("coin", "?"), source_mod, size_usd,
             )
-        size_usd = size_usd * source_side_mod
+        size_usd = size_usd * source_mod
 
         price = signal["price"]
         if not math.isfinite(price) or price <= 0:
@@ -1474,21 +1294,23 @@ class CopyTrader:
                 signal, leverage, regime_data=signal.get("regime_data"),
             )
             execution_role = signal.get("execution_role", config.PAPER_TRADING_DEFAULT_EXECUTION_ROLE)
+            spread = half_spread(signal["coin"])
+            filled = paper_fill(price, side_norm, half_spread=spread)
             size, sizing = size_for_planned_stop(
                 coin=signal["coin"],
-                balance=account["balance"], side=side_norm, entry=price, stop=stop_loss,
-                size=size, leverage=leverage, execution_role=execution_role,
+                balance=account["balance"], side=side_norm, entry=filled, stop=stop_loss,
+                size=size, leverage=leverage, execution_role=execution_role, half_spread=spread,
             )
             # Build metadata once, reuse for both the DB record and the return value
             metadata = self._build_trade_metadata(signal, risk_policy, execution_role)
-            metadata.update(initial_stop_loss=stop_loss, **sizing)
+            metadata.update(initial_stop_loss=stop_loss, entry_slipped_price=filled, half_spread=spread, **sizing)
             decision_id = metadata["decision_id"]
 
             trade_id = db.open_paper_trade(
                 strategy_id=None,
                 coin=signal["coin"],
                 side=side,
-                entry_price=price,
+                entry_price=filled,
                 size=size,
                 leverage=leverage,
                 stop_loss=stop_loss,
@@ -1500,19 +1322,19 @@ class CopyTrader:
                 decision_journal.record_paper_opened(
                     decision_id, trade_id, confidence=signal.get("confidence"),
                     metadata={
-                        "entry_price": price, "size": size, "leverage": leverage,
+                        "entry_price": filled, "size": size, "leverage": leverage,
                         "paper_trade_signal_id": metadata["signal_id"], **sizing,
                     },
                 )
             logger.info(
-                f"Copy trade: {side.upper()} {signal['coin']} @ ${price:,.2f} "
+                f"Copy trade: {side.upper()} {signal['coin']} @ ${filled:,.2f} "
                 f"(from trader {signal.get('source_trader', '?')})"
             )
             return {
                 "id": trade_id,
                 "coin": signal["coin"],
                 "side": side,
-                "entry_price": price,
+                "entry_price": filled,
                 "size": size,
                 "leverage": leverage,
                 "stop_loss": stop_loss,
@@ -1543,7 +1365,7 @@ class CopyTrader:
             trade["current_price"] = float(mids.get(trade.get("coin", ""), fallback_price) or fallback_price)
 
     def _close_trade(self, trade: Dict, exit_price: float, close_reason: str) -> Optional[Dict]:
-        """Close a copy trade and feed the result into the paper-trading scorekeepers."""
+        """Close a copy trade and feed the result into the paper-trading scorekeepers.  ``exit_price`` is the middle."""
         meta = trade.get("metadata", "{}")
         if isinstance(meta, str):
             try:
@@ -1553,6 +1375,11 @@ class CopyTrader:
         else:
             meta = dict(meta or {})
 
+        middle, exit_price = exit_price, paper_fill(exit_price, trade["side"], is_entry=False,
+                                                    half_spread=meta.get("half_spread") or 0.0)
+        got_in = trade["side"], float(meta.get("intended_entry_price") or 0), trade["entry_price"], trade["size"], trade["leverage"]
+        entry_slippage = slippage_cost(*got_in)
+        exit_slippage = slippage_cost(trade["side"], middle, exit_price, trade["size"], trade["leverage"], is_entry=False)
         if trade["side"] == "long":
             gross_pnl = (exit_price - trade["entry_price"]) * trade["size"] * trade["leverage"]
         else:
@@ -1580,12 +1407,12 @@ class CopyTrader:
             "entry_fee_paid": round(entry_fee, 4),
             "exit_fee_paid": round(exit_fee, 4),
             "total_fees_paid": total_fees,
-            "entry_slippage_cost": 0.0,
-            "exit_slippage_cost": 0.0,
-            "total_slippage_cost": 0.0,
+            "entry_slippage_cost": round(entry_slippage, 4),
+            "exit_slippage_cost": round(exit_slippage, 4),
+            "total_slippage_cost": round(entry_slippage + exit_slippage, 4),
             "gross_pnl_before_fees": round(gross_pnl, 4),
             "net_pnl_after_fees": pnl,
-            "intended_exit_price": float(exit_price),
+            "intended_exit_price": float(middle),
             "exit_price_source": trade.get("_exit_price_source", "market_mid"),
             "exit_slipped_price": float(exit_price),
             "close_reason": close_reason,
@@ -1619,10 +1446,7 @@ class CopyTrader:
             f"{pnl:,.2f}",
         )
 
-        return_pct = pnl / max(
-            trade["entry_price"] * max(trade["size"], 1e-8) * max(trade.get("leverage", 1), 1),
-            1e-8,
-        )
+        return_pct = trade_return({**trade, "pnl": pnl}) or 0.0
         source_key = str(meta.get("source_key", "") or "").strip().lower()
         if not source_key:
             source_key = self._source_key(meta)
@@ -1745,7 +1569,7 @@ class CopyTrader:
             "pnl": pnl,
             "gross_pnl": round(gross_pnl, 4),
             "fees_paid": total_fees,
-            "slippage_cost": 0.0,
+            "slippage_cost": close_metadata["total_slippage_cost"],
             "reason": close_reason,
             "metadata": meta,
             "strategy_type": "copy_trade",

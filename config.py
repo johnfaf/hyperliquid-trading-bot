@@ -425,33 +425,6 @@ PAPER_TRADING_FUNDING_ENABLED = os.environ.get(
 PAPER_EXECUTION_MAX_TRADES_PER_CYCLE = int(
     os.environ.get("PAPER_EXECUTION_MAX_TRADES_PER_CYCLE", 3)
 )
-TRADE_QUALITY_FEE_EV_GATE_ENABLED = os.environ.get(
-    "TRADE_QUALITY_FEE_EV_GATE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE = float(
-    os.environ.get("TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE", 1.5)
-)
-TRADE_QUALITY_SHORT_MIN_CONFIDENCE = float(
-    os.environ.get("TRADE_QUALITY_SHORT_MIN_CONFIDENCE", 0.55)
-)
-TRADE_QUALITY_STRONG_SHORT_CONFIRMATION = os.environ.get(
-    "TRADE_QUALITY_STRONG_SHORT_CONFIRMATION", "true"
-).lower() in ("true", "1", "yes")
-# When true, paper_trader's trade-quality gate sources its edge from
-# the firewall EV gate's already-computed breakdown (signal context
-# ev_breakdown) instead of the legacy confidence proxy, and treats a
-# solidly-positive firewall EV as short-confirmation. Reconciles the
-# two EV gates into one source of truth and breaks the cold-start
-# deadlock where confidence pinned at 0.50 forced the proxy edge to
-# ~0 and silently vetoed every signal the firewall EV gate accepted.
-# NOTE: during calibration cold-start the firewall EV uses an assumed
-# p_win=0.50 with the strategy's R-multiples, so this lets regime-
-# aligned trades through on assumption-driven EV until per-bucket
-# calibration matures -- a deliberate tradeoff to get outcome data
-# flowing. Set false to revert to the confidence-proxy behaviour.
-TRADE_QUALITY_USE_FIREWALL_EV = os.environ.get(
-    "TRADE_QUALITY_USE_FIREWALL_EV", "true"
-).lower() in ("true", "1", "yes")
 
 # Live trading wallet / secret-management controls.
 # Agent-wallet-only mode: signer key must be for a delegated agent wallet, and
@@ -558,17 +531,11 @@ LIVE_RECENT_LOSS_LOOKBACK_HOURS = _safe_env_float(
 LIVE_RECENT_LOSS_SIDE_MIN_CLOSED = _safe_env_int(
     "LIVE_RECENT_LOSS_SIDE_MIN_CLOSED", 5, lo=1, hi=1_000,
 )
-LIVE_RECENT_LOSS_SIDE_BLOCK_WIN_RATE = _safe_env_float(
-    "LIVE_RECENT_LOSS_SIDE_BLOCK_WIN_RATE", 0.40, lo=0.0, hi=1.0,
-)
 LIVE_RECENT_LOSS_SIDE_BLOCK_NET_PNL = _safe_env_float(
     "LIVE_RECENT_LOSS_SIDE_BLOCK_NET_PNL", -5.0, lo=-1_000_000.0, hi=1_000_000.0,
 )
 LIVE_RECENT_LOSS_COIN_SIDE_MIN_CLOSED = _safe_env_int(
     "LIVE_RECENT_LOSS_COIN_SIDE_MIN_CLOSED", 2, lo=1, hi=1_000,
-)
-LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_WIN_RATE = _safe_env_float(
-    "LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_WIN_RATE", 0.50, lo=0.0, hi=1.0,
 )
 LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_NET_PNL = _safe_env_float(
     "LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_NET_PNL", -2.0, lo=-1_000_000.0, hi=1_000_000.0,
@@ -715,39 +682,6 @@ COPY_TRADER_SCAN_TOP_N = int(
 COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE = int(
     os.environ.get("COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE", 1)
 )
-COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES = int(
-    os.environ.get("COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 6)
-)
-COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE", 0.40)
-)
-COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE", 0.25)
-)
-COPY_TRADER_AUTO_PAUSE_BLOCK_NET_PNL = float(
-    os.environ.get("COPY_TRADER_AUTO_PAUSE_BLOCK_NET_PNL", -25.0)
-)
-COPY_TRADER_SOURCE_SIDE_GUARD_ENABLED = os.environ.get(
-    "COPY_TRADER_SOURCE_SIDE_GUARD_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-COPY_TRADER_SOURCE_SIDE_MIN_CLOSED_TRADES = int(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_MIN_CLOSED_TRADES", 3)
-)
-COPY_TRADER_SOURCE_SIDE_DEGRADE_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_DEGRADE_WIN_RATE", 0.45)
-)
-COPY_TRADER_SOURCE_SIDE_BLOCK_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_BLOCK_WIN_RATE", 0.35)
-)
-COPY_TRADER_SOURCE_SIDE_BLOCK_NET_PNL = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_BLOCK_NET_PNL", -0.25)
-)
-COPY_TRADER_SOURCE_SIDE_CONFIDENCE_MULTIPLIER = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_CONFIDENCE_MULTIPLIER", 0.75)
-)
-COPY_TRADER_SOURCE_SIDE_SIZE_MULTIPLIER = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_SIZE_MULTIPLIER", 0.50)
-)
 # Hard blocklist for copy-trade sources. Comma-separated 0x-addresses (case-
 # insensitive). Any signal whose source_trader matches is dropped immediately,
 # bypassing all guards. Use for confirmed bad actors or sources you want
@@ -759,20 +693,6 @@ COPY_TRADER_BLOCKED_SOURCES = tuple(
         "0x350e33a7",
     ).split(",")
     if addr.strip()
-)
-# Aggregate per-source hard cutoff. After at least
-# COPY_TRADER_HARD_CUTOFF_MIN_TRADES closed trades, if a source's overall
-# win rate falls below COPY_TRADER_HARD_CUTOFF_WIN_RATE the source is auto-
-# disabled (different from auto_pause: this is per-source, not per-side, and
-# evaluates regardless of net PnL).
-COPY_TRADER_HARD_CUTOFF_ENABLED = os.environ.get(
-    "COPY_TRADER_HARD_CUTOFF_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-COPY_TRADER_HARD_CUTOFF_MIN_TRADES = int(
-    os.environ.get("COPY_TRADER_HARD_CUTOFF_MIN_TRADES", 30)
-)
-COPY_TRADER_HARD_CUTOFF_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_HARD_CUTOFF_WIN_RATE", 0.50)
 )
 LIVE_EXTERNAL_KILL_SWITCH_FILE = os.environ.get("LIVE_EXTERNAL_KILL_SWITCH_FILE", "").strip()
 LIVE_KILL_SWITCH_STATE_FILE = os.environ.get("LIVE_KILL_SWITCH_STATE_FILE", "/data/live_kill_switch_state.json").strip()
@@ -811,20 +731,6 @@ CALIBRATION_MIN_OUTCOMES = int(
 CALIBRATION_COLDSTART_PRIOR = float(
     os.environ.get("CALIBRATION_COLDSTART_PRIOR", "0.50")
 )
-# When true (default), the bucketed-threshold firewall floor does NOT
-# raise above the operator's FIREWALL_MIN_CONFIDENCE just because a
-# (source|side|regime) bucket lacks evidence (no-data / thin /
-# global-fallback). Absence of evidence is not evidence of badness;
-# inventing a cold-start confidence tax there deadlocked bootstrap
-# (regime-aligned, strongly +EV signals at ~0.4x cold-start
-# confidence were all rejected as "below bucket floor 50%"). A
-# *measured* bad-ECE bucket still hard-quarantines. Cold-start risk is
-# controlled by the leverage clamp + reduced size + positive-EV
-# requirement, not a redundant confidence tax. Set false to restore
-# the old max(min_confidence, coldstart_prior) cold-start floor.
-CALIBRATION_COLDSTART_USES_GLOBAL_MIN = os.environ.get(
-    "CALIBRATION_COLDSTART_USES_GLOBAL_MIN", "true"
-).lower() in ("true", "1", "yes")
 # Above this minimum we still apply Bayesian shrinkage; we only trust
 # the empirical isotonic fit once a source crosses this many outcomes.
 CALIBRATION_ISOTONIC_MIN_OUTCOMES = int(
@@ -961,15 +867,6 @@ MICROSTRUCTURE_IC_MIN_WEIGHT = float(
 MICROSTRUCTURE_IC_MAX_WEIGHT = float(
     os.environ.get("MICROSTRUCTURE_IC_MAX_WEIGHT", "1.5")
 )
-# Auto-quarantine sources whose ECE crosses this threshold once they
-# have at least CALIBRATION_QUARANTINE_MIN_SAMPLES outcomes. Quarantined
-# sources are routed to shadow only until ECE recovers.
-CALIBRATION_QUARANTINE_ECE = float(
-    os.environ.get("CALIBRATION_QUARANTINE_ECE", "0.25")
-)
-CALIBRATION_QUARANTINE_MIN_SAMPLES = int(
-    os.environ.get("CALIBRATION_QUARANTINE_MIN_SAMPLES", "50")
-)
 # When the global calibrator goes off the rails (ECE >= this), pause
 # live entries entirely. Paper trades continue to feed the calibrator.
 CALIBRATION_LIVE_PAUSE_ECE = float(
@@ -1070,13 +967,9 @@ FIREWALL_BLOCK_UNKNOWN_SOURCES = os.environ.get(
 ).lower() in ("true", "1", "yes")
 
 # ─── Cold-start leverage clamp ────────────────────────────────
-# While a (source|side|regime) calibration bucket has fewer than
-# COLDSTART_CALIBRATION_MIN_SAMPLES real outcomes, the EV gate runs on
-# the assumed p_win=0.50 prior -- the trade is unproven. Clamp leverage
-# to COLDSTART_MAX_LEVERAGE so an unproven bucket can't (a) over-
-# concentrate capital-at-risk, or (b) saturate the leveraged-notional
-# aggregate-exposure cap and lock out diversified signals (observed in
-# prod: one 8x cold-start short → 23 exposure rejections / 6h).
+# Until COLDSTART_CALIBRATION_MIN_SAMPLES trades of a source, side and market phase have finished, no trade of it runs
+# more leverage than COLDSTART_MAX_LEVERAGE.  One would take up the whole exposure limit, which counts leverage, and
+# lock out every other idea for hours (one 8x short once refused 23 others within six hours).
 COLDSTART_LEVERAGE_CLAMP_ENABLED = os.environ.get(
     "COLDSTART_LEVERAGE_CLAMP_ENABLED", "true"
 ).lower() in ("true", "1", "yes")
@@ -1086,52 +979,6 @@ COLDSTART_MAX_LEVERAGE = _safe_env_float(
 COLDSTART_CALIBRATION_MIN_SAMPLES = int(
     os.environ.get("COLDSTART_CALIBRATION_MIN_SAMPLES", 30) or 30
 )
-
-# A2: optional Thompson-sampling source allocator blended into
-# AgentScorer.get_weight(). DEFAULT OFF -> get_weight is byte-identical
-# to the legacy dynamic-weight path. When on, the allocator is fed the
-# same per-source win/loss outcomes and its posterior sample is blended
-# with the legacy weight by AGENT_BANDIT_BLEND (1.0 = pure Thompson,
-# 0.0 = legacy). Lazy: no allocator object/state exists unless enabled.
-AGENT_BANDIT_ALLOCATOR_ENABLED = _safe_env_bool(
-    "AGENT_BANDIT_ALLOCATOR_ENABLED", False
-)
-AGENT_BANDIT_BLEND = _safe_env_float(
-    "AGENT_BANDIT_BLEND", 1.0, lo=0.0, hi=1.0
-)
-
-# ── Loss attribution: don't penalise sources for the bot's tight stops ──
-# When the bot's stop-loss triggers on a sub-noise move (the historical
-# 5-of-8 noise stop-outs from last week, some on -0.03% moves), it isn't
-# the source trader's fault -- it's our own too-tight SL. Without this
-# guard, the bandit (A2) records a loss against the source, lowering
-# its future allocation. This is the structural risk we called out
-# when designing A1: A1 fixes the cause, A2 needs to be aware so it
-# doesn't poison its posterior with our own noise stops while A1 rolls
-# out (or for any signal where ATR data is unavailable / A1 is off).
-#
-# When enabled: a close classified as NOISE_STOP (or RECONCILED) by
-# src.signals.loss_attribution.classify_close() is *skipped* by the
-# bandit feed -- the source's posterior is untouched. SIGNAL_LOSS
-# (a real adverse move beyond the noise band) still feeds the bandit
-# as a loss. TAKE_PROFIT still feeds as a win.
-#
-# DEFAULT OFF: bandit behavior is byte-identical until an operator
-# opts in. Pair this with A1 (ATR_STOP_FLOOR_ENABLED) once both have
-# soaked in shadow.
-BANDIT_SKIP_NOISE_STOPS_ENABLED = _safe_env_bool(
-    "BANDIT_SKIP_NOISE_STOPS_ENABLED", False
-)
-
-# ─── Per-bucket firewall confidence thresholds ─────────────────
-# When enabled, the firewall consults the calibration tracker to
-# derive a per-(source, side, regime) min-confidence floor instead of
-# using a single global value. Asymmetric: never lowers below
-# FIREWALL_MIN_CONFIDENCE, only raises for thin/miscalibrated buckets.
-# Disable while the calibration table is being repopulated.
-FIREWALL_USE_BUCKETED_THRESHOLDS = os.environ.get(
-    "FIREWALL_USE_BUCKETED_THRESHOLDS", "true"
-).lower() in ("true", "1", "yes")
 
 # ─── Orphan position reaper ───────────────────────────────────
 # An orphan is a live position the bot found on the exchange but
@@ -1153,15 +1000,11 @@ ORPHAN_REAPER_REQUIRE_BREAKEVEN = os.environ.get(
     "ORPHAN_REAPER_REQUIRE_BREAKEVEN", "true"
 ).lower() in ("true", "1", "yes")
 
-# ─── Expected-value gate ──────────────────────────────────────
-# Replace confidence-only thresholds with a post-cost EV check. A signal
-# at modest confidence with 3R/1R asymmetry can clear; a signal at high
-# confidence with 1R/1R after fees+slippage+funding can be rejected.
-# Live trades additionally need the lower-confidence-bound positive.
+# ─── What a trade costs against what it can win ───────────────
+# Costs divided by the distance between stop and target: by so many points an idea has to win more often than chance
+# before it earns anything.  Above the limit it is refused.  src/signals/ev_gate.py explains it.
 EV_GATE_ENABLED = os.environ.get("EV_GATE_ENABLED", "true").lower() in ("true", "1", "yes")
-EV_GATE_MIN_BPS = _safe_env_float("EV_GATE_MIN_BPS", 10.0, lo=0.0, hi=10_000.0)
-EV_GATE_MIN_COST_RATIO = _safe_env_float("EV_GATE_MIN_COST_RATIO", 1.5, lo=1.0, hi=10.0)
-EV_GATE_LIVE_SIGMA_MULT = _safe_env_float("EV_GATE_LIVE_SIGMA_MULT", 2.0, lo=0.0, hi=10.0)
+EV_GATE_MAX_COST_SHARE = _safe_env_float("EV_GATE_MAX_COST_SHARE", 0.10, lo=0.01, hi=1.0)
 
 # ─── Trade-cost estimator ─────────────────────────────────────
 TRADE_COSTS_DEFAULT_HOLDING_HOURS = _safe_env_float(
@@ -1184,92 +1027,8 @@ DATA_READINESS_REQUIRED_COMPONENTS = os.environ.get(
     "candles,funding,spread,feature_vector",
 )
 
-# ─── Calibration trend monitor ────────────────────────────────
-CALIBRATION_TREND_ENABLED = os.environ.get(
-    "CALIBRATION_TREND_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-CALIBRATION_TREND_WINDOW_DAYS = int(
-    os.environ.get("CALIBRATION_TREND_WINDOW_DAYS", 3) or 3
-)
-CALIBRATION_TREND_DETERIORATION_BRIER_PER_DAY = _safe_env_float(
-    "CALIBRATION_TREND_DETERIORATION_BRIER_PER_DAY", 0.02, lo=0.0, hi=1.0
-)
-CALIBRATION_TREND_MIN_SAMPLES_PER_DAY = int(
-    os.environ.get("CALIBRATION_TREND_MIN_SAMPLES_PER_DAY", 5) or 5
-)
-CALIBRATION_TREND_DERISK_MULTIPLIER = _safe_env_float(
-    "CALIBRATION_TREND_DERISK_MULTIPLIER", 0.75, lo=0.1, hi=1.0
-)
 FIREWALL_MAX_SIGNALS_PER_SOURCE_PER_DAY = int(
     os.environ.get("FIREWALL_MAX_SIGNALS_PER_SOURCE_PER_DAY", 0)
-)
-# Long-side hardening — symmetric mirror of SHORT_HARDENING_*.
-# The firewall's _apply_long_hardening already supports per-knob tuning;
-# this block wires them to env vars so operators can override the same
-# way the short-side ones are overridable.  Defaults track the values
-# baked into ``DecisionFirewall.__init__`` so existing behaviour is
-# unchanged when nothing is set.
-#
-# Disable entirely with LONG_HARDENING_ENABLED=false when the recent
-# long-trade history is contaminated (e.g. after a deploy thrash) and
-# the operator wants to let new longs back through so the rolling
-# 120-trade lookback can refresh.
-LONG_HARDENING_ENABLED = os.environ.get("LONG_HARDENING_ENABLED", "true").lower() in ("true", "1", "yes")
-LONG_HARDENING_LOOKBACK_TRADES = int(os.environ.get("LONG_HARDENING_LOOKBACK_TRADES", 120))
-LONG_HARDENING_MIN_CLOSED_TRADES = int(os.environ.get("LONG_HARDENING_MIN_CLOSED_TRADES", 12))
-LONG_HARDENING_DEGRADE_WIN_RATE = float(os.environ.get("LONG_HARDENING_DEGRADE_WIN_RATE", 0.48))
-LONG_HARDENING_BLOCK_WIN_RATE = float(os.environ.get("LONG_HARDENING_BLOCK_WIN_RATE", 0.40))
-LONG_HARDENING_BLOCK_NET_PNL = float(os.environ.get("LONG_HARDENING_BLOCK_NET_PNL", -0.5))
-LONG_HARDENING_CONFIDENCE_MULTIPLIER = float(
-    os.environ.get("LONG_HARDENING_CONFIDENCE_MULTIPLIER", 0.80)
-)
-LONG_HARDENING_SIZE_MULTIPLIER = float(os.environ.get("LONG_HARDENING_SIZE_MULTIPLIER", 0.50))
-
-SHORT_HARDENING_ENABLED = os.environ.get("SHORT_HARDENING_ENABLED", "true").lower() in ("true", "1", "yes")
-SHORT_HARDENING_LOOKBACK_TRADES = int(os.environ.get("SHORT_HARDENING_LOOKBACK_TRADES", 120))
-SHORT_HARDENING_MIN_CLOSED_TRADES = int(os.environ.get("SHORT_HARDENING_MIN_CLOSED_TRADES", 12))
-SHORT_HARDENING_DEGRADE_WIN_RATE = float(os.environ.get("SHORT_HARDENING_DEGRADE_WIN_RATE", 0.48))
-SHORT_HARDENING_BLOCK_WIN_RATE = float(os.environ.get("SHORT_HARDENING_BLOCK_WIN_RATE", 0.30))
-SHORT_HARDENING_BLOCK_NET_PNL = float(os.environ.get("SHORT_HARDENING_BLOCK_NET_PNL", -25.0))
-SHORT_HARDENING_CONFIDENCE_MULTIPLIER = float(
-    os.environ.get("SHORT_HARDENING_CONFIDENCE_MULTIPLIER", 0.80)
-)
-SHORT_HARDENING_SIZE_MULTIPLIER = float(os.environ.get("SHORT_HARDENING_SIZE_MULTIPLIER", 0.50))
-SHORT_HARDENING_BLOCK_OVERRIDE_ENABLED = os.environ.get(
-    "SHORT_HARDENING_BLOCK_OVERRIDE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE = float(
-    os.environ.get("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE", 0.70)
-)
-SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE = float(
-    os.environ.get("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE", 0.60)
-)
-SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER = float(
-    os.environ.get("SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER", 0.35)
-)
-SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED = os.environ.get(
-    "SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER = float(
-    os.environ.get("SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER", 0.25)
-)
-SHORT_HARDENING_SOURCE_GUARD_ENABLED = os.environ.get(
-    "SHORT_HARDENING_SOURCE_GUARD_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES = int(
-    os.environ.get("SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES", 3)
-)
-SHORT_HARDENING_SOURCE_BLOCK_NET_PNL = float(
-    os.environ.get("SHORT_HARDENING_SOURCE_BLOCK_NET_PNL", -0.25)
-)
-SHORT_HARDENING_COIN_GUARD_ENABLED = os.environ.get(
-    "SHORT_HARDENING_COIN_GUARD_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SHORT_HARDENING_COIN_MIN_CLOSED_TRADES = int(
-    os.environ.get("SHORT_HARDENING_COIN_MIN_CLOSED_TRADES", 4)
-)
-SHORT_HARDENING_COIN_BLOCK_NET_PNL = float(
-    os.environ.get("SHORT_HARDENING_COIN_BLOCK_NET_PNL", -0.25)
 )
 FIREWALL_COIN_COOLDOWN_SECONDS = int(os.environ.get("FIREWALL_COIN_COOLDOWN_SECONDS", 180))
 FIREWALL_SAME_SIDE_COOLDOWN_SECONDS = int(
@@ -1327,24 +1086,6 @@ FIREWALL_ENTRY_LOCATION_FILTER_ENABLED = os.environ.get(
 # No short further than this below the average of the last 20 hours (docs/entry-rules.md).
 FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT = float(
     os.environ.get("FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.035)
-)
-FIREWALL_SIDE_IMBALANCE_GUARD_ENABLED = _safe_env_bool(
-    "FIREWALL_SIDE_IMBALANCE_GUARD_ENABLED", True
-)
-FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES = int(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES", 60)
-)
-FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES = int(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES", 12)
-)
-FIREWALL_SIDE_IMBALANCE_MAX_SHARE = float(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_MAX_SHARE", 0.80)
-)
-FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP = float(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP", 0.15)
-)
-FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER = float(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER", 0.50)
 )
 
 # Regime-flip exit on live positions (DEFAULT OFF).
@@ -1495,72 +1236,16 @@ FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION = float(
     os.environ.get("FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION", 0.70)
 )
 
-# Per-source capital allocator / throttling.
-SOURCE_POLICY_ENABLED = os.environ.get(
-    "SOURCE_POLICY_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SOURCE_POLICY_MIN_CLOSED_TRADES = int(
-    os.environ.get("SOURCE_POLICY_MIN_CLOSED_TRADES", 3)
-)
-SOURCE_POLICY_KEEP_TOP_N = int(os.environ.get("SOURCE_POLICY_KEEP_TOP_N", 5))
-SOURCE_POLICY_PAUSE_WEIGHT = float(
-    os.environ.get("SOURCE_POLICY_PAUSE_WEIGHT", 0.12)
-)
-SOURCE_POLICY_DEGRADE_WEIGHT = float(
-    os.environ.get("SOURCE_POLICY_DEGRADE_WEIGHT", 0.32)
-)
-SOURCE_POLICY_WARMUP_MAX_SIGNALS_PER_DAY = int(
-    os.environ.get("SOURCE_POLICY_WARMUP_MAX_SIGNALS_PER_DAY", 4)
-)
-SOURCE_POLICY_DEGRADED_MAX_SIGNALS_PER_DAY = int(
-    os.environ.get("SOURCE_POLICY_DEGRADED_MAX_SIGNALS_PER_DAY", 1)
-)
-# Options-flow per-day cap graduation. Warmup/degraded fixed caps
-# throttle an options_flow directional source to ~1 signal/day until
-# it has a track record (prod 6h scan: 23 of 93 decisions rejected on
-# this cap). Once a source whose key starts with ``options_flow`` has
-# produced MORE THAN OPTIONS_FLOW_CAP_MIN_TRADES closed trades, its
-# per-day cap is lifted to OPTIONS_FLOW_GRADUATED_CAP. Never overrides
-# a paused/blocked source (hard safety stop stays hard).
-OPTIONS_FLOW_CAP_GRADUATION_ENABLED = os.environ.get(
-    "OPTIONS_FLOW_CAP_GRADUATION_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-OPTIONS_FLOW_CAP_MIN_TRADES = int(
-    os.environ.get("OPTIONS_FLOW_CAP_MIN_TRADES", 3)
-)
-OPTIONS_FLOW_GRADUATED_CAP = int(
-    os.environ.get("OPTIONS_FLOW_GRADUATED_CAP", 4)
-)
-SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER = float(
-    os.environ.get("SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER", 0.75)
-)
-SOURCE_POLICY_DEGRADED_SIZE_MULTIPLIER = float(
-    os.environ.get("SOURCE_POLICY_DEGRADED_SIZE_MULTIPLIER", 0.60)
-)
-SOURCE_POLICY_WARMUP_MIN_CONFIDENCE = float(
-    os.environ.get("SOURCE_POLICY_WARMUP_MIN_CONFIDENCE", 0.45)
-)
-SOURCE_POLICY_DEGRADED_MIN_CONFIDENCE = float(
-    os.environ.get("SOURCE_POLICY_DEGRADED_MIN_CONFIDENCE", 0.55)
-)
-SOURCE_POLICY_DYNAMIC_CAPS_ENABLED = _safe_env_bool(
-    "SOURCE_POLICY_DYNAMIC_CAPS_ENABLED", True,
-)
-SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY = _safe_env_int(
-    "SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY", 3, lo=0, hi=100_000,
-)
-SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY = _safe_env_int(
-    "SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY", 8, lo=0, hi=100_000,
-)
-SOURCE_POLICY_STRONG_MIN_CLOSED_TRADES = _safe_env_int(
-    "SOURCE_POLICY_STRONG_MIN_CLOSED_TRADES", 12, lo=1, hi=100_000,
-)
-SOURCE_POLICY_STRONG_WIN_RATE = _safe_env_float(
-    "SOURCE_POLICY_STRONG_WIN_RATE", 0.55, lo=0.0, hi=1.0,
-)
-SOURCE_POLICY_STRONG_RECENT_PNL_FLOOR = _safe_env_float(
-    "SOURCE_POLICY_STRONG_RECENT_PNL_FLOOR", 0.0, lo=-1_000_000.0, hi=1_000_000.0,
-)
+# One rule for what a source's past trades say about its next ones (docs/entry-rules.md): a source is judged by the
+# money its finished trades made, not by how often it won, and only once there are enough of them to tell.
+SOURCE_POLICY_ENABLED = _safe_env_bool("SOURCE_POLICY_ENABLED", True)
+# Until this many trades have finished, a source is new: smaller trades, and fewer of them a day.
+SOURCE_POLICY_JUDGE_AFTER_TRADES = _safe_env_int("SOURCE_POLICY_JUDGE_AFTER_TRADES", 30, lo=5, hi=200)
+# How many standard errors the average result must lie below zero before a loss is no bad luck any more.
+SOURCE_POLICY_LOSING_T = _safe_env_float("SOURCE_POLICY_LOSING_T", 2.0, lo=0.0, hi=10.0)
+SOURCE_POLICY_NEW_MAX_TRADES_PER_DAY = _safe_env_int("SOURCE_POLICY_NEW_MAX_TRADES_PER_DAY", 4, lo=0, hi=100_000)
+SOURCE_POLICY_MAX_TRADES_PER_DAY = _safe_env_int("SOURCE_POLICY_MAX_TRADES_PER_DAY", 8, lo=0, hi=100_000)
+SOURCE_POLICY_NEW_SIZE_MULTIPLIER = _safe_env_float("SOURCE_POLICY_NEW_SIZE_MULTIPLIER", 0.75, lo=0.05, hi=1.0)
 
 # Runtime readiness / incident monitoring.
 READINESS_STALE_SECONDS = int(os.environ.get("READINESS_STALE_SECONDS", 600))
@@ -1909,10 +1594,8 @@ def _validate_config_bounds() -> None:
         ("LIVE_MAX_DAILY_LOSS_USD", 1.0, 10_000_000.0, 100.0),
         ("LIVE_RECENT_LOSS_LOOKBACK_FILLS", 1, 100_000, 200),
         ("LIVE_RECENT_LOSS_SIDE_MIN_CLOSED", 1, 1_000, 5),
-        ("LIVE_RECENT_LOSS_SIDE_BLOCK_WIN_RATE", 0.0, 1.0, 0.40),
         ("LIVE_RECENT_LOSS_SIDE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -5.0),
         ("LIVE_RECENT_LOSS_COIN_SIDE_MIN_CLOSED", 1, 1_000, 2),
-        ("LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_WIN_RATE", 0.0, 1.0, 0.50),
         ("LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -2.0),
         ("PORTFOLIO_TARGET_POSITIONS", 1, 100, 8),
         ("PORTFOLIO_HARD_MAX_POSITIONS", 1, 200, 10),
@@ -1935,21 +1618,6 @@ def _validate_config_bounds() -> None:
         ("FIREWALL_MAX_AGGREGATE_EXPOSURE", 0.0, 20.0, 1.50),
         ("FIREWALL_MAX_AGGREGATE_MARGIN_PCT", 0.0, 5.0, 0.60),
         ("FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD", 0.0, 10_000_000.0, 5000.0),
-        ("SOURCE_POLICY_MIN_CLOSED_TRADES", 1, 1000, 3),
-        ("SOURCE_POLICY_KEEP_TOP_N", 1, 1000, 5),
-        ("SOURCE_POLICY_PAUSE_WEIGHT", 0.0, 1.0, 0.12),
-        ("SOURCE_POLICY_DEGRADE_WEIGHT", 0.0, 1.0, 0.32),
-        ("SOURCE_POLICY_WARMUP_MAX_SIGNALS_PER_DAY", 0, 100_000, 4),
-        ("SOURCE_POLICY_DEGRADED_MAX_SIGNALS_PER_DAY", 0, 100_000, 1),
-        ("SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER", 0.0, 1.0, 0.75),
-        ("SOURCE_POLICY_DEGRADED_SIZE_MULTIPLIER", 0.0, 1.0, 0.60),
-        ("SOURCE_POLICY_WARMUP_MIN_CONFIDENCE", 0.0, 1.0, 0.45),
-        ("SOURCE_POLICY_DEGRADED_MIN_CONFIDENCE", 0.0, 1.0, 0.55),
-        ("SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY", 0, 100_000, 3),
-        ("SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY", 0, 100_000, 8),
-        ("SOURCE_POLICY_STRONG_MIN_CLOSED_TRADES", 1, 100_000, 12),
-        ("SOURCE_POLICY_STRONG_WIN_RATE", 0.0, 1.0, 0.55),
-        ("SOURCE_POLICY_STRONG_RECENT_PNL_FLOOR", -1_000_000.0, 1_000_000.0, 0.0),
         ("TRADING_CYCLE_INTERVAL", 10, 86_400, 900),
         ("DISCOVERY_CYCLE_INTERVAL", 60, 2_592_000, 86400),
         ("POLYMARKET_SCAN_INTERVAL", 10, 3600, 180),
@@ -2025,44 +1693,12 @@ def _validate_config_bounds() -> None:
         ("REGIME_REVERSAL_REVERSE_POSITION_PCT", 0.001, 0.50, 0.03),
         ("COPY_TRADER_MAX_CONCURRENT_TRADES", 0, 100, 5),
         ("COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE", 0, 100, 1),
-        ("COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 1, 5_000, 6),
-        ("COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE", 0.0, 1.0, 0.40),
-        ("COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE", 0.0, 1.0, 0.25),
-        ("COPY_TRADER_AUTO_PAUSE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -25.0),
-        ("COPY_TRADER_SOURCE_SIDE_MIN_CLOSED_TRADES", 1, 5_000, 3),
-        ("COPY_TRADER_SOURCE_SIDE_DEGRADE_WIN_RATE", 0.0, 1.0, 0.45),
-        ("COPY_TRADER_SOURCE_SIDE_BLOCK_WIN_RATE", 0.0, 1.0, 0.35),
-        ("COPY_TRADER_SOURCE_SIDE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -0.25),
-        ("COPY_TRADER_SOURCE_SIDE_CONFIDENCE_MULTIPLIER", 0.0, 1.0, 0.75),
-        ("COPY_TRADER_SOURCE_SIDE_SIZE_MULTIPLIER", 0.0, 1.0, 0.50),
-        ("SHORT_HARDENING_LOOKBACK_TRADES", 10, 5_000, 120),
-        ("SHORT_HARDENING_MIN_CLOSED_TRADES", 1, 1_000, 12),
-        ("SHORT_HARDENING_DEGRADE_WIN_RATE", 0.0, 1.0, 0.48),
-        ("SHORT_HARDENING_BLOCK_WIN_RATE", 0.0, 1.0, 0.30),
-        ("SHORT_HARDENING_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -25.0),
-        ("SHORT_HARDENING_CONFIDENCE_MULTIPLIER", 0.0, 1.0, 0.80),
-        ("SHORT_HARDENING_SIZE_MULTIPLIER", 0.0, 1.0, 0.50),
-        ("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE", 0.0, 1.0, 0.70),
-        ("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE", 0.0, 1.0, 0.60),
-        ("SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER", 0.0, 1.0, 0.35),
-        ("SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER", 0.0, 1.0, 0.25),
-        ("SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES", 1, 1_000, 3),
-        ("SHORT_HARDENING_SOURCE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -0.25),
-        ("SHORT_HARDENING_COIN_MIN_CLOSED_TRADES", 1, 1_000, 4),
-        ("SHORT_HARDENING_COIN_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -0.25),
         ("FIREWALL_AVERAGING_MAX_LOSS_ROE_PCT", 0.0, 1.0, 0.015),
         ("FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.0, 1.0, 0.035),
-        ("FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES", 10, 5_000, 60),
-        ("FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES", 5, 5_000, 12),
-        ("FIREWALL_SIDE_IMBALANCE_MAX_SHARE", 0.50, 0.98, 0.80),
-        ("FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP", 0.0, 0.50, 0.15),
-        ("FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER", 0.05, 1.0, 0.50),
         ("FIREWALL_MARKET_SIDE_GUARD_MIN_CONFIDENCE", 0.0, 1.0, 0.60),
         ("FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION", 0.0, 1.0, 0.70),
         ("PAPER_EXECUTION_MAX_TRADES_PER_CYCLE", 0, 100, 3),
-        ("TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE", 0.0, 100.0, 1.5),
         ("TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", 0.0, 1_000.0, 5.0),
-        ("TRADE_QUALITY_SHORT_MIN_CONFIDENCE", 0.0, 1.0, 0.55),
         ("RISK_POLICY_SHORT_CAUTION_CONFIDENCE_THRESHOLD", 0.0, 1.0, 0.60),
         ("RISK_POLICY_SHORT_CAUTION_MAX_REWARD_MULTIPLE", 1.0, 20.0, 3.0),
         ("RISK_POLICY_SHORT_CAUTION_TIME_LIMIT_MULTIPLIER", 0.1, 2.0, 0.75),
@@ -2106,32 +1742,6 @@ def _validate_config_bounds() -> None:
             "raising hard max to target."
         )
         globals()["PORTFOLIO_HARD_MAX_POSITIONS"] = int(PORTFOLIO_TARGET_POSITIONS)
-
-    if SOURCE_POLICY_PAUSE_WEIGHT > SOURCE_POLICY_DEGRADE_WEIGHT:
-        _warn_config(
-            "SOURCE_POLICY_PAUSE_WEIGHT is above SOURCE_POLICY_DEGRADE_WEIGHT; "
-            "clamping pause threshold down to the degrade threshold."
-        )
-        globals()["SOURCE_POLICY_PAUSE_WEIGHT"] = float(SOURCE_POLICY_DEGRADE_WEIGHT)
-
-    if SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY < SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY:
-        _warn_config(
-            "SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY is below "
-            "SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY; raising active max to active min."
-        )
-        globals()["SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY"] = int(
-            SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY
-        )
-
-    if COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE > COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE:
-        _warn_config(
-            "COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE is above "
-            "COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE; clamping block threshold "
-            "down to the degrade threshold."
-        )
-        globals()["COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE"] = float(
-            COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE
-        )
 
 
 _validate_config_bounds()

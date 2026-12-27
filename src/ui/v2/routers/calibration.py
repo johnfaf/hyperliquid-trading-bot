@@ -28,13 +28,11 @@ def _summary_payload(cal) -> Dict[str, Any]:
         name, which = source_name(source)
         rows.append({"key": key, "source": source, "name": name, "which": which, "side": side, "regime": regime,
                      "samples": row["total_records"], "ece": row["ece"], "brier": row["brier"],
-                     "quality": row["calibration_quality"], "quarantined": row["quarantined"]})
-    rows.sort(key=lambda row: (not row["quarantined"], -row["samples"]))
+                     "quality": row["calibration_quality"]})
+    rows.sort(key=lambda row: -row["samples"])
     return {
         "global": {"ece": overall["ece"], "brier": overall["brier"], "samples": overall["total_records"],
-                   "live_paused": cal.is_live_paused(), "n_sources": len(rows),
-                   "n_quarantined": sum(row["quarantined"] for row in rows),
-                   "thresholds": {name: getattr(cal, name) for name in ("quarantine_ece", "quarantine_min_samples", "min_outcomes")}},
+                   "live_paused": cal.is_live_paused(), "n_sources": len(rows), "min_outcomes": cal.min_outcomes},
         "sources": rows,
         "curve": [row for row in cal.get_calibration_curve("global") if row["count"] > 0],
     }

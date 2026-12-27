@@ -1,16 +1,17 @@
 """
-Trade analytics helpers.
-
-Provides lightweight aggregation over closed trade rows so the dashboard,
-firewall, and reporting paths can all reason about side/source performance
-without duplicating parsing logic.
+What closed trades say: which source they belong to, what they returned, and
+whether they show that their source loses money.
 """
 from __future__ import annotations
 
 import json
+import math
+import statistics
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Mapping, Optional
+
+ONE_TRY_SIZE = 0.5  # of the usual size: the one small paper trade a day that tests whether a pause still holds
 
 
 def _coerce_float(value, default: float = 0.0) -> float:
@@ -138,6 +139,36 @@ def _trade_source_key(trade: Dict) -> str:
         if strategy_type:
             return f"strategy:{strategy_type}"
     return key
+
+
+def trade_return(trade: Mapping) -> Optional[float]:
+    """The result of a closed trade after costs, as a share of the amount it moved.  None when the row does not say."""
+    moved = (_coerce_float(trade.get("entry_price")) * abs(_coerce_float(trade.get("size")))
+             * max(_coerce_float(trade.get("leverage"), 1.0), 1.0))
+    return _coerce_float(trade["pnl"]) / moved if moved > 0 and trade.get("pnl") is not None else None
+
+
+def return_stats(returns: Iterable[float]) -> Dict:
+    """How many results there are, their average, and how far chance may have moved that average (standard error)."""
+    values = [float(value) for value in returns]
+    if not values:
+        return {"count": 0, "avg_return": 0.0, "error": 0.0}
+    average = statistics.fmean(values)
+    return {"count": len(values), "avg_return": average,
+            "error": statistics.pstdev(values, average) / math.sqrt(len(values))}
+
+
+def money_verdict(*, count: int, avg_return: float, error: float, judge_after: int, losing_t: float) -> str:
+    """Whether finished trades show that their source loses money: "insufficient", "losing" or "healthy".
+
+    Money decides, not how often a source won.  With this bot's stops and targets 38 to 40 of 100 trades win, so the
+    earlier rules, which asked for 40 to 50, stopped every source after a few dozen trades.  "losing" takes
+    ``judge_after`` trades and an average more than ``losing_t`` standard errors below zero.  The test on prices since
+    2020 is in docs/entry-rules.md.
+    """
+    if count < judge_after:
+        return "insufficient"
+    return "losing" if avg_return < -losing_t * error else "healthy"
 
 
 def _unix(value) -> float:
@@ -349,512 +380,3 @@ def normalise_hyperliquid_fill_history(
     if limit and limit > 0:
         rows = rows[: int(limit)]
     return rows
-
-
-def _new_bucket() -> Dict:
-    return {
-        "count": 0,
-        "wins": 0,
-        "losses": 0,
-        "net_pnl": 0.0,
-        "gross_pnl": 0.0,
-        "fees": 0.0,
-        "slippage": 0.0,
-        "avg_pnl": 0.0,
-        "win_rate": 0.0,
-        "path_count": 0,
-        "mfe_r_sum": 0.0,
-        "mae_r_sum": 0.0,
-        "exit_r_sum": 0.0,
-        "path_capture_sum": 0.0,
-    }
-
-
-def _finalize_bucket(label: str, bucket: Dict) -> Dict:
-    count = int(bucket.get("count", 0) or 0)
-    wins = int(bucket.get("wins", 0) or 0)
-    losses = int(bucket.get("losses", 0) or 0)
-    net_pnl = round(float(bucket.get("net_pnl", 0.0) or 0.0), 4)
-    gross_pnl = round(float(bucket.get("gross_pnl", 0.0) or 0.0), 4)
-    fees = round(float(bucket.get("fees", 0.0) or 0.0), 4)
-    slippage = round(float(bucket.get("slippage", 0.0) or 0.0), 4)
-    path_count = int(bucket.get("path_count", 0) or 0)
-    return {
-        "label": label,
-        "count": count,
-        "wins": wins,
-        "losses": losses,
-        "net_pnl": net_pnl,
-        "gross_pnl": gross_pnl,
-        "fees": fees,
-        "slippage": slippage,
-        "avg_pnl": round(net_pnl / count, 4) if count else 0.0,
-        # ★ M31 FIX: previously divided wins by `count` (which includes
-        # zero-PnL trades).  Every other win_rate in the codebase
-        # (strategy_scorer, agent_scoring, replay_backtester, golden_wallet)
-        # uses ``wins / (wins + losses)`` -- excluding break-even fills.
-        # Using count made buckets with many zero-PnL closes look worse
-        # than they were.  Switch to the project-wide convention.
-        "win_rate": round(wins / (wins + losses), 4) if (wins + losses) else 0.0,
-        "path_count": path_count,
-        "avg_mfe_r": round(float(bucket.get("mfe_r_sum", 0.0) or 0.0) / path_count, 4)
-        if path_count else 0.0,
-        "avg_mae_r": round(float(bucket.get("mae_r_sum", 0.0) or 0.0) / path_count, 4)
-        if path_count else 0.0,
-        "avg_exit_r": round(float(bucket.get("exit_r_sum", 0.0) or 0.0) / path_count, 4)
-        if path_count else 0.0,
-        "avg_path_capture_ratio": round(
-            float(bucket.get("path_capture_sum", 0.0) or 0.0) / path_count,
-            4,
-        ) if path_count else 0.0,
-    }
-
-
-def compute_trade_analytics(
-    trades: Iterable[Dict],
-    *,
-    source_limit: int = 12,
-    coin_side_limit: int = 12,
-) -> Dict:
-    summary = _new_bucket()
-    by_side = defaultdict(_new_bucket)
-    by_source = defaultdict(_new_bucket)
-    by_exact_source = defaultdict(_new_bucket)
-    by_source_side = defaultdict(_new_bucket)
-    by_exact_source_side = defaultdict(_new_bucket)
-    by_coin_side = defaultdict(_new_bucket)
-
-    for trade in trades or []:
-        # ★ Tainted-trade fix: skip outcomes flagged as artefacts of a
-        # known upstream bug (e.g. pre-fix reconciler kills) so they
-        # don't poison source/side performance windows.  See
-        # _is_trade_tainted docstring + scripts/mark_tainted_trades.py.
-        if _is_trade_tainted(trade):
-            continue
-        pnl = _coerce_float(trade.get("pnl", 0.0))
-        side = str(trade.get("side", "") or "unknown").strip().lower() or "unknown"
-        coin = str(trade.get("coin", "") or "unknown").strip().upper() or "UNKNOWN"
-        meta = _trade_metadata(trade)
-        fees = _coerce_float(meta.get("total_fees_paid", 0.0))
-        slippage = _coerce_float(meta.get("total_slippage_cost", 0.0))
-        gross_pnl = _coerce_float(meta.get("gross_pnl_before_fees", pnl + fees))
-        has_path_metrics = any(
-            key in meta
-            for key in (
-                "max_r_multiple",
-                "min_r_multiple",
-                "exit_r_multiple",
-                "path_capture_ratio",
-            )
-        )
-        max_r = _coerce_float(meta.get("max_r_multiple", meta.get("mfe_r_multiple", 0.0)))
-        min_r = _coerce_float(meta.get("min_r_multiple", meta.get("mae_r_multiple", 0.0)))
-        exit_r = _coerce_float(meta.get("exit_r_multiple", 0.0))
-        capture_ratio = _coerce_float(meta.get("path_capture_ratio", 0.0))
-        source_key = _trade_source_label(trade)
-        exact_source_key = _trade_source_key(trade)
-
-        for bucket in (
-            summary,
-            by_side[side],
-            by_source[source_key],
-            by_exact_source[exact_source_key],
-            by_source_side[(source_key, side)],
-            by_exact_source_side[(exact_source_key, side)],
-            by_coin_side[(coin, side)],
-        ):
-            bucket["count"] += 1
-            bucket["net_pnl"] += pnl
-            bucket["gross_pnl"] += gross_pnl
-            bucket["fees"] += fees
-            bucket["slippage"] += slippage
-            if pnl > 0:
-                bucket["wins"] += 1
-            elif pnl < 0:
-                bucket["losses"] += 1
-            if has_path_metrics:
-                bucket["path_count"] += 1
-                bucket["mfe_r_sum"] += max_r
-                bucket["mae_r_sum"] += min_r
-                bucket["exit_r_sum"] += exit_r
-                bucket["path_capture_sum"] += capture_ratio
-
-    side_rows: List[Dict] = []
-    for side in ("long", "short", "unknown"):
-        if by_side.get(side, {}).get("count"):
-            side_rows.append(_finalize_bucket(side, by_side[side]))
-
-    source_rows = [
-        _finalize_bucket(source_key, bucket)
-        for source_key, bucket in by_source.items()
-        if bucket.get("count")
-    ]
-    source_rows.sort(key=lambda row: (row["net_pnl"], row["win_rate"], row["count"]), reverse=True)
-    exact_source_rows = [
-        _finalize_bucket(source_key, bucket)
-        for source_key, bucket in by_exact_source.items()
-        if bucket.get("count")
-    ]
-    exact_source_rows.sort(
-        key=lambda row: (row["net_pnl"], row["win_rate"], row["count"]), reverse=True
-    )
-    source_side_rows = []
-    for (source_key, side), bucket in by_source_side.items():
-        if not bucket.get("count"):
-            continue
-        row = _finalize_bucket(f"{source_key} {side}", bucket)
-        row["source"] = source_key
-        row["side"] = side
-        source_side_rows.append(row)
-    source_side_rows.sort(key=lambda row: (row["net_pnl"], -row["count"], row["label"]))
-    exact_source_side_rows = []
-    for (source_key, side), bucket in by_exact_source_side.items():
-        if not bucket.get("count"):
-            continue
-        row = _finalize_bucket(f"{source_key} {side}", bucket)
-        row["source"] = source_key
-        row["side"] = side
-        exact_source_side_rows.append(row)
-    exact_source_side_rows.sort(
-        key=lambda row: (row["net_pnl"], -row["count"], row["label"])
-    )
-    coin_side_rows = []
-    for (coin, side), bucket in by_coin_side.items():
-        if not bucket.get("count"):
-            continue
-        row = _finalize_bucket(f"{coin} {side}", bucket)
-        row["coin"] = coin
-        row["side"] = side
-        coin_side_rows.append(row)
-    coin_side_rows.sort(key=lambda row: (row["net_pnl"], -row["count"], row["label"]))
-
-    short_row = next((row for row in side_rows if row["label"] == "short"), None)
-    long_row = next((row for row in side_rows if row["label"] == "long"), None)
-
-    return {
-        "summary": _finalize_bucket("all", summary),
-        "by_side": side_rows,
-        "by_source": source_rows[:source_limit],
-        "by_exact_source": exact_source_rows[:source_limit],
-        "by_source_side": source_side_rows[:source_limit],
-        "by_exact_source_side": exact_source_side_rows[:source_limit],
-        "by_coin_side": coin_side_rows[:coin_side_limit],
-        "short_vs_long": {
-            "short_trades": int(short_row["count"]) if short_row else 0,
-            "short_net_pnl": float(short_row["net_pnl"]) if short_row else 0.0,
-            "short_win_rate": float(short_row["win_rate"]) if short_row else 0.0,
-            "long_trades": int(long_row["count"]) if long_row else 0,
-            "long_net_pnl": float(long_row["net_pnl"]) if long_row else 0.0,
-            "long_win_rate": float(long_row["win_rate"]) if long_row else 0.0,
-        },
-    }
-
-
-def evaluate_side_source_policy(
-    trades: Iterable[Dict],
-    *,
-    side: str,
-    source_key: str | None = None,
-    coin: str | None = None,
-    min_trades: int,
-    degrade_win_rate: float,
-    block_win_rate: float,
-    block_net_pnl: float,
-    exact_source: bool = True,
-) -> Dict:
-    """Evaluate a performance policy for a side, optionally scoped by source/coin."""
-    normalized_side = str(side or "").strip().lower()
-    normalized_coin = str(coin or "").strip().upper()
-    normalized_source = str(source_key or "").strip().lower()
-    filtered: List[Dict] = []
-
-    for trade in trades or []:
-        # ★ Tainted-trade fix: skip artefacts of fixed upstream bugs.
-        if _is_trade_tainted(trade):
-            continue
-        trade_side = str(trade.get("side", "") or "").strip().lower()
-        if normalized_side and trade_side != normalized_side:
-            continue
-        if normalized_coin:
-            trade_coin = str(trade.get("coin", "") or "").strip().upper()
-            if trade_coin != normalized_coin:
-                continue
-        if normalized_source:
-            trade_source = _trade_source_key(trade) if exact_source else _trade_source_label(trade)
-            if trade_source != normalized_source:
-                continue
-        filtered.append(trade)
-
-    analytics = compute_trade_analytics(filtered, source_limit=8)
-    summary = analytics["summary"]
-    count = int(summary.get("count", 0) or 0)
-    win_rate = float(summary.get("win_rate", 0.0) or 0.0)
-    net_pnl = float(summary.get("net_pnl", 0.0) or 0.0)
-    metrics = {"count": count, "win_rate": win_rate, "net_pnl": net_pnl}
-
-    scope_parts = []
-    if normalized_coin:
-        scope_parts.append(normalized_coin)
-    if normalized_source:
-        scope_parts.append(normalized_source)
-    scope_parts.append(normalized_side or "side")
-    scope = " ".join(scope_parts)
-
-    if count < int(min_trades):
-        return {
-            "status": "insufficient",
-            "reason": f"Need {min_trades} closed {scope} trades before policy activates",
-            "metrics": metrics,
-            "source": normalized_source or "all",
-            "side": normalized_side,
-            "coin": normalized_coin,
-            "scope": scope,
-        }
-    if win_rate < float(block_win_rate) and net_pnl <= float(block_net_pnl):
-        return {
-            "status": "blocked",
-            "reason": (
-                f"Recent {scope} trades are underperforming ({count} trades, "
-                f"win rate {win_rate:.0%}, net {net_pnl:.2f})"
-            ),
-            "metrics": metrics,
-            "source": normalized_source or "all",
-            "side": normalized_side,
-            "coin": normalized_coin,
-            "scope": scope,
-        }
-    if win_rate < float(degrade_win_rate) and net_pnl < 0:
-        return {
-            "status": "degraded",
-            "reason": (
-                f"Recent {scope} trades need caution ({count} trades, "
-                f"win rate {win_rate:.0%}, net {net_pnl:.2f})"
-            ),
-            "metrics": metrics,
-            "source": normalized_source or "all",
-            "side": normalized_side,
-            "coin": normalized_coin,
-            "scope": scope,
-        }
-    return {
-        "status": "healthy",
-        "reason": (
-            f"{scope} healthy enough ({count} trades, "
-            f"win rate {win_rate:.0%}, net {net_pnl:.2f})"
-        ),
-        "metrics": metrics,
-        "source": normalized_source or "all",
-        "side": normalized_side,
-        "coin": normalized_coin,
-        "scope": scope,
-    }
-
-
-def source_status_from_pvalue(*, count, win_rate, net_pnl, min_trades,
-                              degrade_win_rate, block_win_rate, block_net_pnl, pvalue):
-    """Apply the source performance thresholds to already observed statistics."""
-    if count < int(min_trades):
-        return "insufficient"
-    significant = pvalue is None or pvalue < 0.20
-    if win_rate < float(block_win_rate) and net_pnl <= float(block_net_pnl) and significant:
-        return "blocked"
-    if win_rate < float(degrade_win_rate) and net_pnl < 0 and significant:
-        return "degraded"
-    return "healthy"
-
-
-def source_performance_status(*, count, win_rate, net_pnl, min_trades,
-                              degrade_win_rate, block_win_rate, block_net_pnl):
-    """Classify exact decision-time source aggregates without reading trade history."""
-    if count < int(min_trades):
-        return "insufficient", None
-    pvalue = None
-    try:
-        from src.analysis.strategy_scorer import _binomial_pvalue_two_sided
-
-        pvalue = _binomial_pvalue_two_sided(int(round(win_rate * count)), count, 0.5)
-    except Exception:
-        pass
-    return source_status_from_pvalue(
-        count=count, win_rate=win_rate, net_pnl=net_pnl, min_trades=min_trades,
-        degrade_win_rate=degrade_win_rate, block_win_rate=block_win_rate,
-        block_net_pnl=block_net_pnl, pvalue=pvalue,
-    ), pvalue
-
-
-def evaluate_source_policy(
-    trades: Iterable[Dict],
-    *,
-    source_label: str,
-    min_trades: int,
-    degrade_win_rate: float,
-    block_win_rate: float,
-    block_net_pnl: float,
-) -> Dict:
-    normalized = _normalize_source_label(source_label)
-    # ★ Tainted-trade fix: exclude trades flagged as artefacts of fixed
-    # bugs.  compute_trade_analytics also filters, but this filter
-    # bounds the source-label lookup too.
-    source_trades = [
-        trade for trade in (trades or [])
-        if _trade_source_label(trade) == normalized and not _is_trade_tainted(trade)
-    ]
-    analytics = compute_trade_analytics(source_trades, source_limit=8)
-    summary = analytics["summary"]
-    count = int(summary.get("count", 0) or 0)
-    win_rate = float(summary.get("win_rate", 0.0) or 0.0)
-    net_pnl = float(summary.get("net_pnl", 0.0) or 0.0)
-    metrics = {"count": count, "win_rate": win_rate, "net_pnl": net_pnl}
-
-    status, pvalue = source_performance_status(
-        **metrics, min_trades=min_trades, degrade_win_rate=degrade_win_rate,
-        block_win_rate=block_win_rate, block_net_pnl=block_net_pnl,
-    )
-    if status == "insufficient":
-        return {
-            "status": "insufficient",
-            "reason": f"Need {min_trades} closed {normalized} trades before policy activates",
-            "metrics": metrics,
-            "source": normalized,
-        }
-
-    metrics["win_rate_pvalue"] = round(pvalue, 4) if pvalue is not None else None
-    if status == "blocked":
-        return {
-            "status": "blocked",
-            "reason": (
-                f"Recent {normalized} trades are underperforming ({count} trades, "
-                f"win rate {win_rate:.0%}, net {net_pnl:.2f}, "
-                f"p={pvalue:.3f})" if pvalue is not None else
-                f"Recent {normalized} trades are underperforming ({count} trades, "
-                f"win rate {win_rate:.0%}, net {net_pnl:.2f})"
-            ),
-            "metrics": metrics,
-            "source": normalized,
-        }
-    if status == "degraded":
-        return {
-            "status": "degraded",
-            "reason": (
-                f"Recent {normalized} trades need caution ({count} trades, "
-                f"win rate {win_rate:.0%}, net {net_pnl:.2f}, "
-                f"p={pvalue:.3f})" if pvalue is not None else
-                f"Recent {normalized} trades need caution ({count} trades, "
-                f"win rate {win_rate:.0%}, net {net_pnl:.2f})"
-            ),
-            "metrics": metrics,
-            "source": normalized,
-        }
-    return {
-        "status": "healthy",
-        "reason": (
-            f"{normalized} healthy enough ({count} trades, "
-            f"win rate {win_rate:.0%}, net {net_pnl:.2f})"
-        ),
-        "metrics": metrics,
-        "source": normalized,
-    }
-
-
-def _evaluate_side_policy(
-    trades: Iterable[Dict],
-    *,
-    side_label: str,
-    min_trades: int,
-    degrade_win_rate: float,
-    block_win_rate: float,
-    block_net_pnl: float,
-) -> Dict:
-    """Side-agnostic implementation. ``evaluate_short_side_policy`` and
-    ``evaluate_long_side_policy`` are thin wrappers that pin ``side_label``.
-
-    The short/long-hardening machinery is now symmetric: previously only the
-    short side had a "recent N trades are losing -> block/degrade new entries"
-    gate, which combined with naturally long-leaning signal sources to push
-    the bot toward 88-90% long. Long hardening uses the same logic against
-    long history to break that asymmetry.
-    """
-    side_label = (side_label or "").strip().lower()
-    if side_label not in {"long", "short"}:
-        raise ValueError(f"side_label must be 'long' or 'short', got {side_label!r}")
-
-    analytics = compute_trade_analytics(trades, source_limit=8)
-    side_row = next((row for row in analytics["by_side"] if row["label"] == side_label), None)
-    if not side_row:
-        return {
-            "status": "insufficient",
-            "reason": f"No closed {side_label} trades yet",
-            "metrics": {"count": 0, "win_rate": 0.0, "net_pnl": 0.0},
-        }
-
-    count = int(side_row["count"])
-    win_rate = float(side_row["win_rate"])
-    net_pnl = float(side_row["net_pnl"])
-    if count < int(min_trades):
-        return {
-            "status": "insufficient",
-            "reason": f"Need {min_trades} closed {side_label}s before policy activates",
-            "metrics": {"count": count, "win_rate": win_rate, "net_pnl": net_pnl},
-        }
-    if win_rate < float(block_win_rate) and net_pnl <= float(block_net_pnl):
-        return {
-            "status": "blocked",
-            "reason": (
-                f"Recent {side_label}s are underperforming ({count} trades, "
-                f"win rate {win_rate:.0%}, net {net_pnl:.2f})"
-            ),
-            "metrics": {"count": count, "win_rate": win_rate, "net_pnl": net_pnl},
-        }
-    if win_rate < float(degrade_win_rate) and net_pnl < 0:
-        return {
-            "status": "degraded",
-            "reason": (
-                f"Recent {side_label}s need caution ({count} trades, "
-                f"win rate {win_rate:.0%}, net {net_pnl:.2f})"
-            ),
-            "metrics": {"count": count, "win_rate": win_rate, "net_pnl": net_pnl},
-        }
-    return {
-        "status": "healthy",
-        "reason": (
-            f"{side_label.capitalize()} side healthy enough ({count} trades, "
-            f"win rate {win_rate:.0%}, net {net_pnl:.2f})"
-        ),
-        "metrics": {"count": count, "win_rate": win_rate, "net_pnl": net_pnl},
-    }
-
-
-def evaluate_short_side_policy(
-    trades: Iterable[Dict],
-    *,
-    min_trades: int,
-    degrade_win_rate: float,
-    block_win_rate: float,
-    block_net_pnl: float,
-) -> Dict:
-    return _evaluate_side_policy(
-        trades,
-        side_label="short",
-        min_trades=min_trades,
-        degrade_win_rate=degrade_win_rate,
-        block_win_rate=block_win_rate,
-        block_net_pnl=block_net_pnl,
-    )
-
-
-def evaluate_long_side_policy(
-    trades: Iterable[Dict],
-    *,
-    min_trades: int,
-    degrade_win_rate: float,
-    block_win_rate: float,
-    block_net_pnl: float,
-) -> Dict:
-    return _evaluate_side_policy(
-        trades,
-        side_label="long",
-        min_trades=min_trades,
-        degrade_win_rate=degrade_win_rate,
-        block_win_rate=block_win_rate,
-        block_net_pnl=block_net_pnl,
-    )

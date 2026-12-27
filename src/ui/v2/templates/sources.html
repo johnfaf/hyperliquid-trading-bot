@@ -10,18 +10,19 @@
   {% include "partials/sources_summary.html" %}
 
   <section class="desk-panel" id="track-record">
-    <div class="desk-panel-heading"><div><h2>Track record</h2><p>From finished paper trades. The better a source does, the more its ideas count</p></div>
+    <div class="desk-panel-heading"><div><h2>Track record</h2><p>From finished paper trades. Money counts, not how often a source wins. 50% trust means no opinion yet</p></div>
       <a href="/trades?scope=all&amp;group=source&amp;days=30" class="desk-text-link">Trades by source {{ icon("arrow", 15) }}</a></div>
     {% if data.rows %}
     <div class="desk-table-scroll" tabindex="0" aria-label="Track record">
-      <table class="desk-table desk-parts"><thead><tr><th scope="col">Source</th><th scope="col">Finished trades</th><th scope="col">Won</th><th scope="col">Last 10 trades</th><th scope="col">Counts for</th><th scope="col">Is it right more often when it is surer?</th><th scope="col">State</th></tr></thead>
+      <table class="desk-table desk-parts"><thead><tr><th scope="col">Source</th><th scope="col">Finished trades</th><th scope="col">Won</th><th scope="col">Average per trade</th><th scope="col">Last 10 trades</th><th scope="col">Trust</th><th scope="col">Is it right more often when it is surer?</th><th scope="col">State</th></tr></thead>
         <tbody>{% for r in data.rows %}
           <tr><th scope="row">{{ r.name }}{% if r.which %}<small>{{ r.which }}</small>{% endif %}</th>
             <td>{{ r.completed_trades }}</td><td>{{ "{:.0%}".format(r.win_rate) if r.completed_trades else "" }}</td>
+            <td>{% if r.completed_trades %}{{ "{:+.2%}".format(r.avg_return) }}{% if r.completed_trades > 1 %}<small>Give or take {{ "{:.2%}".format(r.error) }}</small>{% endif %}{% endif %}</td>
             <td>{% if r.completed_trades %}<span class="{{ 'tone-text-bad' if r.recent_pnl < 0 else 'tone-text-good' }}">{{ money(r.recent_pnl, true) }}</span>{% endif %}</td>
             <td>{{ "{:.0%}".format(r.dynamic_weight) }}</td>
             <td>{% if r.source in helps %}{{ badge(*helps[r.source]) }}{% else %}No finished trade yet{% endif %}</td>
-            <td>{{ badge(*r.state) }}{% if r.calibration.quarantined %}<small><a class="desk-table-link" href="/calibration">Partly blocked</a></small>{% endif %}</td></tr>
+            <td>{{ badge(*r.state) }}</td></tr>
         {% endfor %}</tbody></table>
     </div>
     {% else %}<p class="desk-decision-empty">No source has had an idea yet.</p>{% endif %}

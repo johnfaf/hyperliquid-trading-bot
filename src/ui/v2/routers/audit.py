@@ -145,7 +145,8 @@ def _decision(decision_id):
         "entry": _number(row["entry_price"]), "stop": _number(row["proposed_sl_price"]),
         "target": _number(row["proposed_tp_price"]), "leverage": _number(row["proposed_leverage"]),
         "size": _number(row["proposed_size_usd"]), "hours": _number(policy.get("time_limit_hours")),
-        "gain": _number(expected.get("ev_bps")), "costs": _number(expected.get("cost_bps")), "chance": _number(expected.get("p_win")),
+        "costs": _number(expected.get("cost_bps")), "must_win": _number(expected.get("must_win")),
+        "by_chance": _number(expected.get("by_chance")),
         "steps": [{"at": _time(step["created_at"])[:19].replace("T", " "), "step": STEPS.get(step["stage"], _words(step["stage"])),
                    "result": _words(step["status"]), "reason": step["reason"] or ""} for step in steps],
     }

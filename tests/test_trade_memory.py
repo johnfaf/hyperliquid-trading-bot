@@ -18,7 +18,7 @@ def _memory(monkeypatch):
     return trade_memory_module.TradeMemory()
 
 
-def test_find_similar_returns_caution_for_zero_feature_vector(monkeypatch):
+def test_without_any_numbers_of_the_moment_the_memory_says_nothing(monkeypatch):
     memory = _memory(monkeypatch)
 
     result = memory.find_similar(
@@ -29,8 +29,7 @@ def test_find_similar_returns_caution_for_zero_feature_vector(monkeypatch):
         }
     )
 
-    assert result.recommendation == "caution"
-    assert result.reason == "No feature data available"
+    assert (result.recommendation, result.reason) == ("proceed", "No feature data available")
 
 
 def _record(memory, number, features, pnl):

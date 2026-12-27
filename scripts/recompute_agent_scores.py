@@ -103,22 +103,16 @@ def _load_closed_trades() -> List[Dict[str, Any]]:
 
     with db.get_connection(for_read=True) as conn:
         rows = conn.execute(
-            "SELECT coin, side, pnl, closed_at, metadata "
+            "SELECT coin, side, entry_price, size, leverage, pnl, closed_at, metadata "
             "FROM paper_trades WHERE status='closed' AND pnl IS NOT NULL "
             "ORDER BY closed_at ASC"
         ).fetchall()
-    out: List[Dict[str, Any]] = []
-    for row in rows:
-        out.append(
-            dict(row) if hasattr(row, "keys") else {
-                "coin": row[0], "side": row[1], "pnl": row[2],
-                "closed_at": row[3], "metadata": row[4],
-            }
-        )
-    return out
+    return [dict(row) for row in rows]
 
 
 def _group_clean_trades(trades: Iterable[Dict[str, Any]]) -> Dict[str, List[Dict]]:
+    from src.analysis.trade_analytics import trade_return
+
     grouped: Dict[str, List[Dict]] = defaultdict(list)
     for t in trades:
         meta = _parse_metadata(t.get("metadata"))
@@ -127,7 +121,7 @@ def _group_clean_trades(trades: Iterable[Dict[str, Any]]) -> Dict[str, List[Dict
         key = _source_key(meta, t)
         grouped[key].append({
             "pnl": float(t.get("pnl", 0.0) or 0.0),
-            "return_pct": float(meta.get("return_pct", 0.0) or 0.0),
+            "return_pct": trade_return(t) or 0.0,
             "coin": t.get("coin", ""),
             "side": t.get("side", ""),
             "confidence": float(meta.get("confidence", 0.0) or 0.0),

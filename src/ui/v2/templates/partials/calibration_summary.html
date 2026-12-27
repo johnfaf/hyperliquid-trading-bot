@@ -1,10 +1,10 @@
 {% set g = data.global if data else none %}
 <section id="calibration-summary" class="desk-kpis" aria-label="Confidence check"
-         data-renew="/calibration?fragment=summary" data-every="30" data-on="cycle,calibration">
+         data-renew="/calibration?fragment=summary" data-every="30" data-on="cycle">
   {% if g %}
-  <div><span>Average error</span><strong{% if g.ece is not none %} class="{{ 'tone-text-good' if g.ece < 0.1 else 'tone-text-bad' if g.ece >= g.thresholds.quarantine_ece }}"{% endif %}>{{ "{:.0f} points".format(100 * g.ece) if g.ece is not none else "Not known yet" }}</strong><small>Said 60% and won 50% is 10 points. Good is under 10</small></div>
+  <div><span>Average error</span><strong{% if g.ece is not none %} class="{{ 'tone-text-good' if g.ece < 0.1 else 'tone-text-bad' if g.ece >= 0.25 }}"{% endif %}>{{ "{:.0f} points".format(100 * g.ece) if g.ece is not none else "Not known yet" }}</strong><small>Said 60% and won 50% is 10 points. Good is under 10</small></div>
   <div><span>Finished trades</span><strong>{{ "{:.0f}".format(g.samples) }}</strong><small>Old ones count less and less</small></div>
   <div><span>Groups</span><strong>{{ g.n_sources }}</strong><small>By source, side and market phase</small></div>
-  <div><span>Blocked groups</span><strong{% if g.n_quarantined %} class="tone-text-bad"{% endif %}>{{ g.n_quarantined }}</strong><small>Wrong by {{ "{:.0f}".format(100 * g.thresholds.quarantine_ece) }} points or more over {{ g.thresholds.quarantine_min_samples }} trades</small></div>
+  <div><span>New groups</span><strong>{{ data.sources|selectattr("samples", "lt", g.min_outcomes)|list|length }}</strong><small>Fewer than {{ g.min_outcomes }} trades: no idea of theirs counts as more than 50% sure</small></div>
   {% else %}<div><span>Confidence check</span><strong>Not started</strong><small>This part of the bot does not run</small></div>{% endif %}
 </section>

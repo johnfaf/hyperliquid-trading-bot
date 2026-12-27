@@ -19,8 +19,8 @@ REF = "a"*64
 def receipt(**updates):
     return {
         "code":code_digest(),"paper_only":True,"status":"blocked",
-        "metrics":{"count":20,"win_rate":.10,"net_pnl":-40.,"win_rate_pvalue":.0004},
-        "settings":{"min_trades":6,"degrade_win_rate":.4,"block_win_rate":.25,"block_net_pnl":-25},
+        "metrics":{"count":40,"avg_return":-.012,"error":.003},
+        "settings":{"judge_after":30,"losing_t":2.},
         "signal":{"coin":"BTC","side":"long","price":100.,"confidence":.7,"source_gate":"clear"},
         "single_signal":True,"rotation_enabled":False,
         "book":{"total":1,"coin_count":1,"opposite_count":0,"same_copy":False,"copy_count":0,"copy_cap":5},
@@ -39,7 +39,10 @@ def test_replay_matches_exact_guard_and_leaves_unknown_downstream_inputs_unmeasu
     assert replay_guard(packet)=="blocked"
     basis,row = compare(candidate(),(CAPTURE,packet))
     assert basis=="off_dynamic_gates_unmeasured" and row["unchanged_gates"]=="unknown"
-    packet["metrics"]["win_rate_pvalue"] = None
+    # Only losses that are clear, and only over enough trades, stop copying.
+    assert replay_guard(receipt(metrics={**packet["metrics"],"error":.007}))=="healthy"
+    assert replay_guard(receipt(metrics={**packet["metrics"],"count":29}))=="insufficient"
+    packet["metrics"]["error"] = None
     assert compare(candidate(),(CAPTURE,packet))[0]=="invalid_capture"
 
 
@@ -66,7 +69,7 @@ def test_late_or_wrong_capture_and_guard_disagreement_cannot_promote():
 
 
 def test_existing_verified_paper_admission_is_shared_not_a_new_approval():
-    packet = receipt(status="insufficient",metrics={"count":1,"win_rate":0,"net_pnl":-1})
+    packet = receipt(status="insufficient",metrics={"count":1,"avg_return":-.01,"error":0.})
     status,row = compare(candidate(guard="allowed",unchanged_gates="passed"),(CAPTURE,packet))
     assert status=="verified_unchanged_admission" and row["unchanged_gates"]=="passed"
     packet["signal"]["source_gate"] = "source_blocklist"

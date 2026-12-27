@@ -29,7 +29,6 @@
         {{ row("Money used", money(paid) if paid) }}
         {{ row("Leverage", "{:g}×".format(trade.leverage) if trade.leverage) }}
         {{ row("Confidence", "{:.0%}".format(trade.confidence) if trade.confidence is not none else "") }}
-        {{ row("Expected gain after costs", "{:+.2f}%".format(entry.edge_bps / 100) if entry.get("edge_bps") is not none else "") }}
         {{ row("Expected costs", "{:.2f}%".format(entry.estimated_cost_bps / 100) if entry.get("estimated_cost_bps") is not none else "") }}
         {{ row("The coin's phase", words(trade.regime)) }}
         {{ row("Safety rules", words(trade.firewall)|capitalize) }}

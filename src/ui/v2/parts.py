@@ -82,10 +82,13 @@ def _copies(bot, facts):
     wallets = len(copied_wallets())
     if not wallets:
         return WAITING, "No wallet to copy now. Copies of what it did in the last 60 days must have paid, after our costs."
-    guard = copy.get_stats()["guardrail"]
-    text = f"Copies {many(wallets, 'wallet')}."
-    if guard["status"] in ("blocked", "paused", "trial"):
-        return LIMITED, f"{text} {guard['reason']}"
+    guard, text = copy.get_stats()["guardrail"], f"Copies {many(wallets, 'wallet')}."
+    if guard["status"] == "unknown":
+        return BROKEN, f"{text} But the results of its copies cannot be read, so nothing new opens."
+    if guard["status"] == "blocked":
+        found = guard["metrics"]
+        return LIMITED, (f"{text} Its last {found['count']} copies returned {found['avg_return']:+.2%} each, "
+                         "so only one small copy a day may still open.")
     return ON, text
 
 
@@ -183,7 +186,7 @@ def _track_record(bot, facts):
 def _calibration(bot, facts):
     if not facts["outcomes"]:
         return WAITING, "No finished paper trade to learn from yet."
-    return ON, f"Learned from {many(facts['outcomes'], 'finished trade')}. A source needs 30 before its confidence counts in full."
+    return ON, f"Learned from {many(facts['outcomes'], 'finished trade')}. It refuses nothing."
 
 
 def _memory(bot, facts):

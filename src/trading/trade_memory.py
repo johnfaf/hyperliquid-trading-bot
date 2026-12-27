@@ -36,7 +36,7 @@ class SimilarityResult:
     win_rate: float          # Win rate of similar trades
     avg_pnl: float           # Average PnL of similar trades
     avg_return: float        # Average return %
-    recommendation: str      # "proceed", "caution", "avoid"
+    recommendation: str      # "proceed" or "avoid"
     reason: str
     similarity_scores: List[float]
 
@@ -236,7 +236,7 @@ class TradeMemory:
                 if k in SIMILARITY_FEATURES and not isinstance(features.get(k), (int, float))
             )
             logger.warning(
-                "Trade memory received empty/zero feature vector; defaulting to caution. "
+                "Trade memory got no numbers of the market, so it cannot compare. "
                 "missing=%s present_nonnumeric=%s (caller should populate %s)",
                 missing[:6],
                 present_nonnumeric[:6],
@@ -244,13 +244,13 @@ class TradeMemory:
             )
             return SimilarityResult(
                 similar_trades=[], total_found=0, win_rate=0, avg_pnl=0,
-                avg_return=0, recommendation="caution",
+                avg_return=0, recommendation="proceed",
                 reason="No feature data available", similarity_scores=[],
             )
         if len(query_feature_keys) < MIN_FEATURE_OVERLAP:
             missing = sorted(set(SIMILARITY_FEATURES) - query_feature_keys)
             logger.warning(
-                "Trade memory received sparse feature vector (%d/%d usable); defaulting to caution. "
+                "Trade memory got too few numbers of the market (%d/%d usable), so it cannot compare. "
                 "have=%s missing=%s",
                 len(query_feature_keys),
                 len(SIMILARITY_FEATURES),
@@ -259,7 +259,7 @@ class TradeMemory:
             )
             return SimilarityResult(
                 similar_trades=[], total_found=0, win_rate=0, avg_pnl=0,
-                avg_return=0, recommendation="caution",
+                avg_return=0, recommendation="proceed",
                 reason="Insufficient feature data available", similarity_scores=[],
             )
 
@@ -281,16 +281,10 @@ class TradeMemory:
             with db.get_connection(for_read=True) as conn:
                 rows = conn.execute(query, params).fetchall()
         except Exception as e:
-            # MED-FIX MED-8: elevate to WARNING and return "caution" instead of
-            # "proceed" — a DB error here means historical loss patterns on this
-            # setup are invisible.  Proceeding silently bypasses the memory system
-            # entirely; "caution" passes control to the caller but flags the gap.
-            logger.warning(
-                "Trade memory query error (defaulting to caution -- loss patterns unavailable): %s", e
-            )
+            logger.warning("Trade memory cannot be read, so past losses do not count now: %s", e)
             return SimilarityResult(
                 similar_trades=[], total_found=0, win_rate=0, avg_pnl=0,
-                avg_return=0, recommendation="caution",
+                avg_return=0, recommendation="proceed",
                 reason=f"Query error: {e}", similarity_scores=[],
             )
 
@@ -418,7 +412,8 @@ class TradeMemory:
                                    avg_return: float, n_trades: int) -> Tuple[str, str]:
         """What similar trades suggest.  Money decides: few wins are fine when they pay for the losses.
 
-        "avoid" stops the trade, so it needs at least ten of them; a few unlucky ones only call for caution.
+        "avoid" stops the trade, so it needs at least ten of them.  In a test on the prices since 2020 the trades it
+        stopped did 0.05% worse than the others; trades with mixed results before did not: docs/entry-rules.md.
         """
         if n_trades < 3:
             return "proceed", f"Only {n_trades} similar trades found — insufficient data"
@@ -426,5 +421,5 @@ class TradeMemory:
         if avg_pnl > 0:
             return "proceed", f"Similar setups made money {found}"
         if win_rate >= 0.35 or n_trades < 10:
-            return "caution", f"Similar setups have mixed results {found}"
+            return "proceed", f"Similar setups have mixed results {found}"
         return "avoid", f"Similar setups mostly lost money {found}"

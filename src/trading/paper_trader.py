@@ -23,7 +23,7 @@ import config
 from src.core import clock_provider
 from src.core.coin_names import exchange_coin, strategy_coins
 from src.analysis.regime_detector import own_trend
-from src.analysis.trade_analytics import may_try_again
+from src.analysis.trade_analytics import ONE_TRY_SIZE, may_try_again, trade_return
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
@@ -37,7 +37,7 @@ from src.analysis.features import FeatureEngine
 from src.signals.kelly_sizing import KellySizer
 from src.trading.trade_memory import TradeMemory
 from src.trading.portfolio_rotation import PortfolioRotationManager
-from src.trading.paper_risk import PaperEntryBlocked, size_for_planned_stop
+from src.trading.paper_risk import PaperEntryBlocked, paper_fill, size_for_planned_stop, slippage_cost
 from threading import Lock
 from src.trading.trade_decision_memory import entry_memory
 from src.signals.calibration import (
@@ -46,7 +46,7 @@ from src.signals.calibration import (
 )
 from src.signals.llm_filter import LLMFilter
 from src.signals.risk_policy import RiskPolicyEngine
-import random
+from src.signals.trade_costs import half_spread
 
 logger = logging.getLogger(__name__)
 
@@ -222,7 +222,6 @@ class PaperTrader:
             "features": sig.get("features", {}) or {},
             "atr_pct": sig.get("atr_pct"),
             "volatility": sig.get("volatility"),
-            "expected_return": sig.get("expected_return"),
             "decision_attribution": {
                 "source": sig.get("source"),
                 "source_key": sig.get("source_key"),
@@ -549,151 +548,12 @@ class PaperTrader:
                 pass
         return 0.02
 
-    @staticmethod
-    def _signal_expected_cost_bps() -> float:
-        fee_bps = float(getattr(config, "PAPER_TRADING_TAKER_FEE_BPS", 2.5) or 2.5) * 2.0
-        slippage_bps = float(
-            getattr(
-                config,
-                "TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS",
-                getattr(config, "PAPER_TRADING_SLIPPAGE_MAX_BPS", 5.0),
-            )
-            or 0.0
-        ) * 2.0
-        return max(0.0, fee_bps + slippage_bps)
-
-    @staticmethod
-    def _coerce_expected_return_bps(value: object) -> float:
-        try:
-            expected = float(value or 0.0)
-        except (TypeError, ValueError):
-            return 0.0
-        if abs(expected) <= 1.0:
-            return expected * 10_000.0
-        return expected
-
-    @staticmethod
-    def _firewall_ev(trade_signal: TradeSignal):
-        """Return (ev_bps, cost_bps) from the firewall EV gate, or None.
-
-        The firewall's expected-value gate runs in the prescreen BEFORE
-        this quality gate and attaches its breakdown to
-        ``signal.context["ev_breakdown"]``. That EV uses real TP/SL
-        R-multiples + the calibrated p_win -- a principled number. The
-        legacy confidence proxy below structurally collapses to ~0bps
-        whenever calibration is in cold-start (confidence pinned at the
-        0.50 prior), which silently vetoed every regime-aligned signal
-        the firewall EV gate had already accepted. Single source of EV
-        truth.
-        """
-        ctx = getattr(trade_signal, "context", None)
-        if not isinstance(ctx, dict):
-            return None
-        ev = ctx.get("ev_breakdown")
-        if not isinstance(ev, dict):
-            return None
-        try:
-            return float(ev.get("ev_bps")), float(ev.get("cost_bps", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            return None
-
-    def _estimate_signal_edge_bps(self, trade_signal: TradeSignal, sig: Dict) -> float:
-        context = dict(getattr(trade_signal, "context", {}) or {})
-        # Prefer the firewall EV gate's already-computed expected value.
-        if bool(getattr(config, "TRADE_QUALITY_USE_FIREWALL_EV", True)):
-            fw = self._firewall_ev(trade_signal)
-            if fw is not None:
-                ev_bps, ev_cost = fw
-                # ev_bps is net of cost; the quality gate compares edge
-                # against minimum = cost * mult, so add cost back to a
-                # gross edge to keep that comparison meaningful.
-                edge_bps = ev_bps + ev_cost
-                if sig.get("volume_confirmed"):
-                    edge_bps += 5.0
-                if sig.get("options_flow_aligned"):
-                    edge_bps += 5.0
-                return round(edge_bps, 4)
-        expected_return = (
-            sig.get("expected_return")
-            or context.get("expected_return")
-            or (sig.get("risk_policy") or {}).get("expected_return")
-        )
-        edge_bps = self._coerce_expected_return_bps(expected_return)
-        if edge_bps <= 0:
-            # Confidence-only fallback: 60% confidence ~= 20 bps, 75% ~= 50 bps.
-            edge_bps = max(0.0, float(trade_signal.confidence or 0.0) - 0.50) * 200.0
-        if sig.get("volume_confirmed"):
-            edge_bps += 5.0
-        if sig.get("options_flow_aligned"):
-            edge_bps += 5.0
-        features = dict(sig.get("features") or {})
-        try:
-            feature_score = float(features.get("overall_score", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            feature_score = 0.0
-        side = str(sig.get("side", "") or "").lower()
-        if side == "long" and feature_score > 0:
-            edge_bps += min(feature_score * 10.0, 10.0)
-        elif side == "short" and feature_score < 0:
-            edge_bps += min(abs(feature_score) * 10.0, 10.0)
-        elif side == "short" and feature_score > 0:
-            edge_bps -= min(feature_score * 15.0, 20.0)
-        return round(edge_bps, 4)
-
-    def _passes_trade_quality_gate(self, trade_signal: TradeSignal, sig: Dict) -> tuple[bool, Dict[str, object]]:
-        cost_bps = self._signal_expected_cost_bps()
-        edge_bps = self._estimate_signal_edge_bps(trade_signal, sig)
-        minimum_edge_bps = cost_bps * float(
-            getattr(config, "TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE", 1.5) or 1.5
-        )
-        side = str(sig.get("side", "") or "").lower()
-        confidence = float(trade_signal.confidence or 0.0)
-        # A solidly-positive firewall EV is stronger evidence than a
-        # volume tick -- treat it as confirmation so cold-start (conf
-        # pinned at 0.50) doesn't deadlock every regime-aligned short.
-        firewall_ev_ok = False
-        if bool(getattr(config, "TRADE_QUALITY_USE_FIREWALL_EV", True)):
-            fw = self._firewall_ev(trade_signal)
-            if fw is not None and fw[0] > 0.0:
-                firewall_ev_ok = True
-        if (
-            bool(getattr(config, "TRADE_QUALITY_STRONG_SHORT_CONFIRMATION", True))
-            and side == "short"
-            and confidence < float(getattr(config, "TRADE_QUALITY_SHORT_MIN_CONFIDENCE", 0.55) or 0.55)
-            and not (
-                sig.get("volume_confirmed")
-                or sig.get("options_flow_aligned")
-                or firewall_ev_ok
-            )
-        ):
-            return False, {
-                "reason": "short_lacks_confirmation",
-                "edge_bps": edge_bps,
-                "cost_bps": cost_bps,
-                "minimum_edge_bps": minimum_edge_bps,
-            }
-        if bool(getattr(config, "TRADE_QUALITY_FEE_EV_GATE_ENABLED", True)) and edge_bps < minimum_edge_bps:
-            return False, {
-                "reason": "edge_below_cost",
-                "edge_bps": edge_bps,
-                "cost_bps": cost_bps,
-                "minimum_edge_bps": minimum_edge_bps,
-            }
-        return True, {
-            "reason": "passed",
-            "edge_bps": edge_bps,
-            "cost_bps": cost_bps,
-            "minimum_edge_bps": minimum_edge_bps,
-        }
-
     def _final_executable_score(
         self,
         trade_signal: TradeSignal,
         sig: Dict,
         regime_data: Optional[Dict] = None,
     ) -> float:
-        edge_bps = self._estimate_signal_edge_bps(trade_signal, sig)
-        cost_bps = max(self._signal_expected_cost_bps(), 1.0)
         confidence = float(trade_signal.confidence or 0.0)
         source_accuracy = float(getattr(trade_signal, "source_accuracy", 0.0) or 0.0)
         rotation_score = self.rotation_manager.candidate_score(trade_signal, regime_data=regime_data)
@@ -705,12 +565,10 @@ class PaperTrader:
         side_penalty = 0.0
         if str(sig.get("side", "") or "").lower() == "short" and confirmation_bonus <= 0:
             side_penalty = 0.05
-        ev_score = min(max(edge_bps / (cost_bps * 3.0), 0.0), 1.0)
         return round(
             confidence * 0.40
             + rotation_score * 0.25
             + source_accuracy * 0.15
-            + ev_score * 0.15
             + confirmation_bonus
             - side_penalty,
             6,
@@ -809,7 +667,7 @@ class PaperTrader:
         raw_signals = []
         _drop_counts = {"existing_position": 0, "no_signal": 0,
                         "schema_error": 0, "firewall": 0, "memory": 0,
-                        "llm_filter": 0, "ev_gate": 0, "execution_cap": 0,
+                        "llm_filter": 0, "execution_cap": 0,
                         "missing_asset": 0, "other_error": 0}
         for strategy, ref in evaluations:
             try:
@@ -1034,10 +892,8 @@ class PaperTrader:
                                 decision_id,
                                 exc,
                             )
-                        # Persist the firewall's EV math so the why-enter
-                        # dashboard can show the post-cost edge calc that
-                        # drove this decision (the firewall ran in
-                        # dry_run, so its own journal write was skipped).
+                        # The firewall ran in dry_run and stored nothing, so
+                        # the numbers of its cost check are stored here.
                         ev_ctx = None
                         try:
                             ctx = getattr(trade_signal, "context", None)
@@ -1072,8 +928,7 @@ class PaperTrader:
                         )
                         continue
 
-                # What this source's confidence has been worth so far, for the journal.  The firewall uses it to judge
-                # whether the trade pays and quarantines a source whose confidence means nothing.
+                # How often ideas this sure have really won so far, for the pages that show it.
                 decision_id = self._decision_id_for_signal(trade_signal, sig)
                 if self.calibration and decision_id:
                     try:
@@ -1090,7 +945,7 @@ class PaperTrader:
                         logger.debug("calibrated_confidence snapshot update failed for %s: %s", decision_id, exc)
 
                 # Trade memory lookup — check similar past trades
-                memory_result = None
+                memory_result, one_try = None, False
                 if self.trade_memory:
                     try:
                         memory_result = self.trade_memory.find_similar(
@@ -1099,11 +954,9 @@ class PaperTrader:
                             side=sig["side"],
                             top_k=20,
                         )
-                        if memory_result.recommendation == "avoid" and may_try_again(
-                            db, coin=sig["coin"], side=sig["side"],
-                        ):
-                            memory_result.recommendation = "caution"
-                        if memory_result.recommendation == "avoid":
+                        lost_before = memory_result.recommendation == "avoid"
+                        one_try = lost_before and may_try_again(db, coin=sig["coin"], side=sig["side"])
+                        if lost_before and not one_try:
                             _drop_counts["memory"] += 1
                             logger.info(f"Memory BLOCKED {sig['side']} {sig['coin']}: {memory_result.reason}")
                             self._journal_signal_final(
@@ -1115,16 +968,9 @@ class PaperTrader:
                                 metadata=memory_result.to_dict() if hasattr(memory_result, "to_dict") else {},
                             )
                             continue
-                        elif memory_result.recommendation == "caution":
-                            trade_signal.confidence *= 0.8
-                            logger.debug(f"Memory caution for {sig['coin']}: {memory_result.reason}")
-                            self._journal_signal_stage(
-                                trade_signal,
-                                sig,
-                                stage="trade_memory",
-                                status="caution",
-                                reason=memory_result.reason,
-                            )
+                        if one_try:
+                            self._journal_signal_stage(trade_signal, sig, stage="trade_memory", status="one small try",
+                                                       reason=memory_result.reason)
                     except Exception as e:
                         logger.debug(f"Trade memory error: {e}")
                         memory_result = None
@@ -1185,35 +1031,12 @@ class PaperTrader:
                                 )
                     except Exception as e:
                         logger.debug(f"Dynamic sizing error: {e}")
+                if one_try:
+                    trade_signal.position_pct *= ONE_TRY_SIZE
 
                 sig["confidence"] = trade_signal.confidence
                 sig["source_accuracy"] = trade_signal.source_accuracy
                 sig["regime"] = trade_signal.regime
-                quality_ok, quality_meta = self._passes_trade_quality_gate(trade_signal, sig)
-                if isinstance(trade_signal.context, dict):
-                    trade_signal.context["trade_quality"] = dict(quality_meta)
-                sig["trade_quality"] = dict(quality_meta)
-                if not quality_ok:
-                    _drop_counts["ev_gate"] += 1
-                    logger.info(
-                        "Trade-quality gate rejected %s %s: %s "
-                        "(edge %.1fbps, cost %.1fbps, min %.1fbps)",
-                        sig["side"],
-                        sig["coin"],
-                        quality_meta.get("reason", "unknown"),
-                        float(quality_meta.get("edge_bps", 0.0) or 0.0),
-                        float(quality_meta.get("cost_bps", 0.0) or 0.0),
-                        float(quality_meta.get("minimum_edge_bps", 0.0) or 0.0),
-                    )
-                    self._journal_signal_final(
-                        trade_signal,
-                        sig,
-                        final_status="ev_rejected",
-                        stage="trade_quality",
-                        reason=str(quality_meta.get("reason", "unknown")),
-                        metadata=dict(quality_meta),
-                    )
-                    continue
                 sig["quality_score"] = self._final_executable_score(
                     trade_signal,
                     sig,
@@ -1224,7 +1047,7 @@ class PaperTrader:
                     sig,
                     stage="candidate_pool",
                     status="eligible",
-                    metadata={"quality_score": sig["quality_score"], "trade_quality": dict(quality_meta)},
+                    metadata={"quality_score": sig["quality_score"]},
                 )
                 rotation_candidates.append({
                     "trade_signal": trade_signal,
@@ -1783,35 +1606,7 @@ class PaperTrader:
             lev = 1.0
         return float(max(1.0, lev))
 
-    @staticmethod
-    def _apply_slippage(price: float, side: str, is_entry: bool = True) -> float:
-        """
-        Simulate realistic slippage for paper trading.
-
-        Real market orders experience slippage from:
-        - Spread crossing (taker fee already modeled elsewhere)
-        - Orderbook depth (larger orders move price more)
-        - Latency (price moves between signal and fill)
-
-        Slippage range is configurable via PAPER_TRADING_SLIPPAGE_MIN/MAX_BPS.
-        Entry longs get a higher price, entry shorts get a lower price.
-        Exit is the reverse.
-        """
-        lo = max(config.PAPER_TRADING_SLIPPAGE_MIN_BPS, 0.0)
-        hi = max(config.PAPER_TRADING_SLIPPAGE_MAX_BPS, lo)
-        slippage_bps = random.uniform(lo, hi)
-        slippage_pct = slippage_bps / 10_000
-
-        if is_entry:
-            # Entry: you pay more (long) or receive less (short)
-            if side == "long":
-                return price * (1 + slippage_pct)
-            return price * (1 - slippage_pct)
-
-        # Exit: you receive less (closing long) or pay more (closing short)
-        if side == "long":
-            return price * (1 - slippage_pct)
-        return price * (1 + slippage_pct)
+    _apply_slippage = staticmethod(paper_fill)
 
     @staticmethod
     def _fee_rate_for_role(role: str) -> float:
@@ -1820,21 +1615,11 @@ class PaperTrader:
             return max(config.PAPER_TRADING_MAKER_FEE_BPS, 0.0) / 10_000
         return max(config.PAPER_TRADING_TAKER_FEE_BPS, 0.0) / 10_000
 
-    @staticmethod
-    def _slippage_cost(
-        side: str, intended_price: float, filled_price: float, size: float, leverage: float, *, is_entry: bool = True,
-    ) -> float:
-        """Positive number = adverse slippage cost in USD notional PnL terms."""
-        if intended_price <= 0 or filled_price <= 0 or size <= 0 or leverage <= 0:
-            return 0.0
-        direction = 1.0 if (side == "long") == is_entry else -1.0
-        return max((filled_price - intended_price) * direction * size * leverage, 0.0)
-
     def _execute_paper_trade(self, account: Dict, strategy: Dict, signal: Dict) -> Optional[Dict]:
         """Execute a paper trade and record it (with slippage simulation)."""
         try:
-            # Apply entry slippage — paper trades should reflect realistic fills
-            slipped_price = self._apply_slippage(signal["price"], signal["side"], is_entry=True)
+            spread = half_spread(signal["coin"])
+            slipped_price = self._apply_slippage(signal["price"], signal["side"], is_entry=True, half_spread=spread)
             logger.debug(f"Slippage: {signal['coin']} entry {signal['price']:.2f} -> {slipped_price:.2f} "
                         f"({signal['side']})")
 
@@ -1850,7 +1635,7 @@ class PaperTrader:
                 coin=signal["coin"],
                 balance=account["balance"], side=signal["side"], entry=slipped_price,
                 stop=signal["stop_loss"], size=signal["size"], leverage=signal["leverage"],
-                execution_role=role,
+                execution_role=role, half_spread=spread,
             )
             trade_id = db.open_paper_trade(
                 strategy_id=strategy.get("id"),
@@ -1877,7 +1662,7 @@ class PaperTrader:
                     "taker_fee_bps": config.PAPER_TRADING_TAKER_FEE_BPS,
                     "intended_entry_price": signal["price"],
                     "initial_stop_loss": signal["stop_loss"],
-                    "entry_slipped_price": slipped_price,
+                    "entry_slipped_price": slipped_price, "half_spread": spread,
                     "features": signal.get("features", {}),
                     "risk_policy": signal.get("risk_policy", {}),
                     "source_accuracy": signal.get("source_accuracy", 0),
@@ -1935,7 +1720,7 @@ class PaperTrader:
                     "taker_fee_bps": config.PAPER_TRADING_TAKER_FEE_BPS,
                     "intended_entry_price": signal["price"],
                     "initial_stop_loss": signal["stop_loss"],
-                    "entry_slipped_price": slipped_price,
+                    "entry_slipped_price": slipped_price, "half_spread": spread,
                     "features": signal.get("features", {}),
                     "risk_policy": signal.get("risk_policy", {}),
                     "source_accuracy": signal.get("source_accuracy", 0),
@@ -1967,7 +1752,8 @@ class PaperTrader:
         except Exception:
             trade_meta = {}
 
-        slipped_exit = self._apply_slippage(current_price, trade["side"], is_entry=False)
+        slipped_exit = self._apply_slippage(current_price, trade["side"], is_entry=False,
+                                            half_spread=trade_meta.get("half_spread") or 0.0)
         gross_pnl = self._calculate_pnl(trade, slipped_exit)
         execution_role = trade_meta.get("execution_role", config.PAPER_TRADING_DEFAULT_EXECUTION_ROLE)
         fee_key = "maker_fee_bps" if execution_role == "maker" else "taker_fee_bps"
@@ -1986,14 +1772,14 @@ class PaperTrader:
         pnl = round(gross_pnl - total_fees - funding_accrued, 2)
 
         intended_entry = float(trade_meta.get("intended_entry_price", trade.get("entry_price", 0)) or trade.get("entry_price", 0) or 0)
-        entry_slippage_cost = self._slippage_cost(
+        entry_slippage_cost = slippage_cost(
             trade.get("side", ""),
             intended_entry,
             float(trade.get("entry_price", 0) or 0),
             float(trade.get("size", 0) or 0),
             float(trade.get("leverage", 1) or 1),
         )
-        exit_slippage_cost = self._slippage_cost(
+        exit_slippage_cost = slippage_cost(
             trade.get("side", ""),
             float(current_price or 0),
             slipped_exit,
@@ -2096,10 +1882,7 @@ class PaperTrader:
         strategy_type = source_ctx["strategy_type"]
         source_key = source_ctx["source_key"]
         signal_id = trade_meta.get("signal_id", "")
-        return_pct = pnl / max(
-            trade["entry_price"] * max(trade["size"], 1e-8) * max(trade.get("leverage", 1), 1),
-            1e-8,
-        )
+        return_pct = trade_return({**trade, "pnl": pnl}) or 0.0
 
         if self.agent_scorer:
             try:

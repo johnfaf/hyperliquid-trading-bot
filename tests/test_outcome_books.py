@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import config
 from src.core.cycles.trading_cycle import _process_closed_trades
 from src.data import database as db
 from src.signals.agent_scoring import AgentScorer
@@ -19,7 +18,6 @@ def trader(monkeypatch):
     db.init_db()
     db.init_paper_account(10_000.0)
     monkeypatch.setattr("src.trading.paper_trader.hl.get_all_mids", lambda: {"BTC": 100.0})
-    monkeypatch.setattr(config, "TRADE_QUALITY_FEE_EV_GATE_ENABLED", False)
     paper = PaperTrader(
         agent_scorer=AgentScorer(), kelly_sizer=KellySizer(),
         shadow_tracker=SimpleNamespace(rows=[], record_trade=lambda row: paper.shadow_tracker.rows.append(row)),

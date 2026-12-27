@@ -133,8 +133,8 @@ thresholds, regime, cash and relevant book counts, not wallet addresses,
 trading keys, or raw settings dumps. The writer is best-effort, and does
 not run any additional external reads or make execution decisions.
 
-The replay checks the global source guard with the same thresholds and a
-reconstructed significance test. It requires agreement with the actual
+The replay checks the global source guard with the same rule for past
+results that the bot uses (`money_verdict`). It requires agreement with the actual
 guard result, exact code and candidate binding, and capture before price
 selection. Without that agreement, the tape slot remains unmeasured.
 Only this global guard changes between arms. The replay can prove that a

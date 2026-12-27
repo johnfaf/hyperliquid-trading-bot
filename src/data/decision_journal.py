@@ -413,9 +413,7 @@ def _decision_reason_metadata(
             "entry_price": _float(getattr(signal, "entry_price", raw.get("price")), None),
             "risk_policy": context.get("risk_policy") or raw.get("risk_policy") or {},
         },
-        # EV math from the firewall's expected-value gate, when present.
-        # Lets the why-enter dashboard show the post-cost edge calc that
-        # actually drove the accept/reject without re-deriving it.
+        # The numbers of the firewall's cost check, for the decision page.
         "ev_breakdown": context.get("ev_breakdown") or raw.get("ev_breakdown") or {},
     }
 
@@ -603,12 +601,9 @@ def update_calibrated_confidence(decision_id: str, value: float) -> bool:
 
 
 def update_decision_ev_breakdown(decision_id: str, ev_breakdown: Dict[str, Any]) -> bool:
-    """Merge the firewall's EV math into the snapshot metadata.
+    """Add the numbers of the firewall's cost check to the snapshot.
 
-    The snapshot is recorded at signal-generation time, before the
-    firewall's EV gate runs. Without this, the why-enter dashboard
-    can't show the post-cost edge calculation that actually drove the
-    accept/reject. Called from paper_trader after the firewall prescreen.
+    The snapshot is stored when the idea comes up, before that check runs.
     """
     if not _enabled() or not decision_id or not isinstance(ev_breakdown, dict):
         return False

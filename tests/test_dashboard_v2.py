@@ -593,13 +593,13 @@ def test_sources_endpoint_aggregates_calibration(monkeypatch, tmp_path, operator
         cal.record("strategy:m", 0.7, False, side="short", regime="trend")
 
     class _Scorer:
+        judge_after = 30
+
         def get_scorecard(self):
             return [{
-                "source_key": "strategy:m",
-                "rank": 1, "status": "active",
+                "source_key": "strategy:m", "status": "active",
                 "completed_trades": 40, "win_rate": 0.5,
-                "weighted_accuracy": 0.5, "dynamic_weight": 0.5,
-                "sharpe": 0.0, "avg_return": 0.0,
+                "dynamic_weight": 0.5, "avg_return": 0.0, "error": 0.001,
                 "recent_pnl": 0.0, "total_pnl": 0.0,
                 "last_trade_at": None,
             }]
@@ -657,51 +657,6 @@ def test_runtime_readiness_expires(monkeypatch, app):
         "ready": True, "live_ready": True,
     }))
     assert TestClient(app).get("/api/ready").status_code == 503
-
-
-def test_clear_quarantine_requires_audit_reason(client):
-    r = client.post(
-        "/api/sources/clear_quarantine",
-        data={"key": "strategy:m|long|trend", "audit_reason": "x"},
-    )
-    assert r.status_code == 400
-    assert r.json()["error"] == "audit_reason_required"
-
-
-def test_clear_quarantine_requires_calibration(client):
-    v2_state.reset_components()
-    r = client.post(
-        "/api/sources/clear_quarantine",
-        data={"key": "strategy:m|long|trend", "audit_reason": "post-incident review"},
-    )
-    assert r.status_code == 503
-    assert r.json()["error"] == "calibration_unavailable"
-
-
-def test_clear_quarantine_drops_records(monkeypatch, tmp_path, operator_session):
-    monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
-    v2_state.reset_components()
-    cal = CalibrationTracker(
-        db_path=str(tmp_path / "cal.db"),
-        quarantine_min_samples=15,
-        quarantine_ece=0.20,
-    )
-    for _ in range(30):
-        cal.record("strategy:m", 0.9, False, side="long", regime="trend")
-    v2_state.set_components(calibration=cal)
-    app = create_app()
-    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
-    operator_session(client)
-    r = client.post(
-        "/api/sources/clear_quarantine",
-        data={"key": "strategy:m|long|trend", "audit_reason": "data quality fix"},
-    )
-    assert r.status_code == 200
-    body = r.json()
-    assert body["ok"] is True
-    assert body["result"]["cleared"] is True
-    # Source no longer tracked after clear.
-    assert cal._source_total("strategy:m|long|trend") == 0
 
 
 def test_recent_events_endpoint_replays_published_events(client):

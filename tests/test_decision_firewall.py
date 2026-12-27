@@ -35,6 +35,7 @@ class MockSignal:
         self.position_pct = position_pct
         self.strategy_type = strategy_type
         self.source_accuracy = source_accuracy
+        self.regime = ""
         self.regime_size_modifier = 1.0
         self.source = "test"
         self.context = dict(context or {})
@@ -51,15 +52,11 @@ class _FakeScorer:
         return {
             "source_key": source_key,
             "status": "active",
-            "rank": 1,
             "blocked": False,
             "max_signals_per_day": 0,
             "size_multiplier": 1.0,
-            "min_confidence": 0.0,
-            "dynamic_weight": 0.6,
-            "weighted_accuracy": 0.6,
-            "completed_trades": 10,
-            "recent_pnl": 0.0,
+            "completed_trades": 40,
+            "avg_return": 0.001,
             **self._policy,
         }
 
@@ -223,7 +220,7 @@ def _msg_guard_fw(**extra):
 def test_a_clear_lean_of_options_traders_may_go_against_the_trend(side, phase, conviction, allowed):
     signal = MockSignal(side_val=side, confidence=conviction, strategy_type="options")
     signal.source = "options_flow"
-    ok, reason = _msg_guard_fw()._apply_market_side_guard(signal, side, regime_data=_own(phase))
+    ok, reason = _msg_guard_fw()._apply_market_side_guard(signal, regime_data=_own(phase))
     assert ok is allowed, reason
     if allowed:
         assert signal.context["market_side_alignment"]["source"] == "options_flow"
@@ -602,7 +599,7 @@ def test_firewall_rejects_paused_source_policy(mock_db):
 
     fw = DecisionFirewall(
         {
-            "agent_scorer": _FakeScorer({"status": "paused", "blocked": True}),
+            "agent_scorer": _FakeScorer({"status": "paused", "blocked": True, "avg_return": -0.0123}),
             "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
@@ -613,13 +610,13 @@ def test_firewall_rejects_paused_source_policy(mock_db):
     passed, reason = fw.validate(signal)
 
     assert passed is False
-    assert "allocator paused" in reason.lower()
+    assert reason == "Source allocator paused strategy:momentum: its last 40 trades returned -1.23% each on average"
     assert fw.get_stats()["rejected_source_policy"] == 1
 
 
 @patch("src.signals.decision_firewall.db")
-def test_firewall_derisks_degraded_sources_and_uses_policy_cap(mock_db):
-    """Degraded sources should trade smaller and respect the tighter policy cap."""
+def test_a_new_source_trades_smaller_and_less_often(mock_db):
+    """The scorer says how much; its number of trades a day counts when it is the lower one."""
     mock_db.get_open_paper_trades.return_value = []
     mock_db.get_paper_account.return_value = {"balance": 10000}
     mock_db.audit_log = MagicMock()
@@ -630,14 +627,7 @@ def test_firewall_derisks_degraded_sources_and_uses_policy_cap(mock_db):
         {
             "max_signals_per_source_per_day": 2,
             "agent_scorer": _FakeScorer(
-                {
-                    "status": "degraded",
-                    "max_signals_per_day": 1,
-                    "size_multiplier": 0.5,
-                    "min_confidence": 0.55,
-                    "dynamic_weight": 0.18,
-                    "recent_pnl": -25.0,
-                }
+                {"status": "warmup", "max_signals_per_day": 1, "size_multiplier": 0.5, "completed_trades": 3}
             ),
             "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
@@ -748,292 +738,6 @@ def test_firewall_derisks_on_upcoming_event_window(mock_db):
     assert passed is True
     assert reason == "approved"
     assert signal.confidence == 0.8
-    assert signal.size == 0.1
-    assert signal.position_pct == 0.05
-
-
-@patch("src.signals.decision_firewall.db")
-def test_firewall_blocks_shorts_when_recent_shorts_are_bad(mock_db):
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 10000}
-    mock_db.get_paper_trade_history.return_value = [
-        {"side": "short", "pnl": -0.7, "metadata": "{}"},
-        {"side": "short", "pnl": -0.4, "metadata": "{}"},
-        {"side": "short", "pnl": -0.2, "metadata": "{}"},
-        {"side": "short", "pnl": 0.1, "metadata": "{}"},
-    ]
-    mock_db.audit_log = MagicMock()
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    fw = DecisionFirewall(
-        {
-            "short_hardening_enabled": True,
-            "short_hardening_min_closed_trades": 4,
-            "short_hardening_block_win_rate": 0.35,
-            "short_hardening_block_net_pnl": -1.0,
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-        }
-    )
-    signal = MockSignal(side_val="short", confidence=0.8)
-
-    passed, reason = fw.validate(signal)
-
-    assert passed is False
-    assert "underperforming" in reason.lower()
-    assert fw.get_stats()["rejected_side_policy"] == 1
-
-
-@patch("src.signals.decision_firewall.db")
-def test_firewall_blocks_longs_when_recent_longs_are_bad(mock_db):
-    """Mirror of the short-hardening blocking test. Without long_hardening,
-    the bot was running 88-90% long because losing longs faced no equivalent
-    gate. With this gate, a streak of losing longs blocks new long entries
-    the same way losing shorts have always blocked new shorts.
-    """
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 10000}
-    mock_db.get_paper_trade_history.return_value = [
-        {"side": "long", "pnl": -0.7, "metadata": "{}"},
-        {"side": "long", "pnl": -0.4, "metadata": "{}"},
-        {"side": "long", "pnl": -0.2, "metadata": "{}"},
-        {"side": "long", "pnl": 0.1, "metadata": "{}"},
-    ]
-    mock_db.audit_log = MagicMock()
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    fw = DecisionFirewall(
-        {
-            "long_hardening_enabled": True,
-            "long_hardening_min_closed_trades": 4,
-            "long_hardening_block_win_rate": 0.35,
-            "long_hardening_block_net_pnl": -1.0,
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-        }
-    )
-    signal = MockSignal(side_val="long", confidence=0.8)
-
-    passed, reason = fw.validate(signal)
-
-    assert passed is False
-    assert "underperforming" in reason.lower()
-    assert fw.get_stats()["rejected_side_policy"] == 1
-
-
-@patch("src.signals.decision_firewall.db")
-def test_firewall_long_hardening_can_be_disabled(mock_db):
-    """Disabling long_hardening must not also disable short_hardening — and
-    a healthy long signal must pass through cleanly when the gate is off."""
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 10000}
-    mock_db.get_paper_trade_history.return_value = [
-        {"side": "long", "pnl": -0.7, "metadata": "{}"},
-        {"side": "long", "pnl": -0.4, "metadata": "{}"},
-        {"side": "long", "pnl": -0.2, "metadata": "{}"},
-        {"side": "long", "pnl": 0.1, "metadata": "{}"},
-    ]
-    mock_db.audit_log = MagicMock()
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    fw = DecisionFirewall(
-        {
-            "long_hardening_enabled": False,
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-        }
-    )
-    signal = MockSignal(side_val="long", confidence=0.8)
-    passed, _ = fw.validate(signal)
-    assert passed is True
-
-
-@patch("src.signals.decision_firewall.db")
-def test_firewall_long_hardening_degrades_size_when_recent_longs_are_marginal(mock_db):
-    """Marginal-but-not-blocked recent longs should reduce size+confidence,
-    mirroring what short_hardening does in the degraded state."""
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 10000}
-    # 5 trades, 2 wins -> WR 40%. Net PnL slightly negative but above
-    # block_net_pnl=-1.0. degrade_win_rate=0.48 catches this; block_win_rate=
-    # 0.35 does not.
-    mock_db.get_paper_trade_history.return_value = [
-        {"side": "long", "pnl": +0.2, "metadata": "{}"},
-        {"side": "long", "pnl": -0.3, "metadata": "{}"},
-        {"side": "long", "pnl": +0.1, "metadata": "{}"},
-        {"side": "long", "pnl": -0.2, "metadata": "{}"},
-        {"side": "long", "pnl": -0.1, "metadata": "{}"},
-    ]
-    mock_db.audit_log = MagicMock()
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    fw = DecisionFirewall(
-        {
-            "long_hardening_enabled": True,
-            "long_hardening_min_closed_trades": 4,
-            "long_hardening_degrade_win_rate": 0.48,
-            "long_hardening_block_win_rate": 0.30,
-            "long_hardening_block_net_pnl": -5.0,
-            "long_hardening_confidence_multiplier": 0.80,
-            "long_hardening_size_multiplier": 0.50,
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-        }
-    )
-    signal = MockSignal(side_val="long", confidence=0.80, size=0.2, position_pct=0.1)
-    passed, _ = fw.validate(signal)
-    assert passed is True
-    # Confidence and size halved/0.8x'd by the degrade path.
-    assert signal.confidence == pytest.approx(0.80 * 0.80)
-    assert signal.size == pytest.approx(0.2 * 0.50)
-    assert signal.position_pct == pytest.approx(0.1 * 0.50)
-
-
-@patch("src.signals.decision_firewall.db")
-def test_firewall_allows_high_confidence_shorts_in_bearish_regime(mock_db):
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 10000}
-    mock_db.get_paper_trade_history.return_value = [
-        {"side": "short", "pnl": -0.7, "metadata": "{}"},
-        {"side": "short", "pnl": -0.4, "metadata": "{}"},
-        {"side": "short", "pnl": -0.2, "metadata": "{}"},
-        {"side": "short", "pnl": 0.1, "metadata": "{}"},
-    ]
-    mock_db.audit_log = MagicMock()
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    fw = DecisionFirewall(
-        {
-            "short_hardening_enabled": True,
-            "short_hardening_min_closed_trades": 4,
-            "short_hardening_block_win_rate": 0.35,
-            "short_hardening_block_net_pnl": -1.0,
-            "short_hardening_block_override_enabled": True,
-            "short_hardening_block_override_min_confidence": 0.70,
-            "short_hardening_block_override_min_regime_confidence": 0.60,
-            "short_hardening_block_override_size_multiplier": 0.35,
-            "short_hardening_confidence_multiplier": 0.80,
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-        }
-    )
-    signal = MockSignal(side_val="short", confidence=0.85, size=0.2, position_pct=0.1)
-
-    passed, reason = fw.validate(
-        signal,
-        regime_data=_own("trending_down", sure=0.75),
-    )
-
-    assert passed is True
-    assert reason == "approved"
-    assert signal.confidence == pytest.approx(0.68)
-    assert signal.size == pytest.approx(0.07)
-    assert signal.position_pct == pytest.approx(0.035)
-    assert signal.context["short_side_policy_override"]["status"] == "override"
-
-
-@patch("src.signals.decision_firewall.db")
-def test_firewall_market_adaptive_override_allows_scoped_short_block(mock_db):
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 10000}
-    mock_db.get_paper_trade_history.return_value = [
-        {"coin": "BTC", "side": "short", "pnl": -0.7, "metadata": {"source_key": "test:momentum"}},
-        {"coin": "BTC", "side": "short", "pnl": -0.4, "metadata": {"source_key": "test:momentum"}},
-        {"coin": "BTC", "side": "short", "pnl": -0.2, "metadata": {"source_key": "test:momentum"}},
-        {"coin": "BTC", "side": "short", "pnl": 0.1, "metadata": {"source_key": "test:momentum"}},
-    ]
-    mock_db.audit_log = MagicMock()
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    fw = DecisionFirewall(
-        {
-            "short_hardening_enabled": True,
-            "short_hardening_min_closed_trades": 4,
-            "short_hardening_block_win_rate": 0.35,
-            "short_hardening_block_net_pnl": -1.0,
-            "short_hardening_source_guard_enabled": True,
-            "short_hardening_source_min_closed_trades": 3,
-            "short_hardening_source_block_net_pnl": -0.25,
-            "short_hardening_coin_guard_enabled": True,
-            "short_hardening_coin_min_closed_trades": 4,
-            "short_hardening_coin_block_net_pnl": -0.25,
-            "short_hardening_block_override_enabled": True,
-            "short_hardening_block_override_min_confidence": 0.70,
-            "short_hardening_block_override_min_regime_confidence": 0.60,
-            "short_hardening_block_override_size_multiplier": 0.35,
-            "short_hardening_market_adaptive_scoped_size_multiplier": 0.25,
-            "short_hardening_confidence_multiplier": 0.80,
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-        }
-    )
-    signal = MockSignal(side_val="short", confidence=0.85, size=0.2, position_pct=0.1)
-
-    passed, reason = fw.validate(
-        signal,
-        regime_data={
-            "overall_regime": "trending_down",
-            "overall_confidence": 0.75,
-            "per_coin": {
-                "BTC": {
-                    "regime": "trending_down",
-                    "confidence": 0.82,
-                    "momentum": -0.012,
-                    "trend_direction": -0.01,
-                }
-            },
-        },
-    )
-
-    assert passed is True
-    assert reason == "approved"
-    assert signal.size == pytest.approx(0.05)
-    assert signal.position_pct == pytest.approx(0.025)
-    assert signal.context["short_side_policy_override"]["scope"] == "scoped"
-    assert signal.context["short_side_policy_override"]["market_alignment"]["source"] == "coin:BTC"
-
-
-@patch("src.signals.decision_firewall.db")
-def test_firewall_derisks_shorts_when_recent_shorts_need_caution(mock_db):
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 10000}
-    mock_db.get_paper_trade_history.return_value = [
-        {"side": "short", "pnl": -0.3, "metadata": "{}"},
-        {"side": "short", "pnl": -0.2, "metadata": "{}"},
-        {"side": "short", "pnl": 0.4, "metadata": "{}"},
-        {"side": "short", "pnl": -0.1, "metadata": "{}"},
-    ]
-    mock_db.audit_log = MagicMock()
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    fw = DecisionFirewall(
-        {
-            "short_hardening_enabled": True,
-            "short_hardening_min_closed_trades": 4,
-            "short_hardening_degrade_win_rate": 0.45,
-            "short_hardening_block_win_rate": 0.20,
-            "short_hardening_block_net_pnl": -5.0,
-            "short_hardening_confidence_multiplier": 0.75,
-            "short_hardening_size_multiplier": 0.5,
-            "min_confidence": 0.3,
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-        }
-    )
-    signal = MockSignal(side_val="short", confidence=0.8, size=0.2, position_pct=0.1)
-
-    passed, reason = fw.validate(signal)
-
-    assert passed is True
-    assert reason == "approved"
-    assert signal.confidence == pytest.approx(0.6)
     assert signal.size == 0.1
     assert signal.position_pct == 0.05
 
@@ -1229,77 +933,3 @@ def test_firewall_margin_cap_aggregates_over_existing_positions(mock_db):
     passed, reason = fw.validate(big)
     assert passed is False
     assert "aggregate margin" in reason.lower()
-
-
-@patch("src.signals.decision_firewall.db")
-def test_side_imbalance_guard_blocks_low_confidence_same_side(mock_db):
-    mock_db.get_paper_trade_history.return_value = [
-        {"side": "long"} for _ in range(12)
-    ]
-    mock_db.get_open_paper_trades.return_value = []
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    fw = DecisionFirewall(
-        {
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-            "entry_location_filter_enabled": False,
-            "cooldown_seconds": 0,
-            "same_side_cooldown_seconds": 0,
-            "min_confidence": 0.40,
-            "side_imbalance_max_share": 0.80,
-            "side_imbalance_confidence_bump": 0.15,
-            "side_imbalance_min_samples": 10,
-        }
-    )
-    signal = MockSignal(confidence=0.50, side_val="long", size=1.0, entry_price=100)
-
-    passed, reason = fw.validate(
-        signal,
-        open_positions=[],
-        account_balance=1_000_000,
-        dry_run=True,
-    )
-
-    assert passed is False
-    assert "side imbalance" in reason.lower()
-
-
-@patch("src.signals.decision_firewall.db")
-def test_side_imbalance_guard_derisks_high_confidence_same_side(mock_db):
-    mock_db.get_paper_trade_history.return_value = [
-        {"side": "long"} for _ in range(12)
-    ]
-    mock_db.get_open_paper_trades.return_value = []
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    fw = DecisionFirewall(
-        {
-            "enable_predictive_derisk": False,
-            "funding_risk_enabled": False,
-            "entry_location_filter_enabled": False,
-            "cooldown_seconds": 0,
-            "same_side_cooldown_seconds": 0,
-            "max_aggregate_exposure": 100.0,
-            "min_confidence": 0.40,
-            "side_imbalance_max_share": 0.80,
-            "side_imbalance_confidence_bump": 0.15,
-            "side_imbalance_min_samples": 10,
-            "side_imbalance_size_multiplier": 0.50,
-        }
-    )
-    signal = MockSignal(confidence=0.75, side_val="long", size=1.0, entry_price=100)
-
-    passed, reason = fw.validate(
-        signal,
-        open_positions=[],
-        account_balance=1_000_000,
-        dry_run=True,
-    )
-
-    assert passed is True
-    assert reason == "approved"
-    assert signal.size == pytest.approx(0.5)
-    assert signal.position_pct == pytest.approx(0.025)

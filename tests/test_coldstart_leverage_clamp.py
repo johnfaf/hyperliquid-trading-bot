@@ -1,10 +1,6 @@
-"""Cold-start leverage clamp.
+"""An idea whose source has hardly traded this side in this market phase gets at most 3x leverage.
 
-When a (source|side|regime) calibration bucket is below the sample
-threshold the EV gate runs on the assumed p_win=0.50 prior. An
-unproven bucket must not run high leverage -- it saturates the
-leveraged-notional aggregate-exposure cap (one 8x cold-start short
-locked out 23 signals / 6h in prod). Clamp until the bucket earns it.
+A single short at 8x once used up the whole limit for all positions together, and for six hours nothing else opened.
 """
 from __future__ import annotations
 
@@ -18,11 +14,6 @@ from tests.test_decision_firewall import MockSignal  # reuse fixture-style mock
 
 @pytest.fixture(autouse=True)
 def _bypass_unrelated_gates(monkeypatch):
-    # Isolate the clamp: the clamp runs after EV-accept, and a bare
-    # MockSignal has no risk policy so the EV gate would reject it
-    # (cold-start 200/200 - cost < 0) before the clamp block. Disable
-    # data-readiness + EV gate so the signal reaches the clamp; bucket_n
-    # is still computed regardless of EV enabled state.
     monkeypatch.setattr(config, "DATA_READINESS_GATE_ENABLED", False, raising=False)
     monkeypatch.setattr(config, "EV_GATE_ENABLED", False, raising=False)
 
@@ -35,12 +26,6 @@ class _StubCalibration:
     def get_sample_size(self, key):
         return self._n
 
-    def get_adjustment_factor(self, *a, **k):
-        return 0.50  # cold-start prior
-
-    def get_bucketed_min_confidence(self, *a, **k):
-        return (0.0, "test_open")  # don't block on bucketed threshold
-
 
 def _firewall(bucket_n, *, clamp=True, max_lev=3.0, min_samples=30):
     fw = DecisionFirewall({
@@ -52,7 +37,6 @@ def _firewall(bucket_n, *, clamp=True, max_lev=3.0, min_samples=30):
         # clamp under test.
         "max_leverage": 25,
         "block_unknown_sources": False,
-        "use_bucketed_thresholds": False,
         "coldstart_leverage_clamp_enabled": clamp,
         "coldstart_max_leverage": max_lev,
         "coldstart_calibration_min_samples": min_samples,

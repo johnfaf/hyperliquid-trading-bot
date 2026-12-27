@@ -25,6 +25,7 @@ class Refusal(NamedTuple):
 
 
 # The first pattern that fits the start of the text wins. Spaces also stand for underscores.
+# A rule marked "until December 2026" is gone; its name stays for the decisions of that time.
 KNOWN = (
     # The idea itself
     Refusal("low_confidence", "Too little confidence",
@@ -32,12 +33,12 @@ KNOWN = (
             r"low confidence|confidence too low|confidence \d+% below bucket"),
     Refusal("score_too_low", "Strategy scores too low",
             "The strategy's score for this kind of market is too low to trade it.", IDEA, r"score too low"),
-    Refusal("ev_below_threshold", "Expected gain too small",
+    Refusal("ev_below_threshold", "Expected gain too small",  # until December 2026
             "After fees, slippage and funding, too little gain is left to expect.", IDEA,
             r"ev below threshold|ev lcb negative|edge below cost"),
     Refusal("below_minimum_conviction", "Options flow too even",
             "Options traders do not lean clearly enough to one side.", IDEA, r"below minimum conviction"),
-    Refusal("short_lacks_confirmation", "Short without a second sign",
+    Refusal("short_lacks_confirmation", "Short without a second sign",  # until December 2026
             "An unsure short needs volume, options flow or a clear expected gain behind it.", IDEA,
             r"short lacks confirmation"),
     Refusal("signals_disagree", "Signals disagree",
@@ -58,8 +59,10 @@ KNOWN = (
     Refusal("too_late", "Price already fell far",
             "The price is far below its 20-hour average. After such a fall prices rather recover, so no short.", MARKET,
             r"entry too extended"),
-    Refusal("watch_conflict", "Short against a fresh rise",  # written until December 2026
+    Refusal("watch_conflict", "Short against a fresh rise",  # until December 2026
             "The price just crossed above its 24-hour average, so no short.", MARKET, r"watch conflict"),
+    Refusal("costs_too_high", "Costs too much",
+            "Fees, spread and funding are too large for what this trade can win.", MARKET, r"costs too high"),
     Refusal("funding_cost", "Funding too dear",
             "Holding this side would cost too much funding.", MARKET,
             r"(positive|negative) funding cost"),
@@ -71,13 +74,13 @@ KNOWN = (
     Refusal("source_paused", "Source paused",
             "This source lost money. One small paper trade a day may still try again.", RECORD,
             r"source allocator paused|hard cutoff"),
-    Refusal("source_needs_more", "Source must be surer",
+    Refusal("source_needs_more", "Source must be surer",  # until December 2026
             "A new or weak source needs more confidence than others.", RECORD, r"source allocator requires"),
-    Refusal("quarantine", "Source in quarantine",
+    Refusal("quarantine", "Source in quarantine",  # until December 2026
             "Its confidence was far from what it really won. It leaves on its own once that fits again.", RECORD,
             r"calibration quarantine"),
     Refusal("source_accuracy", "Source wrong too often", "Too few of the source's trades won.", RECORD,
-            r"source accuracy"),
+            r"source accuracy"),  # until December 2026
     Refusal("watch_cooldown", "Pause after a loss",
             "A short in this coin just lost money, so shorts in it rest for some hours.", RECORD, r"watch cooldown"),
     # Already busy
@@ -95,7 +98,7 @@ KNOWN = (
             "Better ideas filled the few places of this round.", TIMING,
             r"cycle cap|copy execution cap|copy candidate cap"),
     Refusal("daily_limit", "Source used up its day",
-            "New and weak sources may open only a few trades a day.", TIMING, r"source/day cap"),
+            "Each source may open only a few trades a day, a new one even fewer.", TIMING, r"source/day cap"),
     Refusal("not_better", "Not better than what is held",
             "All places are taken and the idea does not beat the weakest open trade.", TIMING,
             r"improvement|all incumbents|replacement budget|reserved high-conviction|incumbent not found|"
@@ -107,7 +110,7 @@ KNOWN = (
             "Open trades already use as much of the account as allowed.", LIMIT, r"aggregate (exposure|margin)"),
     Refusal("correlated", "Too much of the same", "The account already holds similar coins.", LIMIT,
             r"correlation block|.*concentration"),
-    Refusal("one_sided", "Too many trades on one side",
+    Refusal("one_sided", "Too many trades on one side",  # until December 2026
             "Nearly all recent trades went this way, so another needs more confidence.", LIMIT, r"side imbalance"),
     Refusal("loss_limit", "Loss limit reached",
             "The account lost more than it may in a day or since its best value, so nothing new opens.", LIMIT,
@@ -125,7 +128,7 @@ KNOWN = (
             r"quote unavailable|stale quote|quote stale|missing price|invalid entry price|portfolio marks|"
             r"position risk unmeasured"),
     Refusal("watch_behind", "Price watch is behind",
-            "The one-minute check of open trades is late. Nothing opens until it has caught up.", DATA,
+            "The quick check of open trades is late. Nothing opens until it has caught up.", DATA,
             r"watch (stale|uncovered)"),
     Refusal("account_unavailable", "Account value unknown", "The account's balance could not be read.", DATA,
             r"live balance unavailable|(paper|live|account).*(balance|margin|account) unavailable|"

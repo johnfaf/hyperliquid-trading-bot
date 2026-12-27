@@ -1,10 +1,11 @@
 # Entry rules
 
 Every idea of the bot passes a list of checks before a trade opens. Many of them look at the price alone: "no
-short in a rising market" and the like. This page says which of those rules the bot uses, whether they earned
-their place on real prices, and what was changed because of it on 26 December 2026.
+short in a rising market" and the like. Others look at [what past trades earned](#past-results) and at
+[what a trade costs](#costs). This page says which of those rules the bot uses, whether they earned their place on
+real prices, and what was changed because of it in December 2026.
 
-## The rules
+## The price rules
 
 1. **Each coin is judged by its own market phase, never by the market as a whole.** A coin without a trend of
    its own did not follow the others.
@@ -102,6 +103,82 @@ python -m scripts.check_entry_rules
 With `--json src/ui/v2/entry_rules.json` it also renews the numbers on the dashboard. A test keeps them and this
 page the same.
 
+## Past results
+
+The bot judges a source (a kind of strategy, a copied wallet, options traders, an arena agent) by the money its last
+200 finished trades made, after costs, and only when there are enough of them:
+
+| Finished trades | What the source may do |
+|---|---|
+| fewer than 30 | Trades of three quarters of the size, at most 4 a day |
+| 30 or more | Full size, at most 8 a day |
+| 30 or more, and they clearly lost money: the average is more than two standard errors below zero | Only one paper trade of half the size a day, so that it can prove itself again. With real money nothing |
+
+All copied wallets together are judged the same way.
+
+Before, about a dozen rules asked whether the last trades of a side, a source, a coin or a wallet had **won** 30% to 50%
+of the time. The bot's target is further away than its stop, so only 34% to 40% of trades win, whatever the idea. After a
+few dozen finished trades nearly every source and every side was "underperforming".
+
+The test: 23 rebuilt strategies on the same 14 coins and years, in random groups of six, eight trades a day, at most
+eight open at once. Each entry was marked with what a rule would have said just then. That made 1.2 million entries for the
+first five rows and 0.8 million for the others; 38% of them won, and the average result was -14 after costs.
+
+| Today | A trade is marked when | Share | Marked | Others | Difference | 90% range |
+|---|---|---:|---:|---:|---:|---:|
+| dropped | The last longs won less than 40% and lost money (longs only) | 48% | -15 | -15 | -0.2 | -6.7 to +6.6 |
+| dropped | The last shorts won less than 30% and lost money (shorts only) | 19% | -14 | -12 | -2.0 | -11.9 to +7.6 |
+| dropped | The source's last shorts did so (shorts only) | 29% | -10 | -13 | +2.8 | -2.4 to +7.8 |
+| dropped | The coin's last shorts did so (shorts only) | 25% | -14 | -12 | -2.0 | -5.3 to +1.4 |
+| dropped | The source has a low score, or its last ten trades lost money | 79% | -13 | -16 | +2.4 | -0.1 to +4.7 |
+| dropped | Four of five of the last trades were on this side | 10% | -16 | -14 | -1.4 | -4.1 to +1.2 |
+| dropped | The source was 15 points surer than its results | 44% | -14 | -15 | +0.9 | -0.4 to +2.1 |
+| dropped | Similar trades lost money, but too few to be sure | 26% | -15 | -14 | -0.7 | -2.3 to +0.9 |
+| kept | Ten or more similar trades lost money and won less than 35% | 25% | -18 | -13 | -4.8 | -6.8 to -2.7 |
+| kept | A short in this coin lost money in the last six hours (shorts only) | 9% | -23 | -13 | -10.4 | -16.1 to -4.8 |
+
+Only the last two found worse trades. A side, a source or a coin that just lost did as well as the others the next time.
+And what the rules did together, in 60 such groups:
+
+| Rules for past results | Ideas that became trades | Trades a day | Result of a trade |
+|---|---:|---:|---:|
+| none | 100% | 8.0 | -14.6 |
+| until December 2026 | 27% | 2.4 | -13.6 |
+| today | 75% | 6.2 | -13.9 |
+
+The old rules refused three of four ideas, and what was left was not proven better (+1.1, -0.7 to +2.8). Today's rule
+lets 2.6 times as many through at the same quality. It is a brake, not a guide: a source that keeps losing money has to
+stop, but its loss does not say which trade comes next.
+
+## Costs
+
+An idea that knows nothing reaches a target twice as far away as its stop in one of three cases, and so loses just the
+costs. The bot adds up the fees, the coin's own spread and the funding until the trade must close. When that is more than
+a tenth of the way from the stop to the target, the idea is refused (`EV_GATE_MAX_COST_SHARE`): to earn anything it would
+have to be right ten points more often than chance.
+
+- **Large coins hardly ever fail.** Of 873,829 entries since 2020 the check would have refused 0.13%. Those made -18, the
+  others -15 (difference -3.2, -6.4 to +0.5).
+- **Thin coins do.** On 27 December 2026 it kept 34 of 176 coins out completely, among them INIT, whose spread alone costs
+  2.8% there and back. Of the 40 most traded coins it refused 6% of the cases tried.
+
+Before, this check asked for an expected gain, with the share of trades a source had won so far as its chance to win. That
+fits no source with these stops and targets:
+
+| Chance to win | Ideas refused | while the market ranges | Refused against the others | 90% range |
+|---|---:|---:|---:|---:|
+| 50%, assumed until 30 trades had finished | 1% | 2% | +5.2 | +1.3 to +9.1 |
+| 45% | 38% | 74% | +0.7 | -1.7 to +3.1 |
+| 40% | 48% | 92% | +0.8 | -1.7 to +3.3 |
+| 35% | 54% | 95% | +0.8 | -1.8 to +3.3 |
+
+So after 30 finished trades of a kind it would have refused half of all ideas, and nearly all of them in a calm market,
+although they did as well as the rest.
+
+**Paper trades pay the real spread now.** The paper account made the price 0.01% to 0.05% worse in every coin, although
+that is not enough in four of five, and trades of copied wallets, options and the arena were booked at the middle price.
+Their earlier results look better than they were.
+
 ## Limits
 
 - **This is no proof of a profit.** Rules like these sort out entries that are worse than average, and the average
@@ -111,3 +188,5 @@ page the same.
   still hold. The dashboard page Refusals checks that for the bot's own ideas, some hours after each refusal.
 - All 14 coins still trade today, so coins that went to nothing are missing. That makes longs look better than they were.
 - Prices and funding are from Binance futures, as in the strategy check.
+- Past results and costs were tested with rebuilt strategies, because ideas of copied wallets and options traders are only
+  recorded [since December 2026](signal-recorder.md).
