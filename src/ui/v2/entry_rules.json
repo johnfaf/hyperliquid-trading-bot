@@ -392,6 +392,18 @@
    "worse_periods": 1
   },
   {
+   "used": "dropped",
+   "name": "Short while a rise above the 24-hour average is fresh",
+   "share": 0.4344270484313128,
+   "touched6": -21.793975995432323,
+   "others6": -17.34248794532269,
+   "t6": -2.0260165229465663,
+   "touched24": -30.58570232763388,
+   "others24": -34.190422636332634,
+   "t24": 0.5531225552188467,
+   "worse_periods": 0
+  },
+  {
    "used": "not built",
    "name": "Long more than 3.5% above the 20-hour average",
    "share": 0.05446603716113311,

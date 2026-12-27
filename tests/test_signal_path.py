@@ -158,14 +158,14 @@ def test_what_did_not_open_holds_nothing_back(bot, monkeypatch, route):
     real = db.open_paper_trade
 
     def refuse(*_args, **_kwargs):
-        raise PaperEntryBlocked("watch_conflict", "not now")
+        raise PaperEntryBlocked("watch_cooldown", "not now")
 
     for name in ("src.trading.paper_trader.db", "src.trading.copy_trader.db", "src.core.cycles.trading_cycle.db"):
         monkeypatch.setattr(f"{name}.open_paper_trade", refuse)
     before = dict(bot.firewall._source_signal_counts)
     route(bot)
     assert db.get_open_paper_trades() == []
-    assert verdicts()[-1][2] == "watch_conflict: not now"
+    assert verdicts()[-1][2] == "watch_cooldown: not now"
     assert {k: v for k, v in bot.firewall._source_signal_counts.items() if v} == before
     monkeypatch.setattr(db, "open_paper_trade", real)
     route(bot)

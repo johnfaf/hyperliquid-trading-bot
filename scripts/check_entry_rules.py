@@ -109,6 +109,9 @@ def coin_hours(coin: str, folder: Path) -> dict[str, np.ndarray]:
         surge = volume / _lag(_mean(volume, 20), 1) > 1.5
         day = close / _lag(close, 24) - 1
     funding = history.funding_rate[np.maximum(np.searchsorted(history.funding_time, bars["time"] + HOUR_MS, "right") - 1, 0)]
+    # above its 24-hour average again, for less than a day
+    above = close > _mean(close, 24)
+    fresh = above & (np.convolve(above & ~np.r_[True, above[:-1]], np.ones(24))[:len(close)] > 0)
     # src/analysis/features.py: overall_score
     slope = np.clip(_slope(close, 20) * 100, -1, 1)
     speed = 0.5 * (rsi - 50) / 50 + 0.5 * np.clip((close / _lag(close, 10) - 1) * 10, -1, 1)
@@ -119,7 +122,7 @@ def coin_hours(coin: str, folder: Path) -> dict[str, np.ndarray]:
     lean = (0.3 * np.clip(day * 20, -1, 1) - 0.2 * np.clip(funding * 1000, -1, 1)
             + 0.1 * np.where(day > 0, 1, -1) * np.minimum(1, traded_usd / 1e9)) / 0.9
     out = {"hour": bars["time"] // HOUR_MS, **market_phase(high, low, close, volume), "distance": close / average - 1,
-           "rsi": rsi, "band": band, "score": score, "lean": lean, "funding": funding,
+           "rsi": rsi, "band": band, "score": score, "lean": lean, "funding": funding, "fresh": fresh,
            **{f"after{n}": np.r_[close[n:] / close[:-n] - 1, np.full(n, np.nan)] for n in AHEAD}}
     return {"coin": np.full(len(close) - WARM_UP, coin), **{name: x[WARM_UP:] for name, x in out.items()}}
 
@@ -206,6 +209,7 @@ def rules(h: dict[str, np.ndarray]) -> list[Rule]:
         Rule("dropped", "Short while other exchanges lean long", -1, h["lean"] > 0.25),
         Rule("dropped", "Long while other exchanges lean short", 1, h["lean"] < -0.25),
         Rule("dropped", "Long while longs pay a high funding rate", 1, h["funding"] > 0.0005),
+        Rule("dropped", "Short while a rise above the 24-hour average is fresh", -1, h["fresh"]),
         Rule("not built", "Long more than 3.5% above the 20-hour average", 1, distance > STEEP),
     ]
 

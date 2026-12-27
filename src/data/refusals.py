@@ -58,7 +58,7 @@ KNOWN = (
     Refusal("too_late", "Price already fell far",
             "The price is far below its 20-hour average. After such a fall prices rather recover, so no short.", MARKET,
             r"entry too extended"),
-    Refusal("watch_conflict", "Short against a fresh rise",
+    Refusal("watch_conflict", "Short against a fresh rise",  # written until December 2026
             "The price just crossed above its 24-hour average, so no short.", MARKET, r"watch conflict"),
     Refusal("funding_cost", "Funding too dear",
             "Holding this side would cost too much funding.", MARKET,

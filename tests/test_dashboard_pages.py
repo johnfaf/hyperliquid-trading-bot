@@ -491,7 +491,7 @@ def test_a_stop_of_real_orders_is_kept_and_shown(client):
 
 def test_the_tests_of_the_past_are_shown_with_their_numbers(client):
     page = client.get("/tested").text
-    assert "1 of 40" in page and "12 of 30" in page and "33%" in page
+    assert "1 of 40" in page and "12 of 31" in page and "33%" in page
     for rule in tested.ENTRY_RULES["rows"]:
         assert str(rule["name"]).replace("'", "&#39;") in page, rule
         assert rule["used"] in tested.USED

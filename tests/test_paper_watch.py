@@ -81,10 +81,8 @@ def test_admission_stops_repeats_and_unmeasured_orders(guarded):
         with pytest.raises(PaperEntryBlocked, match="sizing"):
             watch.admit(conn, "BTC", "long", .1, {})
         watch.admit(conn, "BTC", "short", .1, meta)
-        state["long_signal"] = True
-        with pytest.raises(PaperEntryBlocked, match="SMA24"):
-            watch.admit(conn, "BTC", "short", .1, meta)
-        state["long_signal"] = False
+        state["long_signal"] = True      # A fresh rise holds no short back: such shorts did as well as the others
+        watch.admit(conn, "BTC", "short", .1, meta)
         at = datetime.fromtimestamp(NOW - 7200, timezone.utc).isoformat()
         conn.execute("INSERT INTO paper_trades VALUES(1,'closed','BTC','short',?,-24.95)", (at,))
         with pytest.raises(PaperEntryBlocked, match="six hours"):

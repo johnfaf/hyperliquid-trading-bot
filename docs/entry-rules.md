@@ -58,6 +58,7 @@ would have seen, and what a trade opened there had made 6 and 24 hours later. Re
 | dropped | Short while other exchanges lean long | 16.5% | -22 | -19 | -40 | -31 | -0.7 | 2 of 3 |
 | dropped | Long while other exchanges lean short | 19.8% | -3 | -13 | +24 | -3 | +2.3 | 0 of 3 |
 | dropped | Long while longs pay a high funding rate | 5.5% | +2 | -11 | +76 | -2 | +2.5 | 1 of 3 |
+| dropped | Short while a rise above the 24-hour average is fresh | 43.4% | -22 | -17 | -31 | -34 | +0.6 | 0 of 3 |
 | not built | Long more than 3.5% above the 20-hour average | 5.4% | +16 | -12 | +56 | -0 | +2.6 | 1 of 3 |
 
 - **A rule against an entry is right when its entries did worse than the others.** `t` says how clear that is:
@@ -80,6 +81,8 @@ would have seen, and what a trade opened there had made 6 and 24 hours later. Re
   side for a third of the time. The refused shorts did better than the others.
 - **RSI, Bollinger band, the lean of other exchanges and a high funding rate** refused or shrank entries that were no
   worse. A low market score made longs less sure, although they did far better just then: it follows sharp falls.
+- **"The price just rose above its 24-hour average"** is true in 43% of all hours. The [price watch](paper-watch.md)
+  refused every short then, which did as well as the others a day later.
 - **For shorts it makes no clear difference whether trend followers rest.** They rest because their longs should.
 - **The arena's vote** was no price rule, but went the same way: it never looked at the coin, took 11% to 31% off the
   confidence of every approved trade and refused every long at a market score of -0.4.

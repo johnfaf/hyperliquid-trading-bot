@@ -189,5 +189,3 @@ def admit(conn, coin, side, size, metadata):
         at = datetime.fromisoformat(str(row["closed_at"]))
         if at.tzinfo is None or clock_provider.unix_now() - at.timestamp() < COOLDOWN:
             raise PaperEntryBlocked("watch_cooldown", f"{coin} short paused for six hours after a loss")
-    if state["long_signal"]:
-        raise PaperEntryBlocked("watch_conflict", f"{coin} short conflicts with recent bullish SMA24 crossover")

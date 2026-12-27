@@ -5,6 +5,8 @@ services:
       DECISION_COVERAGE_ENABLED: "true"
       PAPER_PORTFOLIO_GUARD_ENABLED: "true"
       PAPER_FUNDING_LEDGER_ENABLED: "true"
+      # Looks at the prices of open paper trades every five seconds, see docs/paper-watch.md
+      PAPER_WATCH_ENABLED: "true"
     volumes:
       - type: bind
         source: /var/lib/hyperliquid-copy-risk
