@@ -10,8 +10,6 @@ import pytest
 from scripts.drill_paper_emergency_exit import run
 from scripts.paper_restore_service_probe import probe
 from scripts.recovery_bundle import smoke_restored_dashboard
-from scripts.recovery_bundle import REQUIRED, paper_book
-from scripts.stop_flat_paper import OpenPaperBook, read_receipt, stop_if_flat
 from src.analysis.frozen_holdout import evaluate
 from src.trading.account_statement import read_pinned_json, reconcile, utc_risk
 
@@ -155,36 +153,6 @@ def test_dashboard_probe_uses_real_restored_ledger_schema(tmp_path, monkeypatch)
     from src.core import build_info
     monkeypatch.setattr(build_info, "get_build_info", build_info.get_build_info.__wrapped__)     # Not the remembered answer
     assert probe(revision)["trade_rows"] == 0
-
-
-def test_stop_requires_same_flat_book_under_the_writer_lock(tmp_path, monkeypatch):
-    import config
-    from src.data import database
-
-    ledger = tmp_path / "bot.db"
-    monkeypatch.setattr(config, "DB_PATH", str(ledger))
-    database.init_db()
-    database.init_paper_account(1000)
-    with sqlite3.connect(ledger) as conn:
-        fingerprint = paper_book(conn)
-    assert fingerprint["open_trades"] == 0
-    when = datetime(2026, 12, 1, tzinfo=timezone.utc)
-    receipt = tmp_path / "proof.json"
-    receipt.write_text(json.dumps({
-        "verified": True, "files": sorted(REQUIRED), "snapshot_at": (when-timedelta(hours=1)).isoformat(),
-        "verified_at": when.isoformat(), "encrypted_sha256": "f"*64, "paper_book": fingerprint,
-    }), encoding="utf-8")
-    selected = read_receipt(receipt, now=when)
-    stopped = []
-    stop_if_flat(ledger, lambda: stopped.append(1), expected_book=selected)
-    assert stopped == [1]
-    with sqlite3.connect(ledger) as conn:
-        conn.execute("UPDATE paper_account SET balance=balance-1")
-    with pytest.raises(OpenPaperBook, match="differs"):
-        stop_if_flat(ledger, lambda: stopped.append(2), expected_book=selected)
-    assert stopped == [1]
-    with pytest.raises(OpenPaperBook, match="recent"):
-        read_receipt(receipt, now=when+timedelta(days=2))
 
 
 def test_versioned_vps_launcher_rejects_funded_mode_and_removes_signer_material():

@@ -36,6 +36,7 @@ MAXIMUM_GIB = 64
 RESTORE_RESERVE = GIB
 MANIFEST = "manifest.json"
 REVISION = re.compile("[a-f0-9]{40}")
+TRADE = ("id", "coin", "side", "status", "entry_price", "exit_price", "size", "leverage", "pnl", "opened_at", "closed_at")
 CRYPTO_CAPTURE = re.compile(r"crypto-pre-([a-f0-9]{40})\.[A-Za-z0-9]{8}")
 FLAT_CAPTURE = re.compile(r"flat-[0-9]+")
 
@@ -69,12 +70,20 @@ def immutable(path):
             and not any(Path(str(path)+suffix).exists() for suffix in ("-wal", "-journal", "-shm")))
 
 
+def finished_trades(conn, last_id, open_ids):
+    """Fingerprint the trades up to this id, without those still open.  It stays the same while others open and close."""
+    digest = sha256(b"finished-trades-v1")
+    for row in conn.execute(f"SELECT {','.join(TRADE)} FROM paper_trades WHERE id <= ? ORDER BY id", (last_id,)):
+        if row[0] not in open_ids:
+            digest.update(b"\n")
+            digest.update(json.dumps(list(row), separators=(",", ":"), allow_nan=False).encode())
+    return {"sha256": digest.hexdigest(), "last_id": last_id, "open_ids": open_ids}
+
+
 def paper_book(conn):
     """Fingerprint authoritative order state, close accounting and account totals."""
-    columns = ("id", "coin", "side", "status", "entry_price", "exit_price", "size", "leverage",
-               "pnl", "opened_at", "closed_at")
     has_fields = {row[1] for row in conn.execute("PRAGMA table_info(paper_trades)")}
-    if not set(columns) <= has_fields:
+    if not set(TRADE) <= has_fields:
         return None
     account = conn.execute("""SELECT balance,total_pnl,total_trades,winning_trades
                               FROM paper_account WHERE id=1""").fetchone()
@@ -82,13 +91,15 @@ def paper_book(conn):
         return None
     digest = sha256(b"paper-book-v1\n")
     digest.update(json.dumps(list(account), separators=(",", ":"), allow_nan=False).encode())
-    opens, rows = 0, 0
-    for row in conn.execute(f"SELECT {','.join(columns)} FROM paper_trades ORDER BY id"):
+    last, rows, opens = 0, 0, []
+    for row in conn.execute(f"SELECT {','.join(TRADE)} FROM paper_trades ORDER BY id"):
         digest.update(b"\n")
         digest.update(json.dumps(list(row), separators=(",", ":"), allow_nan=False).encode())
-        opens += row[3] == "open"
-        rows += 1
-    return {"sha256": digest.hexdigest(), "trades": rows, "open_trades": opens}
+        last, rows = row[0], rows + 1
+        if row[3] == "open":
+            opens.append(row[0])
+    return {"sha256": digest.hexdigest(), "trades": rows, "open_trades": len(opens),
+            "finished": finished_trades(conn, last, opens)}
 
 
 def ledger_limit(value):
