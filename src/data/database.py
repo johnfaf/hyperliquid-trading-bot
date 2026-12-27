@@ -1879,17 +1879,13 @@ def get_audit_trail(limit: int = 200, action_filter: str = None,
     return [dict(r) for r in rows]
 
 
-# ─── Backup & Restore (for Railway persistence) ─────────────
+# ─── Backup & Restore ───────────────────────────────────────
 
 def backup_to_json(filepath: str = None):
     """
-    Backup critical DB state to a JSON file for Railway persistence.
+    Backup critical DB state to a JSON file, beside the database or at HL_BOT_BACKUP.
 
-    Includes golden wallets + wallet_fills so the expensive research
-    data survives Railway redeploys without re-scanning.
-
-    Set HL_BOT_BACKUP env var to a Railway volume path (e.g. /data/bot_backup.json)
-    so it persists across container restarts.
+    Includes golden wallets + wallet_fills, which take a day to collect again.
     """
     if filepath is None:
         # Put backup next to the DB file (same volume / same dir)
@@ -2020,8 +2016,7 @@ def restore_from_json(filepath: str = None):
     """
     Restore DB state from a backup JSON file if DB is empty.
 
-    Includes golden wallets + wallet_fills so the expensive research
-    survives Railway redeploys without a full re-scan.
+    Includes golden wallets + wallet_fills, which take a day to collect again.
     """
     if filepath is None:
         # Put backup next to the DB file (same volume / same dir)

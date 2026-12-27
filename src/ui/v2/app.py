@@ -107,7 +107,7 @@ def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
                 return JSONResponse({"error": "login_rate_limited"}, status_code=429,
                                     headers={"Retry-After": "60"})
         elif not public and not verify_cookie(request):
-            if path.startswith("/api/") or path == "/metrics":
+            if path.startswith("/api/"):
                 return JSONResponse({"error": "authentication_required"}, status_code=401)
             return RedirectResponse(url="/login", status_code=303)
         start = time.perf_counter()
@@ -137,7 +137,7 @@ def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
 
     @app.exception_handler(HTTPException)
     async def _say_what_is_wrong(request, exc):
-        if request.method != "GET" or request.url.path.startswith(("/api/", "/static/", "/metrics")):
+        if request.method != "GET" or request.url.path.startswith(("/api/", "/static/")):
             return await http_exception_handler(request, exc)
         missing = exc.status_code == 404
         return get_templates().TemplateResponse(request, "error.html", {
@@ -149,7 +149,6 @@ def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
     from src.ui.v2.routers import auth as auth_router
     from src.ui.v2.routers import calibration as calibration_router
     from src.ui.v2.routers import health as health_router
-    from src.ui.v2.routers import metrics as metrics_router  # A7
     from src.ui.v2.routers import pages as pages_router
     from src.ui.v2.routers import positions as positions_router
     from src.ui.v2.routers import sources as sources_router
@@ -158,7 +157,6 @@ def create_app(*, restored_ledger: Optional[Path] = None) -> FastAPI:
     from src.ui.v2.routers import traders as traders_router
 
     app.include_router(health_router.router)
-    app.include_router(metrics_router.router)  # A7: /metrics for Prometheus scraping
     app.include_router(auth_router.router)
     app.include_router(pages_router.router)
     app.include_router(calibration_router.router)

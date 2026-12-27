@@ -283,7 +283,7 @@ def init_database(logger: logging.Logger) -> None:
 
 
 def log_persistence_info(logger: logging.Logger) -> None:
-    """Log persistence paths for Railway debugging."""
+    """Log where the database lies and whether that place outlives the container."""
     try:
         uid = os.getuid()
     except AttributeError:

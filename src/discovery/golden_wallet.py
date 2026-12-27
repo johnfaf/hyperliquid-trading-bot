@@ -1179,16 +1179,6 @@ def save_wallet_fills(address: str, penalised_fills: List[PenalisedFill]):
         logger.debug(f"Saved {len(penalised_fills)} fills for {address[:10]}")
 
 
-def get_golden_wallets() -> List[Dict]:
-    """Get all wallets flagged as golden."""
-    with _get_db() as conn:
-        rows = conn.execute(
-            "SELECT * FROM golden_wallets WHERE is_golden = 1 "
-            "ORDER BY penalised_pnl DESC"
-        ).fetchall()
-        return [dict(r) for r in rows]
-
-
 def purge_non_golden_wallets() -> int:
     """
     Remove all non-golden wallets from the golden_wallets table + their fills.
@@ -1370,5 +1360,3 @@ def run_golden_scan(max_wallets: int = 200) -> Dict:
             )
 
     return summary
-
-

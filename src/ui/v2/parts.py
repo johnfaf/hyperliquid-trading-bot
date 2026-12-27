@@ -147,10 +147,6 @@ def _large_trades(bot, facts):
     return ON, f"Found {many(stats['whales_found'], 'large trade')} in {many(stats['scan_count'], 'look')} since the start."
 
 
-def _strong_weak(bot, facts):
-    return (ON, "") if config.CROSS_SECTIONAL_ENABLED else (OFF, "CROSS_SECTIONAL_ENABLED is false.")
-
-
 # Source, name, what it does, health record, how it is doing
 IDEAS = (
     ("strategy", "Strategies of other wallets", "Finds out how profitable wallets trade, and does the same.",
@@ -162,7 +158,6 @@ IDEAS = (
     ("polymarket", "Polymarket odds", "Takes fast moves in crypto questions as a hint. It only reads them.",
      "polymarket", _polymarket),
     ("ml_alpha", "Learned forecast", "Learns from past prices where a coin goes next.", "alpha_pipeline", _learned),
-    ("cross_sectional", "Strong against weak", "Buys the strongest coins and shorts the weakest.", None, _strong_weak),
 )
 
 

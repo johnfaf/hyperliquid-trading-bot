@@ -20,16 +20,15 @@ the underlying env var — the tier alone will not do it.
 
 **Advancement is operator-driven.**  The bot does not auto-advance from
 T0 → T1 → T2 based on its own judgment about P&L.  The operator flips
-``LIVE_TIER`` manually after confirming the advance gates documented in
-``docs/SCALING_RUNBOOK.md``.  This is a financial-judgment call that does
-not belong in the bot itself.
+``LIVE_TIER`` by hand.  This is a financial-judgment call that does not
+belong in the bot itself.
 
 Typical rollout::
 
     T0 canary  →  T1 seed  →  T2 growth  →  T3 scale  →  T4 full
 
-Each step should run for at least a handful of trading sessions before
-advancing.  See the runbook for explicit checkpoints.
+Each step should run for at least a handful of trading sessions, without a
+loss and without a stop of the kill switch, before the next one.
 """
 from __future__ import annotations
 
@@ -59,7 +58,7 @@ class ScalingTier:
     #: Kelly aggressiveness multiplier (applied on top of config KELLY_MULTIPLIER).
     #: 1.0 = no dampening; <1.0 = shrink sizes.
     kelly_dampen: float = 1.0
-    #: One-line human description, shown in /healthz and logs.
+    #: One-line human description, shown in the log.
     description: str = ""
     #: Suggested minimum days before considering advancement.  Informational only.
     min_days_recommended: int = 1

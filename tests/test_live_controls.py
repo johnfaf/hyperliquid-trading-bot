@@ -3805,7 +3805,7 @@ def test_coerce_float_handles_string_int_dict_and_none():
 def test_normalize_position_handles_leverage_dict():
     """_normalize_position must not crash when leverage is returned as a
     dict (the clearinghouseState wire format).  Regression test for the
-    Railway crash chain:
+    crash chain:
       get_positions() crashed -> verify_fill returned None -> SL/TP
       placement skipped -> real positions left unprotected.
     """
@@ -3837,7 +3837,7 @@ def test_protect_orphaned_positions_places_sl_tp_for_unprotected(monkeypatch):
     """Positions with no reduce-only orders must get default SL/TP
     placed automatically on the next cycle.  This is the orphan
     recovery path for the crash that left ETH/BTC/HYPE/XRP/RESOLV
-    unprotected in the latest Railway log."""
+    unprotected."""
     placed_triggers: list = []
 
     class FakeFirewall:

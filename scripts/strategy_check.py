@@ -41,13 +41,13 @@ from src.backtest import recorded  # noqa: E402
 from src.backtest.candle_backtester import (  # noqa: E402
     STRATEGY_MAP, TIMEFRAME_MS, CandleBacktestConfig, signal_orders, strategy_signals,
 )
-from src.backtest.research_suite import DEFAULT_10_COIN_UNIVERSE  # noqa: E402
 from src.backtest.simulator import HOUR_MS, Costs, Exits, Limits  # noqa: E402
 from src.backtest.strategy_check import MIN_TRADES, check, runs_needed  # noqa: E402
 from src.data import signal_log  # noqa: E402
 from src.signals import crash_dips  # noqa: E402
 
 DEFAULT_FOLDER = ROOT / "data" / "history"
+COINS = ("BTC", "ETH", "SOL", "HYPE", "XRP", "DOGE", "BNB", "ADA", "AVAX", "LINK")
 
 
 def _day(value: str) -> int:
@@ -163,7 +163,7 @@ def show(reports: list[dict], coins: list[str], window: tuple[int, int, int], ar
 
 
 def download(args) -> int:
-    for coin in args.coins or DEFAULT_10_COIN_UNIVERSE:
+    for coin in args.coins or COINS:
         h = archive.download(coin, args.first, args.last, args.folder, base_url=args.archive_url)
         gaps = int((h.time[-1] - h.time[0]) // archive.BAR_MS + 1 - len(h.time))
         print(f"{coin}: {len(h.time):,} bars, {_date(h.time[0])} to {_date(h.time[-1])}, "

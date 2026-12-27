@@ -153,7 +153,7 @@ def test_dashboard_probe_uses_real_restored_ledger_schema(tmp_path, monkeypatch)
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "will-be-replaced")
     from src.core import build_info
-    monkeypatch.setattr(build_info, "_cached", None)
+    monkeypatch.setattr(build_info, "get_build_info", build_info.get_build_info.__wrapped__)     # Not the remembered answer
     assert probe(revision)["trade_rows"] == 0
 
 

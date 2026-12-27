@@ -60,6 +60,3 @@ anthropic>=0.39.0
 # Upgrade by editing this version + re-running the regen workflow.
 --extra-index-url https://download.pytorch.org/whl/cpu
 torch==2.6.0+cpu
-
-# ─── Optional extras (see requirements-optional.txt) ──────────
-# Install separately:  pip install -r requirements-optional.txt

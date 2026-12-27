@@ -19,10 +19,8 @@ HYPERLIQUID_EXCHANGE_URL = f"{HYPERLIQUID_API_URL}/exchange"
 
 # ─── Database ──────────────────────────────────────────────────
 # Priority: HL_BOT_DB env var > /data/ volume > local ./data/
-# On Railway: set HL_BOT_DB=/data/bot.db in Variables tab, or the code
-# auto-detects the /data volume if it exists and is writable.
 def _can_use_persistent_volume() -> bool:
-    """Return True when Railway-style /data persistence is actually available."""
+    """True when there is a /data folder that can be written to, as in a container."""
     if os.name == "nt":
         return False
 
@@ -45,7 +43,7 @@ def _resolve_db_path() -> str:
     env_db = os.environ.get("HL_BOT_DB")
     if env_db:
         return env_db
-    # 2. Use Railway-style persistent volume only on supported platforms.
+    # 2. The /data volume of a container
     if _can_use_persistent_volume():
         return "/data/bot.db"
     # 3. Fallback to local ./data/
@@ -61,8 +59,7 @@ _HAS_PERSISTENT_VOLUME = DB_PATH.startswith("/data")
 _raw_db_backend = os.environ.get("DB_BACKEND", "sqlite").strip().lower()
 _POSTGRES_DSN_CANDIDATES = (
     ("POSTGRES_DSN", os.environ.get("POSTGRES_DSN", "")),
-    # Railway exposes Postgres as DATABASE_URL by default.  Accept it so
-    # operators do not accidentally run SQLite after selecting Postgres.
+    # Many hosting services give it one of these names.
     ("DATABASE_URL", os.environ.get("DATABASE_URL", "")),
     ("DATABASE_PRIVATE_URL", os.environ.get("DATABASE_PRIVATE_URL", "")),
 )
@@ -714,44 +711,6 @@ ATR_STOP_NOISE_FLOOR_BPS = _safe_env_float(
     "ATR_STOP_NOISE_FLOOR_BPS", 50.0, lo=0.0, hi=1000.0,
 )
 
-# ── A4: HL ↔ CEX funding-carry shadow telemetry ─────────────────────────
-# When enabled, every cross-venue confirmation call that sees both an HL
-# and a CEX funding rate runs evaluate_carry() and logs the resulting
-# CarryOpportunity (actionable / vetoed + edge). PURE TELEMETRY — never
-# mutates the cross-venue signal or routes a real order. Designed for
-# the 2-week shadow-mode validation before any execution wiring lands.
-#
-# DEFAULT OFF. Flip true to populate logs for the shadow evaluator.
-FUNDING_CARRY_SHADOW_ENABLED = _safe_env_bool("FUNDING_CARRY_SHADOW_ENABLED", False)
-FUNDING_CARRY_SHADOW_MIN_EDGE_BPS = _safe_env_float(
-    "FUNDING_CARRY_SHADOW_MIN_EDGE_BPS", 8.0, lo=0.0, hi=500.0,
-)
-FUNDING_CARRY_SHADOW_HOLD_HOURS = _safe_env_float(
-    "FUNDING_CARRY_SHADOW_HOLD_HOURS", 4.0, lo=0.25, hi=24.0,
-)
-
-# ── A6: maker-first execution policy SHADOW telemetry ───────────────────
-# When enabled, every live entry order placement also runs the
-# MakerExecutionPolicy.decide() function against a synthesized BBO
-# (mid ± MAKER_FIRST_SHADOW_SPREAD_BPS / 2) and the source-class
-# default policy, logging the recommended action: POST_ALO / HOLD /
-# REPOST_AT_BBO / TAKER_FALLBACK / ABANDON / FILLED.
-#
-# PURE TELEMETRY -- the actual order placement path is unchanged.
-# Designed to populate a few thousand decisions before any live
-# wiring lands, so we can validate:
-#   1. Are signals reaching the entry order WITHIN max_signal_age_s
-#      under the per-source default policies? (If not, raise the
-#      timeout or admit the lane is too slow for taker fallback.)
-#   2. What's the action histogram per source class? (If it's all
-#      ABANDON-stale, copy_trade is too slow for maker-only.)
-#
-# DEFAULT OFF. Flip true to start populating MAKER_SHADOW logs.
-MAKER_FIRST_SHADOW_ENABLED = _safe_env_bool("MAKER_FIRST_SHADOW_ENABLED", False)
-MAKER_FIRST_SHADOW_SPREAD_BPS = _safe_env_float(
-    "MAKER_FIRST_SHADOW_SPREAD_BPS", 1.0, lo=0.1, hi=100.0,
-)
-
 # Regime reversal supervision for open LIVE positions.
 # Default mode is intentionally staged: detect confirmed opposite regimes and
 # tighten protection, but do not flatten/reverse real capital unless the
@@ -1058,21 +1017,6 @@ PORTFOLIO_NET_EXPOSURE_CAP_ENABLED = os.environ.get(
 ).lower() in ("true", "1", "yes")
 PORTFOLIO_MAX_SAME_SIDE_POSITIONS = int(
     os.environ.get("PORTFOLIO_MAX_SAME_SIDE_POSITIONS", "3")
-)
-# ── Cross-sectional market-neutral signal (signal #7, default OFF) ──
-# Per-coin directional bets leave the book implicitly long-beta. When enabled,
-# each cycle ranks CROSS_SECTIONAL_UNIVERSE by trailing momentum and emits a
-# market-neutral basket: long the top-K, short the bottom-K. Isolates relative
-# alpha. OFF => not injected (zero behaviour change).
-CROSS_SECTIONAL_ENABLED = os.environ.get(
-    "CROSS_SECTIONAL_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-CROSS_SECTIONAL_TOP_K = int(os.environ.get("CROSS_SECTIONAL_TOP_K", "3"))
-CROSS_SECTIONAL_LOOKBACK = int(os.environ.get("CROSS_SECTIONAL_LOOKBACK", "24"))
-CROSS_SECTIONAL_UNIVERSE = os.environ.get(
-    "CROSS_SECTIONAL_UNIVERSE",
-    "BTC,ETH,SOL,BNB,XRP,DOGE,HYPE,TAO,ZEC,ALGO,HBAR,ZRO,FARTCOIN,"
-    "TRUMP,MOODENG,MORPHO,PENGU,MET,MON,XPL",
 )
 # ── Meta-labeling size scaling (signal #8 / PR-A, default OFF) ──
 # Scale position size by the calibrated win-probability of the specific trade
@@ -1761,7 +1705,7 @@ HEDGER_RATE_LIMIT_MS = int(os.environ.get("HEDGER_RATE_LIMIT_MS", 100))
 FAST_CYCLE_INTERVAL = 60           # 1 minute — position management
 TRADING_CYCLE_INTERVAL = int(os.environ.get("TRADING_CYCLE_INTERVAL", 900))   # 15 minutes — regime + trading (was 5 min, too frequent)
 DISCOVERY_CYCLE_INTERVAL = int(os.environ.get("DISCOVERY_CYCLE_INTERVAL", 86400))  # 24 hours — leaderboard scan
-# Env-overridable so you can change on Railway without redeploying code:
+# Can be changed without new code:
 #   TRADING_CYCLE_INTERVAL=180  → trade every 3 min (high vol)
 #   DISCOVERY_CYCLE_INTERVAL=43200  → discover every 12h
 

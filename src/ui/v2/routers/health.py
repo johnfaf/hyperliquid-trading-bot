@@ -1,8 +1,4 @@
-"""Health & readiness endpoints for the v2 dashboard.
-
-Mirrors v1's contract so existing probes (Railway, Telegram, etc.)
-keep working when v2 is fronted by the same port.
-"""
+"""Whether the bot runs, which version, and in which mode.  The container and the update script ask here."""
 from __future__ import annotations
 
 import logging

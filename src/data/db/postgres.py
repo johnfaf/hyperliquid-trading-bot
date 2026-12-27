@@ -18,21 +18,7 @@ logger = logging.getLogger(__name__)
 
 _pool = None
 _pool_lock = threading.Lock()
-_LOCAL_POSTGRES_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _HOST_KV_RE = re.compile(r"(?:^|\s)host=(?P<host>[^\s]+)")
-
-
-def _is_hosted_runtime() -> bool:
-    """Best-effort detection for managed deployments like Railway."""
-    hosted_markers = (
-        "RAILWAY_ENVIRONMENT_ID",
-        "RAILWAY_PROJECT_ID",
-        "RAILWAY_SERVICE_ID",
-        "RENDER",
-        "K_SERVICE",
-        "FLY_APP_NAME",
-    )
-    return any(os.environ.get(marker) for marker in hosted_markers)
 
 
 def _extract_dsn_host(dsn: str) -> str:
@@ -63,17 +49,8 @@ def get_postgres_config_error(backend: str, dsn: str) -> str:
     if not dsn:
         return (
             "A Postgres connection string is required when DB_BACKEND is "
-            "'postgres' or 'dualwrite'. Set POSTGRES_DSN or Railway's "
-            "DATABASE_URL/DATABASE_PRIVATE_URL to a managed Postgres string such as "
+            "'postgres' or 'dualwrite'. Set POSTGRES_DSN to one such as "
             "postgresql://user:pass@host:5432/dbname?sslmode=require"
-        )
-
-    host = _extract_dsn_host(dsn)
-    if _is_hosted_runtime() and host in _LOCAL_POSTGRES_HOSTS:
-        return (
-            "POSTGRES_DSN points to localhost inside a hosted deployment. "
-            "Use the managed Postgres DATABASE_URL for this environment instead "
-            "of a local sample DSN."
         )
 
     return ""

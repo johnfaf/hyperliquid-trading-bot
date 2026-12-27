@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 
-# Force unbuffered stdout/stderr for Docker/Railway log visibility
+# Force unbuffered stdout/stderr so that the container's log shows each line at once
 # Belt-and-suspenders: also set via PYTHONUNBUFFERED=1 in Dockerfile
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(line_buffering=True, encoding="utf-8", errors="backslashreplace")
@@ -35,7 +35,7 @@ if hasattr(sys.stderr, 'reconfigure'):
 sys.path.insert(0, os.path.dirname(__file__))
 
 # Load .env BEFORE importing config so os.environ.get() calls pick up values.
-# On Railway/Docker the vars come from the platform; load_dotenv() is a no-op
+# In a container the vars come from outside; load_dotenv() is a no-op
 # when variables are already set, so this is always safe to call.
 try:
     from dotenv import load_dotenv

@@ -461,26 +461,9 @@ def test_localhost_postgres_dsn_is_allowed_for_local_development():
     ) == ""
 
 
-def test_hosted_localhost_postgres_dsn_is_rejected_on_railway(monkeypatch):
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT_ID", "env_123")
-
-    error = postgres_module.get_postgres_config_error(
-        "postgres",
-        "postgresql://postgres:secret@localhost:5432/hyperliquid_bot",
-    )
-
-    assert "localhost" in error
-    assert "managed Postgres" in error
-
-
 def test_dualwrite_init_postgres_schema_degrades_when_postgres_is_misconfigured(monkeypatch, caplog):
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT_ID", "env_123")
     monkeypatch.setattr(router.config, "DB_BACKEND", "dualwrite")
-    monkeypatch.setattr(
-        router.config,
-        "POSTGRES_DSN",
-        "postgresql://postgres:secret@localhost:5432/hyperliquid_bot",
-    )
+    monkeypatch.setattr(router.config, "POSTGRES_DSN", "")
 
     called = {"value": False}
 
@@ -497,20 +480,14 @@ def test_dualwrite_init_postgres_schema_degrades_when_postgres_is_misconfigured(
 
 
 def test_postgres_init_postgres_schema_raises_when_postgres_is_misconfigured(monkeypatch):
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT_ID", "env_123")
     monkeypatch.setattr(router.config, "DB_BACKEND", "postgres")
-    monkeypatch.setattr(
-        router.config,
-        "POSTGRES_DSN",
-        "postgresql://postgres:secret@localhost:5432/hyperliquid_bot",
-    )
+    monkeypatch.setattr(router.config, "POSTGRES_DSN", "")
 
-    with pytest.raises(RuntimeError, match="localhost"):
+    with pytest.raises(RuntimeError, match="POSTGRES_DSN"):
         router.init_postgres_schema()
 
 
 def test_dualwrite_init_postgres_schema_degrades_when_migrations_fail(monkeypatch, caplog):
-    monkeypatch.delenv("RAILWAY_ENVIRONMENT_ID", raising=False)
     monkeypatch.setattr(router.config, "DB_BACKEND", "dualwrite")
     monkeypatch.setattr(
         router.config,

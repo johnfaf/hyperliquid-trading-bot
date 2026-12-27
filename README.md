@@ -1,34 +1,50 @@
 # Hyperliquid Auto-Research Trading Bot
 
-An autonomous research bot that discovers profitable traders on Hyperliquid, classifies their strategies, scores them over time, and paper-trades the best ones. Ships with a reproducible sample dataset so you can run a full backtest from a fresh checkout.
+A research bot for Hyperliquid. It looks for profitable traders, works out how they trade, scores what it finds and trades the best of it **on paper**, next to built-in strategies, options flow and other sources. A private dashboard shows what it does and why.
+
+**It has not shown a profit yet.** Of everything in here only the [crash buyer](docs/crash-buyer.md) passes the [check on past prices](docs/strategy-check.md). Everything runs on paper by default, and new real trades of the main bot are held back whatever the settings say.
 
 ## Quick Start
 
 ```bash
-# Clone and install
-git clone <repo-url> && cd "hyperliquid trading bot"
+git clone https://github.com/johnfaf/hyperliquid-trading-bot && cd hyperliquid-trading-bot
 pip install -r requirements.txt
 
-# Seed sample data and run a backtest (no API keys needed)
+# Fill a database with made-up data and run a backtest (no keys, no network)
 python scripts/seed_and_replay.py
 
-# Run the live bot loop (requires websocket-client, eth_account)
+# Run the bot, on paper. Set DASHBOARD_AUTH_TOKEN first to open its dashboard
 python main.py
 ```
 
-The seed-and-replay script populates the database with 3 golden wallets, 5 strategies, and ~600 deterministic fills, then runs the backtester against them. Everything is seeded with `seed=42` so results are identical across machines.
+`seed_and_replay.py` writes 3 wallets, 5 strategies and about 600 fills and runs the backtester on them. It uses `seed=42`, so the result is the same on every machine.
+
+All guides, with one line about each: [docs/README.md](docs/README.md).
 
 ## How It Works
 
-The bot runs a 3-tier scheduling loop:
+The bot runs on three clocks:
 
-**Tier 1 — Fast (60s):** Position management, stop-loss/take-profit checks, copy-trade scanning.
-
-**Tier 2 — Trading (15 min):** Market regime detection, strategy scoring, signal processing through a 5-layer pipeline (scorer, signal processor, decision engine, firewall, paper trader).
-
-**Tier 3 — Discovery (24h):** Leaderboard scanning of top 2000 traders, bot detection, strategy identification, golden wallet evaluation.
+- **Every minute:** checks open trades against their stop and target, looks for new trades of the best wallets.
+- **Every 15 minutes:** reads the market phase of each coin, scores strategies, and sends every idea through the [signal pipeline](#signal-pipeline).
+- **Once a day:** goes through the 2,000 best traders of the leaderboard, sorts out bots, and works out how the others trade.
 
 Most ideas are refused, on purpose. Each one has to pass checks on its data, its size, the limits for losses and open trades, waiting times, funding, and the coin's own trend. [Which price rules are used, and how they did on real prices since 2020](docs/entry-rules.md). Every refusal has a name: the dashboard page **Refusals** counts them and shows an hour later whether each kind was right.
+
+## Dashboard
+
+It starts with the bot at `http://127.0.0.1:8080`. `DASHBOARD_AUTH_TOKEN` is what you type to sign in; without one nobody gets in. On a server keep it on the loopback address and open it [through an SSH tunnel](docs/private-dashboard-access.md).
+
+| Page | Shows |
+|------|-------|
+| Overview | The paper account, open trades, and what needs attention |
+| Status | Every part of the bot: whether it works right now, and what it waits for |
+| Refusals | Why ideas did not become trades, and whether refusing them was right |
+| Positions, Trades | Open and closed trades, with the reasons to open and close each |
+| Crash Buyer, Rewards, Stock Pilot | The three accounts that trade by rules of their own |
+| Sources, Traders | Where ideas come from, how each source did, and which wallets are followed |
+| Audit | Every single decision, step by step |
+| Settings | What is switched on |
 
 ## Crash Buyer
 
@@ -47,127 +63,90 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 
 ```
 .
-├── main.py                          # Orchestrator & CLI entry point
-├── config.py                        # All configuration (env-overridable)
-├── cli.py                           # CLI command definitions
-├── requirements.txt                 # Production dependencies
-├── Dockerfile                       # Container image (Railway/Docker)
-├── Procfile                         # Process definition
-├── docs/
-│   └── SCALING_RUNBOOK.md           # Live capital ramp checklist and tier ladder
-├── fixtures/
-│   └── sample_data.json             # Reproducible sample dataset
-├── .gitattributes                   # Enforces LF in-repo (kills CRLF diff churn)
-├── scripts/
-│   ├── seed_and_replay.py           # Seed DB + run backtest (one command)
-│   ├── prune_low_evidence_traders.py # Dry-run-first prune of 0-evidence/0-ROI trader rows
-│   └── run_crash_monte_carlo.py     # Stress testing
+├── main.py                          # Starts everything
+├── config.py                        # All settings, most of them from environment variables
+├── cli.py                           # The command line
+├── requirements.txt                 # What to install; requirements.lock pins it for the image
+├── Dockerfile
+├── docs/                            # Guides and studies, listed in docs/README.md
+├── deploy/                          # How it runs on a server
+├── migrations/                      # Tables of the optional Postgres copy
+├── scripts/                         # Command-line tools and studies
+├── tradingview/                     # Draws the bot's trades on a TradingView chart
 ├── src/
 │   ├── core/
-│   │   ├── boot.py                  # Logging, DB init, dependency check
-│   │   ├── api_manager.py           # Rate limiter (token bucket + circuit breaker)
-│   │   ├── subsystem_registry.py    # Build and wire subsystems
-│   │   ├── health_registry.py       # Per-subsystem health tracking
-│   │   ├── health_reporter.py       # Health endpoint
-│   │   ├── dependency_validator.py  # Boot-time package check
-│   │   ├── env_utils.py             # Safe env-var parsing helpers
-│   │   ├── account_basis.py         # Canonical live-vs-paper account-basis resolver + invariant
-│   │   ├── build_info.py            # Deployed commit/build identity (/api/health, startup banner)
-│   │   ├── task_runner.py           # Background thread manager
-│   │   └── cycles/
-│   │       ├── fast_cycle.py        # Tier 1: SL/TP, copy scanning
-│   │       ├── trading_cycle.py     # Tier 2: regime, scoring, trading
-│   │       ├── research_cycle.py    # Tier 3: leaderboard, bot detection
-│   │       └── reporting_cycle.py   # Daily report generation
+│   │   ├── boot.py                  # Log, package check, database
+│   │   ├── subsystem_registry.py    # Builds the parts and connects them
+│   │   ├── health_registry.py       # Which parts work
+│   │   ├── api_manager.py           # Shares the exchange's request limit between all parts
+│   │   ├── account_basis.py         # Which balance a trade is sized with
+│   │   ├── build_info.py            # Which version is running
+│   │   ├── task_runner.py           # Background threads
+│   │   └── cycles/                  # Every minute, every 15 minutes, once a day
 │   ├── data/
-│   │   ├── database.py              # SQLite schema, persistence, backup/restore
-│   │   ├── hyperliquid_client.py    # Hyperliquid API wrapper (V3)
-│   │   ├── cryptocom_client.py      # Crypto.com adapter
-│   │   ├── options_flow.py          # Deribit/Binance options flow
-│   │   ├── polymarket_public.py     # Polymarket's order books, trades and reward pools, no key needed
-│   │   ├── polymarket_scanner.py    # Polymarket prediction markets
-│   │   └── exchange_aggregator.py   # Multi-exchange data
+│   │   ├── database.py              # The SQLite database
+│   │   ├── housekeeping.py          # Deletes stored rows that nothing reads any more
+│   │   ├── hyperliquid_client.py    # Prices, wallets and fills from Hyperliquid
+│   │   ├── decision_journal.py      # Why each idea was taken or refused
+│   │   ├── refusals.py              # One name and one plain sentence for every reason
+│   │   ├── signal_log.py            # Keeps what each source said, for later tests
+│   │   ├── event_scanner.py         # Dates of US figures and Fed decisions, outages
+│   │   ├── options_flow.py          # Large option trades on Deribit
+│   │   ├── polymarket_scanner.py    # Fast moves in Polymarket's crypto questions
+│   │   └── db/                      # The optional copy in Postgres
 │   ├── discovery/
-│   │   ├── trader_discovery.py      # Leaderboard scan, top trader tracking
-│   │   ├── adaptive_bot_detector.py # Signal-based bot detection
-│   │   ├── golden_wallet.py         # 90d fill download + penalised equity
-│   │   └── golden_bridge.py         # Golden wallets → live copy trading
+│   │   ├── trader_discovery.py      # Goes through the leaderboard
+│   │   ├── adaptive_bot_detector.py # Sorts out bots
+│   │   └── golden_wallet.py         # Tests wallets on 90 days of their fills, with costs
 │   ├── analysis/
-│   │   ├── strategy_identifier.py   # Classify trader strategies
-│   │   ├── strategy_scorer.py       # 5-dimension scoring + time decay
-│   │   ├── regime_detector.py       # Market regime (trending/ranging/volatile)
-│   │   ├── features.py              # Feature engineering
-│   │   ├── sharpe_calculator.py     # Sharpe ratio computation
-│   │   └── shadow_tracker.py        # Top trader shadowing
+│   │   ├── strategy_identifier.py   # Works out how a wallet trades
+│   │   ├── strategy_scorer.py       # Five numbers per strategy, fading with time
+│   │   ├── regime_detector.py       # Market phase of each coin
+│   │   ├── refused_signals.py       # Plays refused ideas to their end
+│   │   └── features.py              # Numbers from candles
 │   ├── signals/
-│   │   ├── signal_schema.py         # TradeSignal dataclass (universal contract)
-│   │   ├── signal_processor.py      # Cull → dedup → conflict → compress
-│   │   ├── decision_engine.py       # Composite ranking + execution priority
-│   │   ├── decision_firewall.py     # 11-point validation gate
-│   │   ├── kelly_sizing.py          # Kelly criterion position sizing
-│   │   ├── agent_scoring.py         # Source reliability tracking
-│   │   ├── calibration.py           # Prediction calibration
-│   │   ├── predictive_regime_forecaster.py  # 5-input composite forecaster
-│   │   ├── xgboost_regime_forecaster.py     # ML regime prediction
-│   │   ├── llm_filter.py            # LLM-based signal filtering
-│   │   ├── bandit_allocator.py      # A2: Thompson-sampling source allocator (module-only)
+│   │   ├── signal_schema.py         # What an idea looks like
+│   │   ├── strategy_side.py         # Which way a strategy trades
+│   │   ├── signal_processor.py      # Drops, merges and sorts ideas
+│   │   ├── decision_engine.py       # Ranks them
+│   │   ├── decision_firewall.py     # Every check before a trade
+│   │   ├── ev_gate.py               # Does the idea earn more than it costs?
+│   │   ├── agent_scoring.py         # How reliable each source is
+│   │   ├── calibration.py           # Does 60% sure mean right in 60% of cases?
+│   │   ├── kelly_sizing.py          # Size
+│   │   ├── alpha_arena.py           # Ten built-in strategies compete
 │   │   ├── crash_dips.py            # When to buy a market-wide crash
-│   │   ├── polymarket_offers.py     # Where to rest offers that earn Polymarket's rewards
-│   │   ├── funding_carry.py         # A4: HL ↔ CEX funding-carry math (module-only)
-│   │   └── alpha_arena.py           # Strategy tournament
+│   │   └── polymarket_offers.py     # Where to rest offers that earn Polymarket's rewards
 │   ├── trading/
-│   │   ├── paper_trader.py          # Paper trading (firewall + slippage)
-│   │   ├── copy_trader.py           # Copy trading engine
-│   │   ├── crash_buyer.py           # Paper account that buys market-wide crashes
+│   │   ├── paper_trader.py          # The paper account
+│   │   ├── copy_trader.py           # Copies trades of the best wallets
+│   │   ├── paper_watch.py           # Looks at open paper trades every five seconds
+│   │   ├── equity_risk.py           # Limits for losses per day and from the best value
+│   │   ├── portfolio_rotation.py    # When a better idea may replace an open trade
+│   │   ├── crash_buyer.py           # Paper account of the crash buyer
 │   │   ├── crash_orders.py          # The same with orders on Hyperliquid
-│   │   ├── hyperliquid_account.py   # The account those orders go to: testnet.py (play money) or real_money.py
 │   │   ├── crash_lock.py            # When it may use real money
-│   │   ├── crash_alarm.py           # Sends an email, through Healthchecks.io, when the crash buyer stops
-│   │   ├── crash_report.py          # What the crash buyer tells the dashboard
 │   │   ├── polymarket_rewards.py    # Practice account that earns Polymarket's rewards
-│   │   ├── live_trader.py           # Live execution (agent-wallet signing)
-│   │   ├── maker_first_executor.py  # A6: maker-first execution policy (module-only)
-│   │   ├── scaling_tiers.py         # T0-T4 live scaling ladder
-│   │   ├── cross_venue_hedger.py    # Multi-exchange hedging
-│   │   └── trade_memory.py          # Trade outcome memory
-│   ├── exchanges/
-│   │   ├── base_adapter.py          # Exchange interface
-│   │   ├── hyperliquid_adapter.py   # Hyperliquid adapter
-│   │   ├── lighter_adapter.py       # Lighter exchange adapter
-│   │   ├── scanner.py               # Multi-exchange scanner
-│   │   ├── whale_scanner.py         # Whale activity detection
-│   │   └── cross_venue.py           # Cross-venue arbitrage
+│   │   ├── live_trader.py           # Real orders of the main bot
+│   │   └── scaling_tiers.py         # Steps from small to larger real orders
+│   ├── exchanges/                   # Hyperliquid, and a comparison with Lighter
 │   ├── backtest/
-│   │   ├── backtester.py            # Event-driven backtester
-│   │   ├── simulator.py             # The shared market simulator: fills, exits, costs, funding
-│   │   ├── strategy_check.py        # Pass/fail verdict for strategies and arena agents
-│   │   ├── history.py               # Verified 5m price and funding history
-│   │   ├── candle_backtester.py     # Candle strategies, run through the simulator
-│   │   ├── data_fetcher.py          # Historical data fetcher
-│   │   ├── replay/                  # Deterministic full-pipeline replay harness
-│   │   └── monte_carlo.py           # Monte Carlo stress testing
-│   ├── learning/
-│   │   └── promotion_stats.py       # Deflated Sharpe Ratio for the investor report
-│   ├── notifications/
-│   │   ├── telegram_alerts.py       # Telegram alerts
-│   │   ├── telegram_bot.py          # Telegram command handler
-│   │   ├── metrics.py               # A7: Prometheus telemetry (/metrics, no-op fallback)
-│   │   └── ws_position_monitor.py   # WebSocket position monitor
-│   └── ui/
-│       ├── v2/                      # The dashboard
-│       ├── reporter.py              # Report generation
-│       └── report_exporter.py       # Report export
-├── tests/                           # pytest test suite
-├── data/                            # SQLite database (gitignored)
-├── logs/                            # bot.log, at most 100 MB (gitignored)
-├── reports/                         # Generated reports (gitignored)
-└── models/                          # ML models (XGBoost regime)
+│   │   ├── simulator.py             # One market for all tests: fills, exits, costs, funding
+│   │   ├── strategy_check.py        # Pass or fail for strategies and arena agents
+│   │   ├── history.py               # Checked 5-minute prices and funding since 2020
+│   │   ├── backtester.py            # Replays the fills of wallets
+│   │   └── replay/                  # Runs the whole bot on stored prices
+│   ├── learning/                    # What the bot learns from its own trades
+│   ├── notifications/               # Telegram, and following wallets over a WebSocket
+│   └── ui/v2/                       # The dashboard
+├── tests/
+├── data/, logs/, reports/, models/  # Written by the bot, not in the repository
 ```
 
 ## CLI Reference
 
 ```bash
-python main.py                    # Run the full 3-tier bot loop
+python main.py                    # Run the bot
 python main.py --once             # Single discovery + trading cycle, then exit
 python main.py --core-only        # Minimal profile (no optional scanners)
 python main.py --report           # Generate a report and exit
@@ -212,7 +191,7 @@ python scripts/run_rotation_shadow_mode.py     # 7-day rotation shadow mode
 
 ## Live Safety And Scaling
 
-The live path is intentionally conservative. Real order submission requires explicit operator controls, sticky emergency stops, exchange-state reconciliation, and a graduated capital ramp. The detailed operator checklist lives in [docs/SCALING_RUNBOOK.md](docs/SCALING_RUNBOOK.md).
+Real orders of the main bot need both switches below, and every safety net under them has to work. **On top of that, new real trades are held**: `/api/execution-mode` shows the reason as `live_entry_hold`, and no setting lifts it. The [crash buyer](docs/crash-buyer.md#real-money) has a lock of its own.
 
 ### Critical Live Guardrails
 
@@ -231,9 +210,9 @@ The live path is intentionally conservative. Real order submission requires expl
 - **Signed ML artifacts:** alpha model pickle artifacts require a valid HMAC sidecar before they are unpickled.
 - **Dual-write atomicity:** Postgres mirror writes no longer commit per statement; they commit through the owning DB transaction.
 
-### Scaling Tiers
+### Steps From Small to Larger Orders
 
-Set `LIVE_TIER` to climb capital exposure one rung at a time. Tiers are downward-only: they can tighten env-var limits, but they never expand beyond what the operator configured.
+`LIVE_TIER` limits real orders one step at a time. A step can only tighten what you set yourself, never widen it: with `LIVE_MAX_ORDER_USD=500` and `T2` an order has at most $100, with `LIVE_MAX_ORDER_USD=15` and `T3` at most $15.
 
 | Tier | Label | Max order | Max daily loss | Max position | Signals/day | Kelly dampen | Min days |
 |------|-------|-----------|----------------|--------------|-------------|--------------|----------|
@@ -243,41 +222,45 @@ Set `LIVE_TIER` to climb capital exposure one rung at a time. Tiers are downward
 | `T3` | scale | `$250` | `$600` | `$1,500` | `100` | `0.90` | `7` |
 | `T4` | full | env | env | env | env | `1.00` | manual |
 
-Use `/healthz` to confirm the resolved `active_tier`, `kelly_dampen`, `max_order_usd`, `max_position_size`, `daily_pnl_limit`, `kill_switch_active`, and `entry_metrics` after every deploy.
+- Go up one step only after its days are over, without a loss for the whole time, without a day that lost more than 60% of its daily limit, and without the kill switch firing. If it fired, start counting again.
+- The bot never goes up by itself. Change `LIVE_TIER`, restart, and read the line `LIVE_TIER=... active` in the log: it names the limits in force.
+- If anything looks wrong, go down first and look for the reason afterwards.
 
-### Operational Hardening
+### Built To Fail Safely
 
-- **Safe env parsing:** shared `safe_env_float`, `safe_env_int`, and `safe_env_bool` helpers clamp malformed or unsafe runtime settings instead of crashing or silently accepting bad values.
-- **Atomic backups:** DB JSON backups and feature-store pickle writes use temp-file + fsync + replace semantics to avoid corrupt restart files.
-- **Thread-safe metrics:** entry metrics and daily live state are guarded so the trading thread and dashboard thread cannot race.
-- **Runtime health snapshot:** dashboard/API exposes subsystem health, stale heartbeats, firewall rejection summary, live kill-switch state, active tier, and free-margin state.
-- **Rotation telemetry depth:** replacement decisions capture candidate/incumbent scores, reasons, and post-close outcomes.
-- **Decision replay harness:** `scripts/replay_decision_cycle.py` summarizes approval/rejection reasons and execution attribution by source/regime.
+- **Settings** that make no sense fall back to a safe value and say so in the log.
+- **Backups** and model files are written next to the old file and then swapped, so a crash cannot leave half a file.
+- **Replays:** `scripts/replay_decision_cycle.py` sums up why past ideas were taken or refused; `scripts/run_replay.py` runs the whole bot on stored prices.
 
-## Observability & Telemetry
+## What Is It Doing, and Why Not Trading?
 
-The bot answers "what is it doing and why isn't it trading?" without log archaeology:
+- **Dashboard:** *Status* says what each part waits for, *Refusals* why ideas did not become trades.
+- **Log:** every trading round writes `Decision summary (6h): N candidates -> X executed, Y rejected | top blocks: ...`.
+- **Which version runs:** `GET /api/health` returns the commit, and the log starts with `BUILD commit=...`.
+- **For scripts, after signing in:** `GET /api/audit/summary?hours=6` for the same summary, `GET /api/audit/source-pnl?days=7` for the result of each source, `GET /api/sources` and `GET /api/calibration` for the pages of that name.
 
-- **Deployed-build identity:** `GET /api/health` returns a `version` block (`commit`, `short`, `branch`, `deployment_id`, `environment`, `process_started_at`) and `main.py` logs a one-line `BUILD commit=… branch=… deploy=…` banner at startup, sourced from Railway's `RAILWAY_GIT_*` env (local `git` fallback). Confirms the running bot is on the merged commit.
-- **Why-not-trading rollup:** every trading cycle logs `Decision summary (6h): N candidates -> X executed, Y rejected | top blocks: …` and `GET /api/audit/summary?hours=6` returns the same rollup as JSON (counts by `final_status`, top rejection reasons, by source/coin). Best-effort — a journal hiccup never affects trading.
-- **Per-source realized PnL:** `GET /api/audit/source-pnl?days=7` rolls up `decision_outcomes` by source (trades / acted / wins / losses / realized PnL / win-rate) so "which source actually makes money?" is provable, not inferred.
-- **Prometheus (A7):** `GET /metrics` exposes decision/rejection counters and SLOs. Graceful no-op if `prometheus_client` is absent; disable with `METRICS_ENABLED=false`.
+## Switched-Off Parts
 
-### Alpha & Robustness Lanes (A1–A7)
+Each of them has tests, but nobody has shown yet that it makes the results better. Turn on one at a time, on paper, and compare.
 
-Shipped as isolated, tested modules so each can be backtested/shadow-tested before it touches live execution:
+| Setting | What it would do |
+|---------|------------------|
+| `COPY_TRADER_EDGE_RANK_ENABLED` | Picks the wallets to copy by how often they win, careful with short records, instead of by profit |
+| `COPY_FORWARD_EDGE_ENABLED` | The same, but recent trades count more. Needs the one above |
+| `COPY_SUBBOOK_EDGE_ENABLED` | Copies a wallet only in coins and directions in which copying it paid |
+| `DECISION_EV_FIRST_ENABLED` | Ranks ideas by what they should earn after costs instead of by the mixed score |
+| `MICROSTRUCTURE_IC_WEIGHT_ENABLED` | Trusts a source more when its confidence predicted results. Needs the one above |
+| `CALIBRATION_HIERARCHICAL_ENABLED` | Lets a source with few trades borrow from similar ones when its confidence is corrected |
+| `AGENT_BANDIT_ALLOCATOR_ENABLED` | Rates sources by their wins and losses instead of by fixed rules (`scripts/a2_thompson_divergence_report.py` compares the two) |
+| `META_LABEL_ENABLED` | Larger trades when the chance to win is better, smaller ones when it is worse |
+| `LEVERAGE_EDGE_PROPORTIONAL_ENABLED` | Leverage follows the confidence instead of the copied trader's habit |
+| `RL_SIZER_APPLY_TO_ORDERS` | Lets the learned position sizer change the size. Without it, it only says what it would do |
+| `PORTFOLIO_NET_EXPOSURE_CAP_ENABLED` | At most three trades in the same direction |
+| `ATR_STOP_FLOOR_ENABLED` | Keeps every stop at least a normal move away (`scripts/a1_stop_floor_retro_sweep.py` replays past trades with it) |
+| `LIGHTER_STRATEGY_INJECTION_ENABLED` | Also takes over strategies of traders on the exchange Lighter |
+| `BREAK_EVEN_STOP_ENABLED`, `TRAILING_STOP_ENABLED`, `TIME_DECAY_SL_ENABLED`, `REGIME_FLIP_EXIT_ENABLED` | More ways to close real positions. They cancel the old stop before the new one stands, so for a moment there is none |
 
-| Lane | Capability | Status |
-|------|-----------|--------|
-| A1 | ATR-aware stop-loss floor | Flag-gated (`ATR_STOP_FLOOR_ENABLED=false`) |
-| A3 | Multiplier-cascade linter | In CI |
-| A7 | Prometheus telemetry + decision SLOs | **Runtime-active** (`/metrics`) |
-| A2 | Thompson-sampling source allocator (`bandit_allocator`) | Module-only (shadow before wiring) |
-| A5 | Deflated Sharpe (`promotion_stats`) | In the investor report |
-| A4 | HL ↔ CEX funding-carry math (`funding_carry`) | Module-only (shadow vs live funding) |
-| A6 | Maker-first execution policy (`maker_first_executor`) | Module-only (backtest vs orderbook) |
-
-A deterministic replay harness (`src/backtest/replay/`) reconstructs the full decision pipeline against recorded production state so gate-interaction regressions are caught before prod.
+Tested on past prices and taken out in December 2026: a strategy that traded against forced selling (-73% to -76% from 2020 to 2026), a brake for high funding (the trades it stopped did better than the others), and buying the three strongest coins while shorting the three weakest (-0.08% per day after costs, a loss in every year since 2022).
 
 ## Signal Pipeline
 
@@ -351,7 +334,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HL_BOT_DB` | `./data/bot.db` | Database path (Railway: `/data/bot.db`) |
+| `HL_BOT_DB` | `./data/bot.db` | Where the database is. On a server `/data/bot.db`, on a disk that outlives the container |
 | `TRADING_CYCLE_INTERVAL` | `900` | Trading cycle interval (seconds) |
 | `DISCOVERY_CYCLE_INTERVAL` | `86400` | Discovery cycle interval (seconds) |
 | `MAX_ACTIVE_STRATEGIES` | `25` | Max strategies in DB |
@@ -367,7 +350,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `ENABLE_XGBOOST_FORECASTER` | `true` | Enable ML regime model |
 | `LIVE_TRADING_ENABLED` | `false` | First live-control switch; must be paired with `LIVE_TRADING_DUAL_CONTROL_CONFIRM=true` before real orders are allowed |
 | `LIVE_TRADING_DUAL_CONTROL_CONFIRM` | `false` | Second live-control switch; prevents a single env var from enabling real-money trading |
-| `LIVE_TIER` | _(none)_ | Optional scaling rung: `T0`, `T1`, `T2`, `T3`, or `T4`; see [docs/SCALING_RUNBOOK.md](docs/SCALING_RUNBOOK.md) |
+| `LIVE_TIER` | _(none)_ | `T0` to `T4`, see [Steps from small to larger orders](#steps-from-small-to-larger-orders) |
 | `LIVE_MAX_ORDER_USD` | `150` | Operator per-order notional ceiling; tiers can only tighten this downward |
 | `LIVE_MAX_POSITION_SIZE_USD` | `LIVE_MAX_ORDER_USD` | Operator per-coin notional ceiling; also accepts legacy `HL_MAX_POSITION_SIZE` |
 | `LIVE_MAX_DAILY_LOSS_USD` | `100` | Config default for live daily loss limit |
@@ -386,7 +369,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `REGIME_REVERSAL_REVERSE_CONFIDENCE` | `0.82` | Higher confidence gate required for reverse entries |
 | `LIVE_EXTERNAL_KILL_SWITCH_FILE` | _(none)_ | Optional file path for external kill switch; fast cycle also defaults to `/data/KILL_SWITCH` |
 | `LIVE_KILL_SWITCH_STATE_FILE` | `/data/live_kill_switch_state.json` | Sticky kill-switch state restored on restart |
-| `SIGNAL_LOG_ENABLED` | `true` | Record copy, options, Polymarket, whale, liquidation and LLM signals for later testing |
+| `SIGNAL_LOG_ENABLED` | `true` | Record copy, options, Polymarket, whale and LLM signals for later testing |
 | `SIGNAL_LOG_MIN_FREE_MB` | `1024` | Stop recording signals below this much free disk |
 | `CRASH_BUYER_ENABLED` | `true` | Buy market-wide crashes in a paper account of its own. See [docs/crash-buyer.md](docs/crash-buyer.md) |
 | `CRASH_BUYER_BALANCE` | `2000` | Starting balance of that account |
@@ -394,6 +377,11 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `POLYMARKET_REWARDS_BALANCE` | `2000` | Practice money of that account |
 | `DASHBOARD_AUTH_TOKEN` | _(none)_ | What you type to sign in to the dashboard. Without one nobody gets in |
 | `DASHBOARD_HOST`, `PORT` | `127.0.0.1`, `8080` | Where the dashboard listens |
+| `DASHBOARD_SESSION_TTL_S` | `86400` | Seconds until you have to sign in again |
+| `DASHBOARD_TRUSTED_ORIGIN` | _(none)_ | The exact address of the dashboard when a proxy in front of it adds HTTPS |
+| `DASHBOARD_PROXY_TRUSTED_PEERS`, `DASHBOARD_TUNNEL_TRUSTED_PEERS` | _(none)_ | Addresses of that proxy, or of the end of an SSH tunnel. Others may sign in only over HTTPS or from the same machine |
+| `PAPER_PORTFOLIO_GUARD_ENABLED` | `false` | Stop opening paper trades after a bad day or too large a fall from the best value. On in the server's settings |
+| `PAPER_WATCH_ENABLED` | `false` | Look at open paper trades every five seconds. On in the server's settings. See [docs/paper-watch.md](docs/paper-watch.md) |
 | `ALPHA_MODEL_ARTIFACT_HMAC_KEY` | _(none)_ | HMAC key for signed alpha model artifacts; required when signed-artifact enforcement is enabled |
 | `ALPHA_MODEL_REQUIRE_SIGNED_ARTIFACTS` | `true` | Skip alpha model pickle artifacts unless their sidecar signature verifies |
 | `HL_WALLET_MODE` | `agent_only` | Wallet mode; only agent-wallet signing is permitted |
@@ -416,8 +404,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `FIREWALL_MARKET_READ_USES_OPTIONS_FLOW` | `true` | Let an idea that comes from what options traders pay, and that is sure enough, go against the coin's own trend |
 | `FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS` | `24` | What is blocked for past losses (a side, source, coin or copied wallet) may try one reduced paper trade after this many hours without such a trade; 0 = never, and never with real money |
 | `FEATURE_COPY_CANDIDATE_COINS_MAX` | `60` | Fold this many recent copy-candidate coins into the feature-precompute universe so copy signals stop dying on `data_readiness_missing` |
-| `ATR_STOP_FLOOR_ENABLED` | `false` | A1: enforce an ATR-aware minimum stop-loss distance (flag-gated pending backtest) |
-| `METRICS_ENABLED` | `true` | Expose Prometheus `/metrics` (graceful no-op if `prometheus_client` absent) |
+| `ATR_STOP_FLOOR_ENABLED` | `false` | Keep every stop at least a normal move away. See [Switched-off parts](#switched-off-parts) |
 | `DECISION_JOURNAL_ENABLED` | `true` | Record decision snapshots/outcomes that power the why-not-trading and source-PnL rollups |
 | `POLYMARKET_MAX_MARKETS_PER_SCAN` | `100` | Hard cap of ranked markets processed each scan |
 | `POLYMARKET_HISTORY_RETENTION_DAYS` | `1` | Days to keep the prices of Polymarket questions; 0 keeps everything, which adds a gigabyte every few days |
@@ -427,7 +414,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 ### Live Mode Notes
 
 - Real orders require both `LIVE_TRADING_ENABLED=true` and `LIVE_TRADING_DUAL_CONTROL_CONFIRM=true`.
-- Start with `LIVE_TIER=T0` or legacy canary mode, then advance one rung at a time only after the checklist in [docs/SCALING_RUNBOOK.md](docs/SCALING_RUNBOOK.md) passes.
+- Start with `LIVE_TIER=T0` or legacy canary mode, then go up [one step at a time](#steps-from-small-to-larger-orders).
 - `LIVE_TIER` caps are downward-only: raising `LIVE_TIER` alone cannot increase exposure if the operator env caps are lower.
 - `LIVE_MAX_DRAWDOWN_USD` must be set above zero before live dual-control can become deployable.
 - Creating `/data/KILL_SWITCH` is the quickest file-based emergency stop; remove it only after investigating and intentionally clearing the persisted kill-switch state.
@@ -435,7 +422,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 - Set `ALPHA_MODEL_ARTIFACT_HMAC_KEY` if the ML alpha pipeline should reuse saved model artifacts across restarts.
 - When live trading is deployable, exchange positions become the source of truth for exposure, decisioning, and health reporting.
 - The paper ledger remains as a shadow book for reporting and is reconciled back to exchange truth instead of driving live risk.
-- Paper-only paths such as standalone options-flow, liquidation-reversal, and arena champion execution are skipped while live trading is active so capital does not drift from the tracked book.
+- Paper-only paths such as standalone options flow and the arena champion are skipped while live trading is active so capital does not drift from the tracked book.
 
 ## Strategy Types
 
@@ -452,7 +439,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 
 ## Database Schema
 
-The bot uses SQLite with 13 tables. Key tables:
+Everything is in one SQLite file. The tables that matter most:
 
 **traders** — Top 2000 tracked traders (address, PnL, win rate, bot status).
 **strategies** — Detected strategies with 5-dimension scores.
@@ -464,19 +451,23 @@ The bot uses SQLite with 13 tables. Key tables:
 **decision_snapshots / decision_stage_events / decision_outcomes** — Per-decision journal (why-entered/rejected, stage breadcrumbs, realised outcome) powering the why-not-trading and per-source-PnL rollups.
 **experiments** — Backtest results with full config and metrics.
 
-The database auto-backs up to JSON on each cycle and on SIGTERM for Railway persistence.
+Stored data that nothing reads any more is deleted while the bot runs (`src/data/housekeeping.py`). Trades and decisions stay for ever. The most important tables are also written to a JSON file, after each round and when the bot stops.
+
+`DB_BACKEND=dualwrite` with `POSTGRES_DSN` keeps a copy in Postgres; SQLite stays the one that counts. `scripts/check_dualwrite_parity.py` compares the two.
 
 ## Deployment
 
-See [RAILWAY_DEPLOYMENT.md](RAILWAY_DEPLOYMENT.md) for full Railway setup with persistent volumes.
-
 ```bash
-# Local Docker
 docker build -t hl-bot .
-docker run -p 8080:8080 -v $(pwd)/data:/data hl-bot
-
-# Railway auto-detects the Dockerfile. Set env vars in the dashboard.
+docker run -p 127.0.0.1:8080:8080 -v "$(pwd)/data:/data" -e HL_BOT_DB=/data/bot.db \
+  -e DASHBOARD_HOST=0.0.0.0 -e DASHBOARD_TUNNEL_TRUSTED_PEERS=172.17.0.1 -e DASHBOARD_AUTH_TOKEN=... hl-bot
 ```
+
+`172.17.0.1` is Docker's own address on Linux, from which the sign-in seems to come.
+
+- **On a server, on paper:** `deploy/rollout-vps-paper.sh` updates the bot and goes back to the previous version if it does not come up healthy. Follow the [checklist](docs/INVESTMENT_AUDIT_REMEDIATION.md#hardened-paper-release-checklist).
+- **The crash buyer alone:** one command, see [docs/crash-buyer.md](docs/crash-buyer.md).
+- **Disk space:** see [docs/paper-vps-storage.md](docs/paper-vps-storage.md).
 
 ## Troubleshooting
 
@@ -486,11 +477,13 @@ docker run -p 8080:8080 -v $(pwd)/data:/data hl-bot
 
 **"MISSING websocket, eth_account"** — Install production deps: `pip install websocket-client eth-account`. These are only needed for the live bot loop, not for backtesting.
 
+**The dashboard does not open** — On a server the SSH tunnel is probably down, see [docs/private-dashboard-access.md](docs/private-dashboard-access.md). If the sign-in page shows but takes no token, `DASHBOARD_AUTH_TOKEN` is not set.
+
+**The exchange Lighter for real orders** — Its package is not part of `requirements.txt`: `pip install lighter-sdk`. Comparing prices with Lighter works without it.
+
 ## Notes
 
 - No API key is needed for research/monitoring (uses Hyperliquid's public info endpoint)
 - Paper trading is fully simulated with realistic slippage, fees, and partial fills
-- The bot is designed to run 24/7 and improve strategy selection over time
 - All logs are structured JSON with automatic secret scrubbing
-- Database backs up to JSON on each cycle for recovery after redeploys
 - CI gates every merge on **lint (ruff E,F,W) + the full test suite + a dependency safety check**; `.gitattributes` normalizes line endings to LF in-repo

@@ -765,7 +765,7 @@ class LiveTrader:
                         "AGENT WALLET MISMATCH: HL_AGENT_WALLET_ADDRESS=%s but "
                         "HL_AGENT_PRIVATE_KEY derives address %s. The private key "
                         "does not belong to the configured agent wallet. Update "
-                        "HL_AGENT_PRIVATE_KEY on Railway to the key for %s, or "
+                        "HL_AGENT_PRIVATE_KEY to the key for %s, or "
                         "update HL_AGENT_WALLET_ADDRESS to %s. Live trading DISABLED.",
                         configured_agent_address,
                         derived_agent_address,
@@ -783,7 +783,7 @@ class LiveTrader:
                 )
             else:
                 logger.warning(
-                    "HL_AGENT_WALLET_ADDRESS not set on Railway. Using signer-derived "
+                    "HL_AGENT_WALLET_ADDRESS not set. Using signer-derived "
                     "address %s. Set HL_AGENT_WALLET_ADDRESS to enable startup "
                     "validation and catch private-key/wallet mismatches before trading.",
                     derived_agent_address,
@@ -6838,78 +6838,6 @@ class LiveTrader:
             logger.info(f"Executing signal: {coin} {signal_side} {size:.4f} "
                        f"(confidence={signal.confidence:.0%}, "
                        f"leverage={signal.leverage}x)")
-
-            # ── A6 shadow: log MakerExecutionPolicy.decide() recommendation
-            # against a synthesized BBO (mid ± spread/2). PURE TELEMETRY:
-            # the entry order placement below is unchanged. Two layers of
-            # try/except guarantee the shadow can never break entry
-            # execution on a live-money code path.
-            #
-            # Mid sourcing: prefer signal.entry_price (already computed
-            # upstream by sizing/firewall) over a fresh API call. The
-            # original implementation called self._get_mid_price(coin),
-            # which issues an extra allMids HTTP round-trip per entry --
-            # doubling per-entry API cost when the flag was ON, for pure
-            # telemetry. We fall back to a fresh fetch ONLY if the
-            # signal has no entry_price stamped (rare, but covered).
-            try:
-                import config as _cfg
-                if getattr(_cfg, "MAKER_FIRST_SHADOW_ENABLED", False):
-                    # datetime / timezone are already imported at module level;
-                    # do NOT re-import here -- Python's local-scope rule would
-                    # shadow them across the entire enclosing function and
-                    # break unrelated datetime usage earlier in execute_signal.
-                    from src.trading.maker_first_executor import (
-                        BookState,
-                        decide,
-                        policy_for_source,
-                    )
-                    _mid = float(getattr(signal, "entry_price", 0.0) or 0.0)
-                    if _mid <= 0:
-                        # Fallback (rare): no upstream mid available. Only
-                        # then do we issue the extra API call.
-                        _mid = self._get_mid_price(coin) or 0.0
-                    if _mid and _mid > 0:
-                        _spread_bps = float(getattr(
-                            _cfg, "MAKER_FIRST_SHADOW_SPREAD_BPS", 1.0,
-                        ))
-                        _half = _mid * _spread_bps / 20000.0
-                        _book = BookState(bid=_mid - _half, ask=_mid + _half)
-                        _src_key = self._signal_source_key(signal)
-                        _policy = policy_for_source(_src_key)
-                        _sig_age_s = 0.0
-                        try:
-                            _ts = getattr(signal, "timestamp", "")
-                            if _ts:
-                                _sig_dt = datetime.fromisoformat(
-                                    str(_ts).replace("Z", "+00:00"),
-                                )
-                                _sig_age_s = max(
-                                    0.0,
-                                    (datetime.now(timezone.utc) - _sig_dt).total_seconds(),
-                                )
-                        except Exception:
-                            pass
-                        _decision = decide(
-                            side=entry_side,
-                            book=_book,
-                            order=None,
-                            policy=_policy,
-                            signal_age_s=_sig_age_s,
-                        )
-                        _target_str = (
-                            f"{_decision.target_price:.6f}"
-                            if _decision.target_price else "-"
-                        )
-                        logger.info(
-                            "MAKER_SHADOW [%s %s] src=%s age=%.1fs mid=%.6f "
-                            "action=%s reason=%r target=%s",
-                            coin, entry_side, _src_key, _sig_age_s, _mid,
-                            _decision.action.value, _decision.reason,
-                            _target_str,
-                        )
-            except Exception as _e:
-                logger.debug("MAKER_SHADOW outer guard caught: %s", _e)
 
             # 1. Place entry order.  Non-urgent entries use maker-first
             # execution by default to reduce fee drag; emergency exits still

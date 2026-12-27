@@ -4,7 +4,7 @@ name: Regenerate requirements.lock (Linux)
 # ────────────────
 # pip-compile resolves transitive deps for the host OS.  When the lockfile
 # is generated on macOS, Linux-conditional packages (e.g. NVIDIA CUDA deps
-# pulled in by torch) are missing, and the Railway/Docker build then fails
+# pulled in by torch) are missing, and the Docker build then fails
 # under `pip install --require-hashes` because those packages have no hash
 # entries in requirements.lock.
 #

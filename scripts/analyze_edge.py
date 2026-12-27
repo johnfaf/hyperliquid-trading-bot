@@ -6,8 +6,7 @@ crude significance flag (t-stat of per-trade PnL).  The point is to decide
 whether there is a *proven* edge worth gating live trading to -- rather than
 mirroring everything that clears a conviction floor.
 
-SELECT-only; safe to run against prod (railway ssh "cd /app && python
-scripts/analyze_edge.py").  Use --min-trades N to set the significance floor.
+SELECT-only, so it can run beside the bot.  Use --min-trades N to set the significance floor.
 """
 from __future__ import annotations
 
