@@ -66,6 +66,7 @@ TOOLS = {
         echo "rollout $*" >> calls
         [[ "$2" != --crypto-only ]] || cp etc/hyperliquid-bot/paper/bot.env settings_then
         echo "a line of the build"
+        [[ "$2" != --crypto-only ]] || printf ' 10%% 20%%\nChanging over...' >&3
         [[ "rollout $*" != "$(cat broken)"* ]] || { echo "the reason"; exit 1; }
         [[ "$2" != --crypto-only ]] || echo "hyperliquid-bot:vps $1" > running/BOT
         """,
@@ -167,6 +168,7 @@ def test_it_updates_every_part_and_asks_once(server):
     assert ran.code == 0 and ran.calls == PARTS, ran.out
     assert ran.out.count("Type yes") == 1 and "DONE. All of it runs version a1a1a1a now." in ran.out
     assert ran.out.count("now version 0d0d0d0") == 3 and "None is deleted" not in ran.out and "a line of the build" not in ran.out
+    assert re.search(r"\nSaving a copy of its data \(6B\)\.* 10% 20%\nChanging over\.\.\.", ran.out)     # How far it is
 
     assert (server.folder / "settings_then").read_text().split() == ["DASHBOARD_AUTH_TOKEN=secret", "CRASH_BUYER_ENABLED=false"]
     assert [(before / COMPOSE[0]).read_text() for before in server.saved()] == [BEFORE]

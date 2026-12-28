@@ -1,5 +1,9 @@
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+import sqlite3
 from types import SimpleNamespace
+
+import pytest
 
 from scripts import paper_storage_capacity as storage
 from scripts import publish_dashboard_status as publisher
@@ -20,6 +24,24 @@ def test_rollout_reserves_its_copies_including_wal(tmp_path, monkeypatch):
     assert result["required"] == storage.RUN_RESERVE+2*253
     assert result["shortfall"] == 506
     assert storage.measure(db,stock,rollback,copies=1)["shortfall"] == 253
+
+
+@pytest.mark.parametrize("page", [4096, 65536])
+def test_the_room_of_deleted_rows_is_not_needed_again(tmp_path, page):
+    """The copy on the server goes without it once it is most of the file.  The one elsewhere has it."""
+    db = tmp_path/"bot.db"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(f"PRAGMA page_size={page}")
+        conn.execute("CREATE TABLE old_prices (id INTEGER PRIMARY KEY, price BLOB)")
+        conn.executemany("INSERT INTO old_prices (price) VALUES (?)", [(bytes(page*3),)]*100)
+    size = db.stat().st_size
+    for deleted, needed in ((40, size), (60, size*.4)):
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("DELETE FROM old_prices WHERE id <= ?", (deleted,))
+        result = storage.measure(db,None,tmp_path,copies=1)
+        assert abs(result["copy_bytes"]-needed) <= size*.02 and result["source_bytes"] == db.stat().st_size == size
+        assert result["required"] == storage.RUN_RESERVE+result["copy_bytes"]
+        assert storage.measure(db,None,tmp_path)["required"] == result["required"]+size
 
 
 def test_capacity_monitor_uses_oldest_bounded_sample_and_sees_runway():
