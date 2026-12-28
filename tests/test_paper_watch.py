@@ -6,8 +6,10 @@ import sqlite3
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 import config
+from src.core.api_manager import APIManager
 from src.data import database as db
 from src.notifications import paper_decisions as reports
 from src.trading import paper_watch as watch, equity_risk
@@ -23,7 +25,8 @@ def guarded(monkeypatch):
     monkeypatch.setattr(config, "PAPER_WATCH_ENABLED", True)
     monkeypatch.setattr(watch, "WATCH", monitor)
     monkeypatch.setattr(watch, "time", SimpleNamespace(monotonic=lambda: 80.))
-    monkeypatch.setattr(watch, "clock_provider", SimpleNamespace(unix_ms=lambda: NOW * 1000, unix_now=lambda: NOW))
+    monkeypatch.setattr(watch, "clock_provider", SimpleNamespace(
+        unix_ms=lambda: NOW * 1000, unix_now=lambda: NOW, utc_now=lambda: datetime.fromtimestamp(NOW, timezone.utc)))
     return monitor
 
 
@@ -39,15 +42,42 @@ def test_monitor_cold_start_stale_partial_and_new_position(guarded, monkeypatch)
         guarded.require([{"id": 1}])
         with pytest.raises(PaperEntryBlocked, match="every position"):
             guarded.require([{"id": 3}])
-        monkeypatch.setattr(watch.time, "monotonic", lambda: 96.)
-        with pytest.raises(PaperEntryBlocked, match="stale"):
-            guarded.require()
         monkeypatch.setattr(watch, "quote", lambda c: (21, NOW * 1000 - (7000 if c == "ETH" else 0)))
-        with pytest.raises(ValueError, match="partial"):
-            guarded.tick(trader, pool)
-        assert seen[-1] == {"BTC": 21}
+        for now in (85., 95.):          # A missed price or two holds nothing up: the last full check is recent
+            monkeypatch.setattr(watch.time, "monotonic", lambda: now)
+            with pytest.raises(ValueError, match="partial"):
+                guarded.tick(trader, pool)
+            guarded.require([{"id": 1}])
+        assert seen[-1] == {"BTC": 21} and guarded.failures == 2
+        monkeypatch.setattr(watch.time, "monotonic", lambda: 96.)
         with pytest.raises(PaperEntryBlocked):
             guarded.require()
+
+
+def test_the_log_says_why_a_price_is_missing(guarded, monkeypatch, caplog):
+    monkeypatch.setattr(db, "get_open_paper_trades", lambda: [{"id": 1, "coin": "BTC"}, {"id": 2, "coin": "ETH"}])
+    answers = {"BTC": requests.exceptions.ReadTimeout("slow"), "ETH": SimpleNamespace(status_code=429)}
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def post(self, _, json, **__):
+            answer = answers[json["coin"]]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    manager = APIManager()
+    monkeypatch.setattr(watch, "get_manager", lambda: manager)
+    monkeypatch.setattr(watch.requests, "Session", Session)
+    with ThreadPoolExecutor(2) as pool, pytest.raises(ValueError, match="partial"):
+        guarded.tick(SimpleNamespace(check_open_positions=lambda mids: None), pool)
+    assert "BTC quote unavailable (ReadTimeout)" in caplog.text and "ETH quote unavailable (HTTP 429)" in caplog.text
+    assert manager.get_stats()["bucket"]["refused"] == 1        # The whole bot slows down, and the Status page counts it
 
 
 def test_guarded_stop_uses_current_quote_not_deferred_research(guarded, monkeypatch):
@@ -77,22 +107,37 @@ def test_admission_stops_repeats_and_unmeasured_orders(guarded):
     meta = {"hourly_check": state}
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.row_factory = sqlite3.Row
-        conn.execute("CREATE TABLE paper_trades(id INT, status TEXT, coin TEXT, side TEXT, closed_at TEXT, pnl REAL)")
+        conn.execute("CREATE TABLE paper_trades(id INT, status TEXT, coin TEXT, side TEXT, closed_at TEXT, pnl REAL, opened_at TEXT)")
         with pytest.raises(PaperEntryBlocked, match="sizing"):
             watch.admit(conn, "BTC", "long", .1, {})
         watch.admit(conn, "BTC", "short", .1, meta)
-        state["long_signal"] = True
-        with pytest.raises(PaperEntryBlocked, match="SMA24"):
-            watch.admit(conn, "BTC", "short", .1, meta)
-        state["long_signal"] = False
+        state["long_signal"] = True      # A fresh rise holds no short back: such shorts did as well as the others
+        watch.admit(conn, "BTC", "short", .1, meta)
         at = datetime.fromtimestamp(NOW - 7200, timezone.utc).isoformat()
-        conn.execute("INSERT INTO paper_trades VALUES(1,'closed','BTC','short',?,-24.95)", (at,))
+        conn.execute("INSERT INTO paper_trades VALUES(1,'closed','BTC','short',?,-24.95,?)", (at, at))
         with pytest.raises(PaperEntryBlocked, match="six hours"):
             watch.admit(conn, "BTC", "short", .1, meta)
         watch.admit(conn, "BTC", "long", .1, meta)
         conn.execute("UPDATE paper_trades SET closed_at='2026-12-20T00:00:00+00:00'")
         watch.admit(conn, "BTC", "short", .1, meta)
         assert conn.execute("SELECT count(*) FROM paper_trades").fetchone()[0] == 1
+
+
+def test_a_trade_that_has_just_opened_holds_no_other_back(guarded):
+    """Its entry was a fresh price.  Three looks later it must have been seen, or something is wrong."""
+    guarded.last = 80.
+    meta = {"hourly_check": {"coin": "ETH", "boundary": NOW * 1000, "quantity": .1}}
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE paper_trades(id INT, status TEXT, opened_at TEXT)")
+        conn.execute("INSERT INTO paper_trades VALUES(7, 'open', ?)", (datetime.fromtimestamp(NOW - 10, timezone.utc).isoformat(),))
+        watch.admit(conn, "ETH", "long", .1, meta)
+        for stored in (datetime.fromtimestamp(NOW - 20, timezone.utc).isoformat(), "no time"):
+            conn.execute("UPDATE paper_trades SET opened_at=?", (stored,))
+            with pytest.raises(PaperEntryBlocked, match="every position"):
+                watch.admit(conn, "ETH", "long", .1, meta)
+        guarded.covered = frozenset([7])
+        watch.admit(conn, "ETH", "long", .1, meta)
 
 
 def test_signal_conflict_and_sizing(guarded, monkeypatch):

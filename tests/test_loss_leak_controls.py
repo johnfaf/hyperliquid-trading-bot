@@ -20,9 +20,10 @@ This PR adds:
     stop-loss check is suppressed during the first N seconds of a
     position's life.  Take-profit, time-limit, break-even/trailing
     updates are unaffected.
-  * ``PER_COIN_SIDE_BLOCKLIST`` (default ``HYPE:long``) in the
-    decision firewall -- comma-separated COIN:SIDE pairs that get
-    hard-rejected before any other gate runs.
+  * ``PER_COIN_SIDE_BLOCKLIST`` (empty by default; until December 2026
+    ``HYPE:long``, which rested on six trades) in the decision firewall --
+    comma-separated COIN:SIDE pairs that get hard-rejected before any other
+    gate runs.
 """
 from __future__ import annotations
 
@@ -32,6 +33,16 @@ import pytest
 # ── per-coin-side blocklist (decision_firewall) ──────────────
 
 
+@pytest.fixture(autouse=True)
+def _only_this_rule(monkeypatch):
+    """Signals that pass the blocklist go on to the other rules, which must not ask the exchange here."""
+    import config
+    from src.data import database
+
+    database.init_db()
+    monkeypatch.setattr(config, "DATA_READINESS_GATE_ENABLED", False, raising=False)
+
+
 @pytest.fixture
 def firewall_with_blocklist(monkeypatch):
     """Build a minimal DecisionFirewall instance with HYPE long blocked."""
@@ -39,8 +50,8 @@ def firewall_with_blocklist(monkeypatch):
     from src.signals.decision_firewall import DecisionFirewall
 
     monkeypatch.setattr(config, "PER_COIN_SIDE_BLOCKLIST", "HYPE:long", raising=False)
-    # Minimal config kwargs to instantiate.  Pass no agent_scorer /
-    # forecaster so we exercise the early-gate path only.
+    # Minimal config kwargs to instantiate.  Pass no agent_scorer
+    # so we exercise the early-gate path only.
     fw = DecisionFirewall({
         "min_confidence": 0.0,
         "max_positions": 99,

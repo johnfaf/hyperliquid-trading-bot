@@ -273,21 +273,6 @@ class ReplayDB:
             conn.commit()
         logger.info("Runtime state reset at %s (tables: %s)", self.db_path, _RUNTIME_TABLES)
 
-    def truncate_all(self) -> None:
-        """Drop ALL data (runtime + reference). For starting a clean run."""
-        if not self.db_path.exists():
-            return
-        with sqlite3.connect(str(self.db_path)) as conn:
-            rows = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-            ).fetchall()
-            for (name,) in rows:
-                try:
-                    conn.execute(f"DELETE FROM {name}")
-                except sqlite3.OperationalError as e:
-                    logger.debug("truncate_all: skipping %s (%s)", name, e)
-            conn.commit()
-
     def snapshot_to(self, dest_path: str) -> str:
         """Copy this DB to `dest_path` for archival / diff. Returns dest path."""
         dest = Path(dest_path)

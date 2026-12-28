@@ -22,19 +22,22 @@ def seed(path, status):
                    '2026-05-01T00:00:00Z','2026-05-01T00:01:00Z')""", (status,))
 
 
-def test_staged_capture_copies_flat_book_without_changing_the_source(tmp_path):
+@pytest.mark.parametrize("status", ("closed", "open"))
+def test_staged_capture_copies_the_trades_without_changing_the_source(tmp_path, status):
     source, destination = (tmp_path / name for name in ("source.db", "snapshot.db"))
-    seed(source, "closed")
+    seed(source, status)
     calls = []
-    snapshot_one(source, destination, check=lambda: calls.append(True), flat_book=True)
+    snapshot_one(source, destination, check=lambda: calls.append(True), paper=True)
     with closing(sqlite3.connect(source)) as origin, closing(sqlite3.connect(destination)) as replica:
         assert paper_book(origin) == paper_book(replica)
     assert calls
 
 
-def test_staged_capture_never_outputs_a_snapshot_for_an_open_book(tmp_path):
+def test_staged_capture_never_outputs_a_snapshot_without_a_paper_account(tmp_path):
     source, destination = (tmp_path / name for name in ("source.db", "snapshot.db"))
     seed(source, "open")
-    with pytest.raises(ValueError, match="not naturally flat"):
-        snapshot_one(source, destination, check=lambda: None, flat_book=True)
+    with closing(sqlite3.connect(source)) as db, db:
+        db.execute("DELETE FROM paper_account")
+    with pytest.raises(ValueError, match="cannot be read"):
+        snapshot_one(source, destination, check=lambda: None, paper=True)
     assert not destination.exists()

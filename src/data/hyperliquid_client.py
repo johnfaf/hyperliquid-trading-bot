@@ -12,7 +12,7 @@ import math
 import os
 import re
 import sys
-from typing import Optional, Any
+from typing import Any, Dict, List, Optional
 import requests
 
 
@@ -94,34 +94,6 @@ def normalize_fill_side(side: Any, direction: Any = "") -> str:
     if raw == "short":
         return "sell"
     return ""
-
-
-def mask_display_name(value: Any) -> Optional[str]:
-    """Return a fixed redaction for human-readable labels from public leaderboards."""
-    if not isinstance(value, str):
-        return None
-    clean = value.strip()
-    if not clean:
-        return None
-    if len(clean) == 1:
-        return f"{clean[0]}***"
-    return f"{clean[0]}***{clean[-1]}"
-
-
-def redact_leaderboard_identity_fields(entry: Any) -> Any:
-    """Redact human-readable account labels before persisting or logging payloads."""
-    if not isinstance(entry, dict):
-        return entry
-    redacted = dict(entry)
-    for key in ("displayName", "accountName", "name", "label"):
-        if key not in redacted:
-            continue
-        masked = mask_display_name(redacted.get(key))
-        if masked is None:
-            redacted.pop(key, None)
-        else:
-            redacted[key] = masked
-    return redacted
 
 
 def _warn_invalid_entry_price_once(address: str, coin: str, raw_entry_price: Any) -> None:
@@ -328,23 +300,29 @@ def get_user_state(address: str, *, force_fresh: bool = False):
     }
 
 
-def get_user_fills(address: str, start_time: Optional[int] = None):
-    """
-    Get a trader's recent fills (executed trades).
-    start_time is in milliseconds epoch.
+FILLS_PER_PAGE = 2000
+
+
+def get_user_fills(address: str, start_time: Optional[int] = None, most: int = 10_000) -> Optional[List[Dict]]:
+    """A wallet's trades, oldest first, or None if the exchange did not answer.  An order filled in parts is one trade.
+
+    Without ``start_time`` (milliseconds) its last 2,000.  With it every one since then, and no further page once there
+    are more than ``most``: "userFills" ignores a start time, so that needs the other request.
     """
     if not _is_valid_eth_address(address):
         return []
-    payload = {"type": "userFills", "user": address.strip()}
-    if start_time:
-        payload["startTime"] = start_time
-    # LOW priority: historical fill downloads should yield to live trading/monitoring
-    data = _post(payload, priority=Priority.LOW)
-    if not data:
-        return []
-    if not isinstance(data, list):
-        logger.warning("get_user_fills: unexpected payload type %s", type(data).__name__)
-        return []
+    request = {"type": "userFillsByTime" if start_time else "userFills", "user": address.strip(), "aggregateByTime": True}
+    data = []
+    while True:
+        # LOW priority: a wallet's history yields to prices and open positions
+        page = _post({**request, "startTime": int(start_time)} if start_time else request, priority=Priority.LOW)
+        if not isinstance(page, list):
+            logger.warning("No trades of %s: the exchange did not answer", address[:10])
+            return None
+        data.extend(page)
+        if not start_time or len(page) < FILLS_PER_PAGE or len(data) > most:
+            break
+        start_time = max(_safe_int(row.get("time")) for row in page) + 1
 
     fills = []
     for fill in data:
@@ -366,82 +344,23 @@ def get_user_fills(address: str, start_time: Optional[int] = None):
             "oid": _safe_int(fill.get("oid", 0)),
             "crossed": fill.get("crossed", False),
         })
-    return fills
-
-
-def get_user_funding(address: str, start_time: Optional[int] = None):
-    """Get a trader's funding payment history."""
-    if not _is_valid_eth_address(address):
-        return []
-    payload = {"type": "userFunding", "user": address.strip()}
-    if start_time:
-        payload["startTime"] = start_time
-    return _post(payload) or []
-
-
-def get_user_non_funding_ledger(address: str, start_time: Optional[int] = None):
-    """Get non-funding ledger updates (deposits, withdrawals, liquidations, etc.)."""
-    if not _is_valid_eth_address(address):
-        return []
-    payload = {"type": "userNonFundingLedgerUpdates", "user": address.strip()}
-    if start_time:
-        payload["startTime"] = start_time
-    return _post(payload) or []
+    return sorted(fills, key=lambda fill: fill["time"])
 
 
 # --- Leaderboard -------------------------------------------------
 
 def get_leaderboard():
+    """Every wallet with a sizeable account: its profit and its volume of the day, the week, the month and ever.
+
+    That is about 50,000 rows and 40 MB, and does not count towards the limit.  None if there is no answer.
     """
-    Fetch the Hyperliquid leaderboard from multiple sources.
-    Returns raw data from whichever source responds.
-
-    Note: The info endpoint's {"type": "leaderboard"} returns 422 BAD_PAYLOAD
-    on newer API versions, so we try the stats endpoint first.
-    """
-    # Method 1: Stats data endpoint (used by the frontend - most reliable)
-    # Note: this is a different domain from the HL info API so the bucket
-    # token was previously wasted. We still acquire a token to self-throttle
-    # the bot's overall outbound request rate.
     try:
-        mgr = get_manager()
-        if not mgr.bucket.acquire(priority=Priority.LOW, timeout=10):
-            logger.debug("Leaderboard: couldn't acquire token for stats endpoint")
-        else:
-            resp = requests.get(
-                "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard",
-                timeout=30,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                logger.info(f"Leaderboard from stats endpoint: type={type(data).__name__}")
-                return data
-            else:
-                logger.debug(f"Stats leaderboard returned {resp.status_code}")
-    except Exception as e:
-        logger.warning(f"Stats leaderboard failed: {e}")
-
-    # Method 2: Fallback to info endpoint (may 422 on newer API versions)
-    try:
-        data = _post({"type": "leaderboard"}, priority=Priority.LOW)
-        if data:
-            logger.info(f"Leaderboard from info endpoint: type={type(data).__name__}, "
-                       f"keys={list(data.keys()) if isinstance(data, dict) else f'list[{len(data)}]'}")
-            return data
-    except Exception as e:
-        logger.debug(f"Info leaderboard fallback failed: {e}")
-
-    return None
-
-
-def get_user_portfolio(address: str):
-    """Get historical portfolio/PnL data for a user."""
-    return _post({"type": "portfolio", "user": address}, priority=Priority.LOW)
-
-
-def get_vault_details(vault_address: str):
-    """Get details about a Hyperliquid vault (community-managed fund)."""
-    return _post({"type": "vaultDetails", "user": vault_address}, priority=Priority.LOW)
+        answer = requests.get("https://stats-data.hyperliquid.xyz/Mainnet/leaderboard", timeout=30)
+        answer.raise_for_status()
+        return answer.json()
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("The exchange sent no leaderboard: %s", exc)
+        return None
 
 
 # --- Order Book & Market Data ------------------------------------
@@ -452,7 +371,7 @@ def get_l2_book(coin: str):
 
 
 def get_candles(coin: str, interval: str = "1h", start_time: Optional[int] = None,
-                end_time: Optional[int] = None):
+                end_time: Optional[int] = None, priority: Priority = Priority.NORMAL, retries: int = 3):
     """
     Get candlestick data.
     interval: '1m', '5m', '15m', '1h', '4h', '1d'
@@ -462,7 +381,7 @@ def get_candles(coin: str, interval: str = "1h", start_time: Optional[int] = Non
         payload["req"]["startTime"] = start_time
     if end_time:
         payload["req"]["endTime"] = end_time
-    return _post(payload, priority=Priority.LOW) or []
+    return _post(payload, priority=priority, retries=retries) or []        # A decision waits for these
 
 
 def get_recent_trades(coin: str):
@@ -478,14 +397,6 @@ def get_all_coins():
     if meta and "universe" in meta:
         return [asset["name"] for asset in meta["universe"]]
     return []
-
-
-def get_funding_history(coin: str, start_time: Optional[int] = None):
-    """Get funding rate history for a coin."""
-    payload = {"type": "fundingHistory", "coin": coin}
-    if start_time:
-        payload["req"] = {"coin": coin, "startTime": start_time}
-    return _post(payload, priority=Priority.LOW) or []
 
 
 # --- Manager access for other modules ----------------------------

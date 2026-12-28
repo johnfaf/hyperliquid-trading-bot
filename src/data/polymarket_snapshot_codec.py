@@ -1,4 +1,7 @@
-"""Lossless, bounded snapshot payloads that remain valid SQLite JSON and PostgreSQL JSONB."""
+"""How the bot stored Polymarket's questions until December 2026: lossless, bounded, and still valid JSON.
+
+The recovery check still reads such rows in older databases and backups.
+"""
 import base64
 import json
 import zlib
@@ -39,13 +42,3 @@ def raw_text(payload: str) -> str:
             return _inflate(body).decode("utf-8")
     return payload
 
-
-def decode(payload: str | dict) -> dict:
-    body = json.loads(payload) if isinstance(payload, str) else payload
-    if not isinstance(body, dict):
-        raise ValueError("market snapshot is not an object")
-    if body.keys() == {BLOB, SIZE}:
-        body = json.loads(_inflate(body))
-        if not isinstance(body, dict):
-            raise ValueError("decoded snapshot is not an object")
-    return body

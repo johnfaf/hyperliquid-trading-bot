@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 import config
-from src.learning.policy_registry import CHAMPION_POLICY_ID
+from src.core.coin_names import exchange_coin
+from src.data import refusals
 
 logger = logging.getLogger(__name__)
 _SCHEMA_LOCK = threading.Lock()
@@ -49,15 +50,10 @@ def _record_write_failure(area: str, exc: Exception) -> None:
         )
 
 
-def get_write_failure_stats() -> Dict[str, Any]:
+def write_failures() -> int:
+    """How many entries could not be stored since the start."""
     with _WRITE_FAILURE_LOCK:
-        by_area = dict(_WRITE_FAILURES)
-        last_log = dict(_WRITE_FAILURE_LAST_LOG)
-    return {
-        "total": int(sum(by_area.values())),
-        "by_area": by_area,
-        "last_log_ts": last_log,
-    }
+        return sum(_WRITE_FAILURES.values())
 
 
 POSTGRES_DECISION_SNAPSHOT_DDL = """
@@ -375,7 +371,7 @@ def _decision_reason_metadata(
     rejection_reason: Optional[str],
 ) -> Dict[str, Any]:
     """Compact "why did we enter/pass/reject?" payload for later replay."""
-    coin = str(getattr(signal, "coin", raw.get("coin", "")) or "").upper()
+    coin = exchange_coin(getattr(signal, "coin", raw.get("coin", "")))
     regime_payload = regime_data if isinstance(regime_data, dict) else context.get("regime_data")
     regime_payload = regime_payload if isinstance(regime_payload, dict) else {}
     per_coin = regime_payload.get("per_coin", {}) if isinstance(regime_payload.get("per_coin"), dict) else {}
@@ -406,8 +402,6 @@ def _decision_reason_metadata(
             "overall_regime": regime_payload.get("overall_regime"),
             "overall_confidence": regime_payload.get("overall_confidence"),
             "coin_regime": coin_regime,
-            "countertrend_block_side": regime_payload.get("countertrend_block_side"),
-            "global_momentum_override": regime_payload.get("global_momentum_override"),
             "market_side_alignment": context.get("market_side_alignment"),
             "source_health": source_health or context.get("source_health") or {},
         },
@@ -418,9 +412,7 @@ def _decision_reason_metadata(
             "entry_price": _float(getattr(signal, "entry_price", raw.get("price")), None),
             "risk_policy": context.get("risk_policy") or raw.get("risk_policy") or {},
         },
-        # EV math from the firewall's expected-value gate, when present.
-        # Lets the why-enter dashboard show the post-cost edge calc that
-        # actually drove the accept/reject without re-deriving it.
+        # The numbers of the firewall's cost check, for the decision page.
         "ev_breakdown": context.get("ev_breakdown") or raw.get("ev_breakdown") or {},
     }
 
@@ -435,7 +427,7 @@ def record_decision_snapshot(
     final_status: str = "candidate",
     firewall_decision: Optional[str] = "pending",
     rejection_reason: Optional[str] = None,
-    policy_id: str = CHAMPION_POLICY_ID,
+    policy_id: str = "champion_policy_v1",
     model_version: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
@@ -574,46 +566,10 @@ def record_decision_snapshot(
         return None
 
 
-def update_calibrated_confidence(decision_id: str, value: float) -> bool:
-    """Refresh the ``calibrated_confidence`` column on an existing snapshot.
-
-    The snapshot is recorded at signal-generation time, before the
-    calibration tracker has had a chance to adjust confidence. Without
-    this update, every snapshot row carries the *raw* score in both
-    the ``raw_confidence`` and ``calibrated_confidence`` columns --
-    masking what the calibrator actually did. Called after the
-    calibration adjustment runs in paper_trader.
-    """
-    if not _enabled() or not decision_id:
-        return False
-    if not _schema_or_skip():
-        return False
-    try:
-        from src.data import database as db
-
-        with db.get_connection() as conn:
-            conn.execute(
-                """
-                UPDATE decision_snapshots
-                SET updated_at = ?, calibrated_confidence = ?
-                WHERE decision_id = ?
-                  AND paper_trade_id IS NULL AND live_order_id IS NULL
-                """,
-                (_now(), float(value), decision_id),
-            )
-        return True
-    except Exception as exc:
-        _record_write_failure("calibrated_confidence_update", exc)
-        return False
-
-
 def update_decision_ev_breakdown(decision_id: str, ev_breakdown: Dict[str, Any]) -> bool:
-    """Merge the firewall's EV math into the snapshot metadata.
+    """Add the numbers of the firewall's cost check to the snapshot.
 
-    The snapshot is recorded at signal-generation time, before the
-    firewall's EV gate runs. Without this, the why-enter dashboard
-    can't show the post-cost edge calculation that actually drove the
-    accept/reject. Called from paper_trader after the firewall prescreen.
+    The snapshot is stored when the idea comes up, before that check runs.
     """
     if not _enabled() or not decision_id or not isinstance(ev_breakdown, dict):
         return False
@@ -1042,57 +998,57 @@ _EXECUTED_STATUSES = {
 }
 
 
-def _is_executed_row(row: Dict[str, Any]) -> bool:
+def became_trade(row: Dict[str, Any]) -> bool:
+    """Whether this decision opened a trade."""
     if row.get("paper_trade_id") not in (None, "", 0):
         return True
     return str(row.get("final_status") or "").strip().lower() in _EXECUTED_STATUSES
 
 
-def _summarize_decision_rows(rows: list, *, window_hours: float) -> Dict[str, Any]:
-    """Pure aggregation over decision_snapshots rows.
+def refusal_reason(row: Dict[str, Any]) -> str:
+    """Why this decision did not become a trade, or "" when it did or is still open."""
+    if became_trade(row):
+        return ""
+    reason = str(row.get("rejection_reason") or row.get("firewall_decision") or "").strip()
+    return "" if reason.lower() in {"approved", "pending", "pass", "passed"} else reason
 
-    Answers, at a glance, *"why isn't the bot trading?"* — the question
-    that previously required hand-reading hours of Railway logs. Kept pure
-    (no DB) so it is unit-testable in isolation.
+
+def _summarize_decision_rows(rows: list, *, window_hours: float) -> Dict[str, Any]:
+    """What became of the decisions, and which rules turned them down.  Newest row first.
+
+    An idea that stays true is judged again in every cycle, so ``different`` counts each source, coin and side once.
     """
-    total = len(rows)
-    executed = 0
-    rejected = 0
-    other = 0
-    reasons: Counter[str] = Counter()
-    by_source: Counter[str] = Counter()
-    by_coin: Counter[str] = Counter()
+    reasons, coins, sources, latest, different = Counter(), Counter(), {}, {}, {None: set()}
     for row in rows:
-        if _is_executed_row(row):
-            executed += 1
-            continue
-        reason = str(
-            row.get("rejection_reason")
-            or row.get("firewall_decision")
-            or ""
-        ).strip()
-        if reason and reason.lower() not in {"approved", "pending", "pass", "passed"}:
-            rejected += 1
-            # Collapse value-bearing detail so reasons aggregate, e.g.
-            # "Aggregate exposure 2570% would exceed..." -> stable prefix.
-            key = reason.split(":")[0].split("(")[0].strip()[:60] or reason[:60]
-            reasons[key] += 1
-            src = str(row.get("source") or "unknown").strip().lower()
-            by_source[src] += 1
-            coin = str(row.get("coin") or "?").strip().upper()
-            by_coin[coin] += 1
-        else:
-            other += 1
+        name = str(row.get("source") or "unknown").strip().lower()
+        idea = (row.get("source_key") or name, exchange_coin(row.get("coin") or "?"), row.get("side"))
+        different[None].add(idea)
+        source = sources.setdefault(name, {"source": name, "ideas": 0, "executed": 0, "reasons": Counter()})
+        source["ideas"] += 1
+        source["executed"] += became_trade(row)
+        if reason := refusal_reason(row):
+            rule, coin = refusals.name(reason), idea[1]
+            reasons[rule] += 1
+            different.setdefault(rule, set()).add(idea)
+            coins[coin] += 1
+            source["reasons"][rule] += 1
+            latest.setdefault(rule, {"text": reason, "coin": coin, "side": row.get("side"), "source": name,
+                                     "at": row.get("created_at")})
+    executed, rejected = sum(s["executed"] for s in sources.values()), sum(reasons.values())
     return {
         "available": True,
         "window_hours": window_hours,
-        "total": total,
+        "total": len(rows),
+        "different": len(different.pop(None)),
+        "different_by_reason": {rule: len(ideas) for rule, ideas in different.items()},
         "executed": executed,
         "rejected": rejected,
-        "other": other,
-        "top_reasons": reasons.most_common(10),
-        "by_source": by_source.most_common(8),
-        "by_coin": by_coin.most_common(8),
+        "other": len(rows) - executed - rejected,
+        "reasons": reasons.most_common(),
+        "latest": latest,
+        "by_source": [{**s, "reasons": s["reasons"].most_common()}
+                      for s in sorted(sources.values(), key=lambda s: -s["ideas"])],
+        "by_coin": coins.most_common(8),
     }
 
 
@@ -1100,11 +1056,12 @@ def _summary_line(summary: Dict[str, Any]) -> str:
     """Compact one-liner for the trading-cycle log."""
     if not summary.get("available"):
         return "Decision summary: unavailable"
-    top = summary.get("top_reasons") or []
+    top = summary.get("reasons") or []
     top_txt = ", ".join(f"{r} x{c}" for r, c in top[:5]) or "none"
     return (
         f"Decision summary ({summary.get('window_hours')}h): "
-        f"{summary.get('total', 0)} candidates -> {summary.get('executed', 0)} executed, "
+        f"{summary.get('total', 0)} candidates ({summary.get('different', 0)} different) -> "
+        f"{summary.get('executed', 0)} executed, "
         f"{summary.get('rejected', 0)} rejected | top blocks: {top_txt}"
     )
 
@@ -1128,7 +1085,7 @@ def summarize_recent_decisions(hours: float = 6.0, limit: int = 20000) -> Dict[s
             rows = conn.execute(
                 """
                 SELECT created_at, final_status, rejection_reason,
-                       firewall_decision, source, coin, paper_trade_id
+                       firewall_decision, source, source_key, coin, side, paper_trade_id
                 FROM decision_snapshots
                 WHERE created_at >= ?
                 ORDER BY created_at DESC

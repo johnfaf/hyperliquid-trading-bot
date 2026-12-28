@@ -2,6 +2,8 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
+
 import main
 
 
@@ -25,21 +27,13 @@ class _FakeLogger:
         self.errors.append(msg % args if args else msg)
 
 
-def test_restore_last_discovery_time_logs_and_returns_zero_on_failure(monkeypatch):
+def test_the_time_of_the_last_search_survives_a_restart():
+    main.db.init_db()
     bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
-    bot.logger = _FakeLogger()
-
-    class _BrokenCtx:
-        def __enter__(self):
-            raise RuntimeError("db locked")
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-    monkeypatch.setattr(main.db, "get_connection", lambda: _BrokenCtx())
-
     assert bot._restore_last_discovery_time() == 0.0
-    assert any("Could not restore last discovery timestamp" in msg for msg in bot.logger.warnings)
+    bot._last_discovery = 12345.67
+    bot._save_last_discovery_time()
+    assert bot._restore_last_discovery_time() == 12345.67
 
 
 def test_sleep_with_kill_switch_checks_survives_poll_and_check_errors(monkeypatch):
@@ -89,7 +83,7 @@ def test_trading_cycle_checks_kill_switch_before_work(monkeypatch):
     monkeypatch.setattr(main, "check_file_kill_switch", lambda _container: True)
     monkeypatch.setattr(
         main,
-        "run_feature_cycle",
+        "run_trading_cycle",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should not run")),
     )
 
@@ -143,7 +137,12 @@ def test_start_discovery_async_runs_in_background(monkeypatch):
     assert any("Starting background discovery" in msg for msg in bot.logger.infos)
 
 
-def test_run_loop_schedules_initial_discovery_without_blocking_trading(monkeypatch):
+@pytest.mark.parametrize("traders, hours_ago, expected", [
+    ([], None, ["startup_empty_trader_pool"]),
+    (["0xabc"], 30, ["scheduled_cycle"]),    # overdue when the bot starts: at once, not a day later
+    (["0xabc"], 1, []),
+])
+def test_run_loop_schedules_discovery_without_blocking_trading(monkeypatch, traders, hours_ago, expected):
     bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
     bot.logger = _FakeLogger()
     bot.container = SimpleNamespace(reporter=None, position_monitor=None, dashboard=None)
@@ -162,7 +161,9 @@ def test_run_loop_schedules_initial_discovery_without_blocking_trading(monkeypat
     bot._cancel_live_orders_for_shutdown = lambda reason: None
 
     scheduled = []
-    monkeypatch.setattr(main.db, "get_active_traders", lambda: [])
+    monkeypatch.setattr(main.db, "get_active_traders", lambda: traders)
+    monkeypatch.setattr(main, "_strategy_pool_requires_startup_discovery", lambda: (False, {}))
+    bot._restore_last_discovery_time = lambda: time.time() - (hours_ago or 0) * 3600
     def _start_discovery_async(reason):
         scheduled.append(reason)
         bot._discovery_thread = SimpleNamespace(is_alive=lambda: True)
@@ -180,8 +181,7 @@ def test_run_loop_schedules_initial_discovery_without_blocking_trading(monkeypat
 
     bot.run_loop()
 
-    assert scheduled == ["startup_empty_trader_pool"]
-    assert any("scheduling initial discovery in background" in msg for msg in bot.logger.infos)
+    assert scheduled == expected
 
 
 def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
@@ -192,10 +192,11 @@ def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
             (name, interval_seconds, initial_delay_seconds, max_retries, target)
         )
     )
-    bot.container = SimpleNamespace(polymarket=None, options_scanner=None)
+    bot.container = SimpleNamespace(options_scanner=None)
 
     calls = []
-    monkeypatch.setattr(main.health_registry, "register", lambda name, affects_trading=False: calls.append((name, affects_trading)))
+    monkeypatch.setattr(main.health_registry, "register",
+                        lambda name, affects_trading=False, **_: calls.append((name, affects_trading)))
 
     bot._register_background_tasks()
 
@@ -203,9 +204,12 @@ def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
     assert registered[0][1] >= 15.0
     assert registered[0][2] == 5.0
     assert calls[0] == ("bg-heartbeat", False)
+    assert [job[:2] for job in registered[-3:]] == [
+        ("bg-refused-signals", 3600), ("bg-housekeeping", 60), ("bg-market-history", 1800)]
+    assert calls[-3:] == [("bg-refused-signals", False), ("bg-housekeeping", False), ("bg-market-history", False)]
 
 
-def test_register_background_tasks_staggers_heavy_scanners(monkeypatch):
+def test_the_options_scanner_starts_a_little_later(monkeypatch):
     bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
     registered = []
     bot.task_runner = SimpleNamespace(
@@ -218,7 +222,7 @@ def test_register_background_tasks_staggers_heavy_scanners(monkeypatch):
             }
         )
     )
-    bot.container = SimpleNamespace(polymarket=object(), options_scanner=object())
+    bot.container = SimpleNamespace(options_scanner=object())
 
     monkeypatch.setattr(main.health_registry, "register", lambda *args, **kwargs: None)
 
@@ -226,7 +230,6 @@ def test_register_background_tasks_staggers_heavy_scanners(monkeypatch):
 
     delays = {item["name"]: item["initial_delay_seconds"] for item in registered}
     assert delays["bg-heartbeat"] == 5.0
-    assert delays["bg-polymarket"] == 20.0
     assert delays["bg-options-flow"] == 40.0
 
 
@@ -236,7 +239,7 @@ def test_start_boot_background_tasks_defers_noncritical_scanners():
     started = []
     bot.task_runner = SimpleNamespace(start=lambda name: started.append(name))
     bot._startup_background_task_names = ["bg-heartbeat"]
-    bot._deferred_background_task_names = ["bg-polymarket", "bg-options-flow"]
+    bot._deferred_background_task_names = ["bg-options-flow"]
     bot._deferred_background_tasks_started = False
 
     bot._start_boot_background_tasks()
@@ -251,12 +254,12 @@ def test_ensure_deferred_background_tasks_started_only_runs_once():
     bot.logger = _FakeLogger()
     started = []
     bot.task_runner = SimpleNamespace(start=lambda name: started.append(name))
-    bot._deferred_background_task_names = ["bg-polymarket", "bg-options-flow"]
+    bot._deferred_background_task_names = ["bg-options-flow"]
     bot._deferred_background_tasks_started = False
 
     bot._ensure_deferred_background_tasks_started()
     bot._ensure_deferred_background_tasks_started()
 
-    assert started == ["bg-polymarket", "bg-options-flow"]
+    assert started == ["bg-options-flow"]
     assert bot._deferred_background_tasks_started is True
     assert any("Started deferred background scanners" in msg for msg in bot.logger.infos)

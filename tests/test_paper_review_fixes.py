@@ -62,7 +62,7 @@ except ValueError:
 
 
 @pytest.mark.parametrize("policy", [None, {"size_multiplier": 0}, {"size_multiplier": float("nan")},
-                                    {"size_multiplier": -1}, {"min_confidence": 2}])
+                                    {"size_multiplier": -1}])
 def test_invalid_source_policy_rejects(policy):
     signal = TradeSignal(coin="BTC", side=SignalSide.LONG, source=SignalSource.STRATEGY,
                          strategy_type="scalping", confidence=.8, entry_price=100, position_pct=.03, reason="test")
@@ -87,32 +87,32 @@ def test_untracked_source_is_warmup_not_unlimited():
 
 @pytest.mark.parametrize("mode", ["missing", "rejected", "approved", "sizing", "live_no_balance", "invalid_quote",
                                   "ledger_block", "unexpected_error"])
-def test_arena_firewall_and_final_size(monkeypatch, mode):
-    signal = {"coin": "BTC", "side": "long", "confidence": .8, "price": 100., "agent_id": "a",
-              "agent_name": "alpha", "strategy_type": "scalping", "agent_fitness": 1., "agent_elo": 1100}
-    if mode == "invalid_quote":
-        signal["price"] = float("nan")
-    arena = SimpleNamespace(run_cycle=lambda **k: None,
-                            get_stats=lambda: {"active_agents": 1, "champions": 1, "total_arena_pnl": 0},
-                            get_champion_signals=lambda **k: [signal])
-    opened, calls, resolutions = [], [], []
+def test_options_firewall_and_final_size(monkeypatch, mode):
+    opened, calls, resolutions, released = [], [], [], []
 
-    def validate(candidate, **kwargs):
-        calls.append((candidate.source, kwargs))
-        candidate.position_pct *= .25
-        candidate.leverage = 1
-        return mode != "rejected", "source paused"
+    class Firewall(DecisionFirewall):
+        def validate(self, candidate, **kwargs):
+            calls.append((candidate.source, kwargs))
+            candidate.position_pct *= .25
+            candidate.leverage = 1
+            return mode != "rejected", "source paused"
 
-    container = SimpleNamespace(arena=arena, live_trader=SimpleNamespace(get_free_margin=lambda: None),
-                                firewall=None if mode == "missing" else SimpleNamespace(
-                                    validate=validate, _source_key=DecisionFirewall._source_key))
+        def _release(self, signal):
+            released.append(signal.coin)
+
+    idea = {"direction": "BULLISH", "conviction_pct": 80, "net_flow": 50_000., "total_prints": 50}
+    container = SimpleNamespace(
+        live_trader=SimpleNamespace(get_free_margin=lambda: None), firewall=None if mode == "missing" else Firewall(),
+        options_scanner=SimpleNamespace(top_convictions=[{"ticker": "BTC", **idea}, {"ticker": "ETH", **idea}]))
     if mode == "sizing":
-        container.kelly_sizer = object()
-        monkeypatch.setattr(cycle, "_get_dynamic_sizing", lambda *a, **k: SimpleNamespace(position_pct=.02))
-    monkeypatch.setattr(cycle, "_fetch_arena_candle_universe", lambda: {"BTC": [{}] * 40})
+        container.kelly_sizer = SimpleNamespace(get_sizing=lambda **k: SimpleNamespace(position_pct=.02))
+    quote = float("nan") if mode == "invalid_quote" else 100.
+    monkeypatch.setattr("src.data.hyperliquid_client.get_all_mids", lambda: {"BTC": quote, "ETH": quote})
+    monkeypatch.setattr("src.notifications.telegram_bot.is_configured", lambda: False)
     monkeypatch.setattr(cycle, "is_live_trading_active", lambda _: mode == "live_no_balance")
     monkeypatch.setattr(cycle, "get_execution_open_positions", lambda _: [])
     monkeypatch.setattr(db, "get_paper_account", lambda: {"balance": 1000.})
+
     def open_trade(**kwargs):
         if mode == "ledger_block":
             from src.trading.paper_risk import PaperEntryBlocked
@@ -121,26 +121,29 @@ def test_arena_firewall_and_final_size(monkeypatch, mode):
             raise ValueError("unstructured backend fault")
         opened.append(kwargs)
         return 1
+
     recorded = []
     monkeypatch.setattr(db, "open_paper_trade", open_trade)
     monkeypatch.setattr(cycle.decision_journal, "record_paper_opened", lambda *a, **k: recorded.append(a))
-    monkeypatch.setattr(decision_coverage, "expect", lambda *a: ["ref"])
+    monkeypatch.setattr(decision_coverage, "expect", lambda *a: ["first", "second"])
     monkeypatch.setattr(decision_coverage, "bind_signal", lambda *a: None)
     monkeypatch.setattr(decision_coverage, "resolve", lambda *a, **k: resolutions.append((a, k)))
-    cycle._run_alpha_arena(container, {})
-    if mode in {"missing", "rejected", "live_no_balance", "invalid_quote", "ledger_block", "unexpected_error"}:
-        assert not opened and not recorded and resolutions
-        if mode in {"ledger_block", "unexpected_error"}:
-            expected_state, expected_reason = ("blocked", "same_side_limit") if mode == "ledger_block" else ("error", "ValueError")
-            assert resolutions[-1] == (("ref", expected_state), {"reason": expected_reason, "context": {"stage": "paper_admission"}})
-    else:
-        trade, = opened
-        assert calls[0][0] == SignalSource.ARENA_CHAMPION
-        assert calls[0][1]["account_balance"] == 1000
-        assert trade["leverage"] == 1
-        assert trade["size"] == pytest.approx(.05 if mode == "sizing" else .1)
+    cycle._execute_options_flow_trades(container, {})
+
+    if mode in {"approved", "sizing"}:
+        trade, _ = opened
+        assert calls[0][0] == SignalSource.OPTIONS_FLOW and calls[0][1]["account_balance"] == 1000
+        assert trade["leverage"] == 1 and trade["size"] == pytest.approx(.05 if mode == "sizing" else .1)
         assert trade["metadata"]["entry_decision"]["firewall"] == "approved"
-        assert trade["metadata"]["source_key"] == "arena_champion:scalping"
+        assert trade["metadata"]["source_key"] == "options_flow" and not released
+        return
+    assert not opened and not recorded
+    assert [a[0] for a, _ in resolutions] == ["first", "second"]     # A failure of the first does not stop the second.
+    if mode in {"ledger_block", "unexpected_error"}:
+        assert released == ["BTC", "ETH"]                            # An approval without a trade must not hold back the next.
+        assert resolutions[-1] == {
+            "ledger_block": (("second", "blocked"), {"reason": "same_side_limit", "context": {"stage": "paper_admission"}}),
+            "unexpected_error": (("second", "error"), {"reason": "ValueError"})}[mode]
 
 
 def test_metrics_expose_small_sample_and_winner_dependence():
@@ -206,7 +209,6 @@ def test_research_page_is_authenticated_and_renders_empty_evidence(tmp_path, mon
     path = tmp_path / "book.db"
     monkeypatch.setattr(config, "DB_PATH", str(path))
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "test-research-token")
-    monkeypatch.setenv("DASHBOARD_V2_PRIMARY", "true")
     host = {"observed_at": datetime.now(timezone.utc).isoformat(), "absorption": {
         "rule": "flow_absorption_v1", "state": "Insufficient forward evidence", "stale": False,
         "frames": 0, "ready": 0, "expected": 0, "healthy_at_scoring": False, "side_supported": False,

@@ -14,7 +14,7 @@ Usage:
     python scripts/seed_and_replay.py --replay-only  # backtest existing DB
     python scripts/seed_and_replay.py --sweep         # parameter sweep
 
-Requires only: numpy, pandas, requests (no websocket/eth_account needed).
+The made-up data goes into data/example.db, unless HL_BOT_DB names another file, and never into the bot's own database.
 """
 import argparse
 import json
@@ -28,6 +28,7 @@ from pathlib import Path
 # ─── Path setup ────────────────────────────────────────────────
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ.setdefault("HL_BOT_DB", str(ROOT / "data" / "example.db"))
 
 from src.data import database as db
 from src.discovery.golden_wallet import init_golden_tables
@@ -504,11 +505,9 @@ Examples:
     result = run_replay(sweep=args.sweep)
 
     if result and hasattr(result, "total_trades") and result.total_trades > 0:
-        print("\nReplay complete. The backtester produced trades from the sample data.")
-        print("You can now explore the results in the dashboard or run further experiments.")
+        print(f"\nReplay complete. The made-up data and the result are in {db.get_db_path()}")
     else:
         print("\nReplay complete but no trades were generated.")
-        print("Run `python scripts/diagnose_rejections.py` to debug.")
 
 
 if __name__ == "__main__":

@@ -1,38 +1,33 @@
-# Paper risk worker and shared SMA24 study
+# Price watch of the paper trades
 
-## Paper worker only
+With `PAPER_WATCH_ENABLED=true` a thread of its own looks at the prices of all open paper trades every five seconds,
+so a slow round of the bot cannot delay a stop. The server's settings
+(`deploy/dashboard/hyperliquid-dashboard.compose.yml`) turn it on. It needs `PAPER_PORTFOLIO_GUARD_ENABLED=true` and
+starts only while real trading is off. The dashboard page **Status** says how it is doing.
 
-Keep the current VPS config files in order, append deploy/vps/compose.paper-watch.yaml
-from the attested release and set PAPER_WATCH_REV to that release's commit.
-Check for an empty open book first. Use compose up -d --no-deps --no-build bot.
-Do not rebuild the base image, restart the approval bot, change a study timer or
-attach any research ledger. Roll back by removing just this overlay from the
-compose invocation while flat. Existing forward workers keep their registered
-code. The watch is opt-in; it requires paper-only mode and the portfolio guard.
+- **Prices** are the middle of Hyperliquid's public order book, not a promise that an order would be filled there. This
+  is no stop at the exchange and no guarantee against larger losses.
+- **No new trade without a fresh look.** When the last complete look is older than 15 seconds, new trades wait. When a
+  price was missing in the last look, they wait for the next one, because the loss limits need to know what the account
+  is worth. Prices that did arrive still close trades. A trade that has just opened counts as seen for 15 seconds,
+  because its entry was a fresh price. Until December 2026 it did not, so only the first idea of a round could become a
+  trade.
+- **After a gap.** A stop or a target stands for an order that waits at the exchange. If nobody saw a price for more
+  than two minutes, because the bot was down or the exchange did not answer, the one-minute prices of that time decide
+  whether the trade was closed, when and at what price. That also holds without this watch.
+- **Size:** the size that the loss limit allows, times `0.005 / hourly swing` of the last 24 hours, at least 0.25 and at
+  most 1. Without those 24 hours there is no trade. Stops do not move because of it.
+- **After a losing short** the same coin takes no new short for six hours.
+- **A long and a short for one coin in the same round** cancel each other out.
+- One trade does not make room for another while the watch is on.
+- With Telegram set up, it sends one summary for each full hour in which something opened or was refused.
 
-- A price thread, independent of the research schedule, targets a five-second
-  period and fetches public Hyperliquid books for open positions concurrently.
-  It uses validated midpoints, not guaranteed order fills. The old scheduled
-  exit calls stand down for this worker. Incomplete or slow cycles block new
-  entries; valid quotes still get processed. In-process health expires after
-  15 seconds; this is not an exchange-native stop or a loss guarantee.
-- Inspect bot_state.paper_watch_status for successful checks, missed checks
-  and maximum start-to-start gap since boot. It is a minute snapshot, not
-  the admission signal. Each entry must also pass the existing equity check.
-  A recently opened position must be covered before adding another.
-- A losing short blocks same-coin shorts for six hours. Opposite eligible
-  directions on one coin in a strategy batch are both rejected. A completed
-  hourly upward SMA24 cross within 24 hours, still above SMA24, vetoes shorts.
-  This comparator does not buy. Non-atomic strategy rotations are deferred
-  while guarded, so a veto cannot force liquidation of the prior holding.
-- Use the last 24 completed hourly log returns. Multiply risk-capped quantity
-  by min(1, max(0.25, 0.005 / hourly sample volatility)), taking 1 for zero
-  volatility. Missing hourly data blocks the entry. No widening of stops.
-- Existing paper opening notifications include sizing context. A separate
-  notifier summarizes the latest completed UTC hour with a five-minute
-  recording grace, aggregating rejections without relaying provider text.
-  A failed send is retried within that reporting window. No Telegram polling,
-  order approval or trading credentials are added.
+Until December 2026 it also refused every short within 24 hours of a rise above the 24-hour average. That is true in 43%
+of all hours, and those shorts did as well as the others, see [the entry rules](entry-rules.md).
+
+`paper_watch_status` in the table `bot_state` holds the number of looks and the longest gap, renewed once a minute.
+
+# The shared SMA24 study
 
 ## Offline comparison
 

@@ -50,11 +50,10 @@ def test_trade_event_now_falls_back_to_wallclock():
 
 
 def test_persistence_fns_route_timestamp_through_clock_helper():
-    """Wiring guard: the three paper-trade lifecycle writers must derive their
+    """Wiring guard: the paper-trade lifecycle writers must derive their
     timestamp from the clock helper, never a raw datetime.now(). Prevents a
     future edit from silently reintroducing the wall-clock leak."""
-    for fn in (db.open_paper_trade, db.close_paper_trade,
-               db.close_paper_trade_and_credit_account):
+    for fn in (db.open_paper_trade, db.close_paper_trade_and_credit_account):
         src = inspect.getsource(fn)
         assert "_trade_event_now_iso()" in src, (
             f"{fn.__name__} no longer uses _trade_event_now_iso() for its "

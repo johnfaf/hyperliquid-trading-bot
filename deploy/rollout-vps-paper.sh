@@ -110,7 +110,7 @@ if [[ "$mode" == --crypto-only ]]; then
     receipt=/var/lib/hyperliquid-dashboard/offhost-restore.json
     [[ $(sudo -n stat -c '%u %a' "$receipt") == "0 600" ]]
     sudo -n test ! -L "$receipt"
-    sudo -n python3 -I -B "$release/scripts/stop_flat_paper.py" "$paper_data/bot.db" --check-only --receipt "$receipt"
+    sudo -n python3 -I -B "$release/scripts/stop_paper.py" "$paper_data/bot.db" --check-only --receipt "$receipt"
     # Never reuse files from a previous attempt at deploying this revision.
     snapshot_dir=$(sudo -n mktemp -d "$rollback_dir/crypto-pre-$rev.XXXXXXXX")
 fi
@@ -162,8 +162,8 @@ if [[ "$mode" == --crypto-only ]]; then
     [[ $(sudo -n docker inspect --format '{{.State.Running}}' "$old_container") == true ]]
     [[ $(sudo -n docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Source}}{{end}}{{end}}' "$old_container") == "bind $paper_data" ]]
     verify_paper configuration "$old_container"
-    # The DB lock covers the flat-book recheck and the complete stop of this exact container.
-    if ! sudo -n python3 -I -B "$release/scripts/stop_flat_paper.py" "$paper_data/bot.db" --container "$old_container" --receipt "$receipt"; then
+    # Open paper trades may stay open: the next start fills a stop that was reached in between.
+    if ! sudo -n python3 -I -B "$release/scripts/stop_paper.py" "$paper_data/bot.db" --container "$old_container" --receipt "$receipt"; then
         if [[ $(sudo -n docker inspect --format '{{.State.Running}}' "$old_container") == false ]]; then
             sudo -n docker start "$old_container"
         fi
@@ -187,7 +187,7 @@ while (( SECONDS < deadline )); do
         if verify_paper && curl -fsS --max-time 4 http://127.0.0.1:8080/api/health |
             python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["version"]["commit"] != sys.argv[1])' "$rev" &&
             curl -s --max-time 4 -D - -o /dev/null http://127.0.0.1:8080/decision-coverage |
-            grep -qi '^location: /login'; then
+            grep -i '^location: /login' >/dev/null; then
             ready=true
             break
         fi

@@ -1,23 +1,11 @@
-"""
-Boot & Logging Setup
-====================
-Everything that must happen before ANY subsystem is imported or instantiated:
-
-1. Configure structured JSON / text logging
-2. Run boot-time dependency validation (fail-fast)
-3. Initialize the database
-4. Restore from backup if needed
-
-Extracted from the old monolithic main.py so that:
-* CLI entrypoints can call ``setup_logging()`` independently
-* The dependency check runs before heavy imports
-* Logging configuration lives in exactly one place
-"""
+"""What happens before any part of the bot is built: the log, the check of the installed packages, and the database."""
 import logging
+import logging.handlers
 import os
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from importlib import metadata
+from pathlib import Path
 
 import config
 
@@ -42,11 +30,7 @@ def _scrub_secrets(text: str) -> str:
 
 
 class JSONFormatter(logging.Formatter):
-    """
-    Structured JSON log formatter for production.
-    Railway, Datadog, ELK, and most log aggregators parse JSON natively.
-    Includes secret-scrubbing and automatic trade trace_id injection.
-    """
+    """One JSON object per line, with keys and passwords blanked out and the id of the trade it is about."""
     def format(self, record):
         import json as _json
         msg = _scrub_secrets(record.getMessage())
@@ -73,102 +57,48 @@ class JSONFormatter(logging.Formatter):
         return _json.dumps(entry, default=str)
 
 
+class TextFormatter(logging.Formatter):
+    """Plain lines for a person, with keys and passwords blanked out."""
+    def format(self, record):
+        return _scrub_secrets(super().format(record))
+
+
 def setup_logging() -> logging.Logger:
-    """Configure root logger with file + console handlers. Returns module logger."""
+    """Log to the console and to ``logs/bot.log``, which never takes more than 100 MB."""
     os.makedirs(config.LOG_DIR, exist_ok=True)
-    log_file = os.path.join(config.LOG_DIR, f"bot_{datetime.now(timezone.utc).strftime('%Y%m%d')}.log")
-
-    json_fmt = JSONFormatter()
-    text_fmt = logging.Formatter(
-        "%(asctime)s [%(name)s] %(levelname)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-
-    fh = logging.FileHandler(log_file)
-    fh.setLevel(logging.DEBUG)
-    fh.setFormatter(text_fmt)
-
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setLevel(getattr(logging, config.LOG_LEVEL))
-    use_json = os.environ.get("LOG_FORMAT", "json").lower() != "text"
-    ch.setFormatter(json_fmt if use_json else text_fmt)
-
+    text = TextFormatter("%(asctime)s [%(name)s] %(levelname)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    file = logging.handlers.RotatingFileHandler(
+        os.path.join(config.LOG_DIR, "bot.log"), maxBytes=20_000_000, backupCount=4, encoding="utf-8")
+    file.setFormatter(text)
+    console = logging.StreamHandler(sys.stdout)
+    console.setFormatter(text if os.environ.get("LOG_FORMAT", "json").lower() == "text" else JSONFormatter())
     root = logging.getLogger()
-    root.setLevel(logging.DEBUG)
-    root.addHandler(fh)
-    root.addHandler(ch)
-
+    root.setLevel(config.LOG_LEVEL)
+    root.addHandler(file)
+    root.addHandler(console)
     return logging.getLogger("boot")
 
 
+def missing_packages(listed: Path = Path(__file__).resolve().parents[2] / "requirements.txt") -> list:
+    """The packages that ``requirements.txt`` names and that are not installed here."""
+    missing = []
+    for line in listed.read_text(encoding="utf-8").splitlines() if listed.exists() else ():
+        name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", line)
+        try:
+            if name:
+                metadata.version(name.group())
+        except metadata.PackageNotFoundError:
+            missing.append(name.group())
+    return missing
+
+
 def validate_dependencies(logger: logging.Logger) -> None:
-    """
-    Run boot-time dependency validation.
-    Fails fast with RuntimeError if any enabled feature's packages are missing.
-    """
-    from src.core.dependency_validator import validate_or_fail, get_boot_report
-    logger.info(get_boot_report(config))
-    validate_or_fail(config_module=config)
-    validate_operational_controls(logger)
-    validate_wallet_security_controls(logger)
-
-
-def validate_operational_controls(logger: logging.Logger) -> None:
-    """
-    Validate rotation-engine operational controls at boot.
-
-    Built-in portfolio rotation defaults are now deliberate and validated in
-    config, so explicit env-only thresholds are optional by default.  Teams
-    that want stricter deployment discipline can still force env-provided
-    thresholds via ROTATION_REQUIRE_EXPLICIT_THRESHOLDS=true.
-    """
-    if not getattr(config, "ROTATION_ENGINE_ENABLED", False):
-        return
-    if not getattr(config, "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", True):
-        logger.info("Rotation engine enabled with built-in threshold defaults.")
-        return
-
-    required_envs = [
-        "PORTFOLIO_REPLACEMENT_THRESHOLD",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_CYCLE",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_HOUR",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_DAY",
-        "PORTFOLIO_FORCED_EXIT_COOLDOWN_MINUTES",
-        "PORTFOLIO_ROUND_TRIP_BLOCK_MINUTES",
-        "PORTFOLIO_MAX_COIN_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_SIDE_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_CLUSTER_EXPOSURE_PCT",
-        "PORTFOLIO_TRANSACTION_COST_WEIGHT",
-        "PORTFOLIO_CHURN_PENALTY",
-        "PORTFOLIO_EXPECTED_SLIPPAGE_BPS",
-    ]
-    missing = [env for env in required_envs if not str(os.environ.get(env, "")).strip()]
-    shadow_mode = bool(getattr(config, "ROTATION_DRY_RUN_TELEMETRY", True))
+    """Stop with a plain message when a package or a setting is missing that the bot cannot do without."""
+    missing = missing_packages()
     if missing:
-        if shadow_mode:
-            logger.warning(
-                "Rotation shadow mode enabled with missing explicit threshold env vars: %s. "
-                "Using config defaults for shadow simulation; set these env vars before "
-                "live replacement mode.",
-                ", ".join(missing),
-            )
-        else:
-            raise RuntimeError(
-                "Rotation engine is enabled but explicit threshold env vars are missing: "
-                + ", ".join(missing)
-            )
-    else:
-        logger.info("Rotation operational controls validated (explicit thresholds present).")
-
-    if shadow_mode:
-        shadow_days = max(int(getattr(config, "ROTATION_SHADOW_MODE_DAYS", 7)), 1)
-        end_at = datetime.now(timezone.utc) + timedelta(days=shadow_days)
-        logger.info(
-            "Rotation shadow mode active: replacements will be simulated only for %sd "
-            "(window end target %s).",
-            shadow_days,
-            end_at.isoformat(),
-        )
+        raise RuntimeError(f"Packages are missing: {', '.join(missing)}. Install them with: "
+                           "python -m pip install --require-hashes -r requirements.lock")
+    validate_wallet_security_controls(logger)
 
 
 def validate_wallet_security_controls(logger: logging.Logger) -> None:
@@ -245,7 +175,6 @@ def _run_safe_repair_inline(logger: logging.Logger) -> None:
             benign_actions = {
                 "source_health_history",
                 "stale_pending_decisions",
-                "stale_regime_history",
             }
             log = logger.info if all(a.action in benign_actions for a in applied) else logger.warning
             log(
@@ -261,13 +190,18 @@ def _run_safe_repair_inline(logger: logging.Logger) -> None:
         logger.warning("Startup DB safe-repair failed: %s", exc)
 
 
-def init_database(logger: logging.Logger) -> None:
-    """Initialize DB and restore from backup if needed."""
+def init_database(logger: logging.Logger, repair: bool = True) -> None:
+    """Initialize DB and restore from backup if needed.
+
+    A command that ends at once goes without the repair: the end would cut it off between the two databases.
+    """
     from src.data.database import init_db, restore_from_json
+    from src.discovery.golden_wallet import init_golden_tables
     init_db()
+    init_golden_tables()  # The dashboard reads them, and the first search that fills them takes a while.
     if restore_from_json():
         logger.info("Restored DB from backup (post-deploy recovery)")
-    if not getattr(config, "DB_SAFE_AUTO_REPAIR_ON_BOOT", True):
+    if not (repair and getattr(config, "DB_SAFE_AUTO_REPAIR_ON_BOOT", True)):
         return
 
     # ★ MITIGATION (May 2026): on a large /data/bot.db the
@@ -304,7 +238,7 @@ def init_database(logger: logging.Logger) -> None:
 
 
 def log_persistence_info(logger: logging.Logger) -> None:
-    """Log persistence paths for Railway debugging."""
+    """Log where the database lies and whether that place outlives the container."""
     try:
         uid = os.getuid()
     except AttributeError:

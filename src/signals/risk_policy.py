@@ -1,9 +1,8 @@
 """
 Dynamic risk policy engine.
 
-This module resolves trade-specific stop-loss, take-profit, trailing, and
-time-stop settings from the signal edge and current market context instead of
-relying on one global hardcoded TP/SL pair.
+Works out stop-loss, take-profit, trailing and time limit of one trade from how much the coin moves, the phase of the
+market, how sure the signal is, and which way funding is paid.
 """
 
 from __future__ import annotations
@@ -29,11 +28,7 @@ class ResolvedRiskPolicy:
     volatility_pct: float = 0.0
     regime: str = "unknown"
     regime_confidence: float = 0.0
-    source_quality: float = 0.5
-    calibration_ece: float = 0.0
     funding_rate: float = 0.0
-    spread_pct: float = 0.0
-    memory_recommendation: str = ""
     rr_mode: str = "dynamic_bounded"  # H11: surface the active rr_mode
     rationale: list[str] = field(default_factory=list)
 
@@ -59,7 +54,7 @@ class ResolvedRiskPolicy:
 
 
 class RiskPolicyEngine:
-    """Resolve dynamic risk controls from regime, volatility, and source edge."""
+    """Resolve dynamic risk controls from regime, volatility, confidence and funding."""
 
     # H11 (audit): Explicit R-multiple modes make the reward/risk policy
     # auditable and deployable per tier.  Prior behavior was a single
@@ -155,10 +150,7 @@ class RiskPolicyEngine:
             "strategy": {"time_limit_hours": 24.0, "breakeven_at_r": 1.0, "trail_after_r": 2.0},
             "copy_trade": {"time_limit_hours": 18.0, "breakeven_at_r": 1.0, "trail_after_r": 2.0},
             "options_flow": {"time_limit_hours": 8.0, "breakeven_at_r": 0.75, "trail_after_r": 1.5},
-            "liquidation_strategy": {"time_limit_hours": 6.0, "breakeven_at_r": 0.75, "trail_after_r": 1.25},
             "arena_champion": {"time_limit_hours": 12.0, "breakeven_at_r": 1.0, "trail_after_r": 1.75},
-            "polymarket": {"time_limit_hours": 16.0, "breakeven_at_r": 1.0, "trail_after_r": 2.0},
-            "whale_trade": {"time_limit_hours": 10.0, "breakeven_at_r": 0.75, "trail_after_r": 1.5},
         }
         configured_profiles = cfg.get("source_profiles", {})
         self.source_profiles = dict(default_source_profiles)
@@ -174,40 +166,23 @@ class RiskPolicyEngine:
         self,
         signal: TradeSignal,
         regime_data: Optional[Dict[str, Any]] = None,
-        source_policy: Optional[Dict[str, Any]] = None,
     ) -> ResolvedRiskPolicy:
         leverage = max(float(signal.leverage or 1.0), 1.0)
         regime = self._extract_regime(signal, regime_data)
         regime_confidence = self._extract_regime_confidence(regime_data)
         volatility_pct = self._extract_volatility(signal)
-        expected_move_pct = self._extract_expected_move(signal)
-        source_quality = self._extract_source_quality(signal, source_policy)
-        calibration_ece = self._extract_calibration_ece(signal, source_policy)
-        funding_rate = self._extract_funding_rate(signal, source_policy)
-        spread_pct = self._extract_spread_pct(signal)
-        memory_recommendation = self._extract_memory_recommendation(signal)
-        data_degraded = self._extract_data_degraded(signal, source_policy)
-        order_flow_imbalance = self._extract_order_flow_imbalance(signal)
+        funding_rate = self._extract_funding_rate(signal)
         source_key = self._source_key(signal)
         profile = self.source_profiles.get(source_key, self.source_profiles["strategy"])
         side = signal.side.value if hasattr(signal.side, "value") else str(signal.side)
         side = str(side or "").strip().lower()
         trend_alignment = self._side_regime_alignment(side, regime)
-        short_policy_statuses = []
-        context = dict(signal.context or {})
-        for policy in context.get("short_side_policies", []) or []:
-            if isinstance(policy, dict):
-                short_policy_statuses.append(str(policy.get("status", "") or "").lower())
-        copy_policy = context.get("copy_source_side_policy")
-        if isinstance(copy_policy, dict):
-            short_policy_statuses.append(str(copy_policy.get("status", "") or "").lower())
         short_caution = (
             self.short_caution_enabled
             and self.rr_mode == "dynamic_bounded"
             and side == "short"
             and (
                 signal.confidence <= self.short_caution_confidence_threshold
-                or any(status in {"degraded", "blocked"} for status in short_policy_statuses)
                 or regime in {"trending_up", "bullish"}
             )
         )
@@ -234,25 +209,6 @@ class RiskPolicyEngine:
             stop_multiplier *= 0.95
             rationale.append("high_confidence: slightly tighter stop")
 
-        if calibration_ece >= 0.20:
-            stop_multiplier *= 0.90
-            rationale.append(f"poor_calibration_ece={calibration_ece:.3f}: tighter stop")
-        elif calibration_ece > 0 and calibration_ece <= 0.08:
-            stop_multiplier *= 1.05
-            rationale.append("well_calibrated: allow normal noise")
-
-        if memory_recommendation in {"caution", "avoid", "block"}:
-            stop_multiplier *= 0.85
-            rationale.append(f"trade_memory={memory_recommendation}: tighter stop")
-
-        if data_degraded:
-            stop_multiplier *= 0.90
-            rationale.append("data_degraded: tighter stop")
-
-        if spread_pct >= 0.003:
-            stop_multiplier *= 1.10
-            rationale.append(f"wide_spread={spread_pct:.3%}: wider stop")
-
         stop_roe_pct = max(base_stop_roe_pct * stop_multiplier, atr_stop_roe_pct)
         stop_roe_pct = min(max(stop_roe_pct, self.min_stop_roe_pct), self.max_stop_roe_pct)
 
@@ -275,13 +231,6 @@ class RiskPolicyEngine:
                 reward_multiple -= 1.25
                 rationale.append("chaotic regime: reduce target")
 
-            if source_quality >= 0.60:
-                reward_multiple += 0.5
-                rationale.append("strong source quality")
-            elif source_quality <= 0.45:
-                reward_multiple -= 0.75
-                rationale.append("weak source quality")
-
             if signal.confidence >= 0.75:
                 reward_multiple += 0.5
             elif signal.confidence <= 0.45:
@@ -294,66 +243,15 @@ class RiskPolicyEngine:
                 reward_multiple -= 0.75
                 rationale.append("countertrend: smaller target")
 
-            if calibration_ece >= 0.20:
-                reward_multiple -= 0.75
-                rationale.append("poor calibration: smaller target")
-            elif calibration_ece > 0 and calibration_ece <= 0.08:
-                reward_multiple += 0.20
-
-            if memory_recommendation == "caution":
-                reward_multiple -= 0.50
-            elif memory_recommendation in {"avoid", "block"}:
-                reward_multiple -= 1.00
-
-            if data_degraded:
-                reward_multiple -= 0.50
-
-            if spread_pct >= 0.003:
-                reward_multiple -= 0.35
-
-            funding_against = (
-                (side == "long" and funding_rate < 0)
-                or (side == "short" and funding_rate > 0)
-            )
-            funding_favorable = (
-                (side == "long" and funding_rate > 0)
-                or (side == "short" and funding_rate < 0)
-            )
+            # Longs pay a positive rate to the shorts, shorts pay a negative one to the longs.
+            funding_against = funding_rate > 0 if side == "long" else funding_rate < 0
+            funding_favorable = funding_rate < 0 if side == "long" else funding_rate > 0
             if abs(funding_rate) >= 0.0005 and funding_against:
                 reward_multiple -= 0.35
                 rationale.append(f"funding_against={funding_rate:.4%}")
             elif abs(funding_rate) >= 0.0005 and funding_favorable:
                 reward_multiple += 0.15
                 rationale.append(f"funding_favorable={funding_rate:.4%}")
-
-            if order_flow_imbalance:
-                imbalance_against = (
-                    (side == "long" and order_flow_imbalance < -0.20)
-                    or (side == "short" and order_flow_imbalance > 0.20)
-                )
-                imbalance_with = (
-                    (side == "long" and order_flow_imbalance > 0.20)
-                    or (side == "short" and order_flow_imbalance < -0.20)
-                )
-                if imbalance_against:
-                    reward_multiple -= 0.35
-                    rationale.append(f"order_flow_against={order_flow_imbalance:.2f}")
-                elif imbalance_with:
-                    reward_multiple += 0.15
-
-            if isinstance(source_policy, dict):
-                status = str(source_policy.get("status", "") or "").lower()
-                if status == "degraded":
-                    reward_multiple -= 0.5
-                    rationale.append("source degraded")
-                elif status == "paused":
-                    reward_multiple = min(reward_multiple, 2.0)
-                    rationale.append("source paused: capped target")
-
-            if expected_move_pct > 0 and stop_roe_pct > 0:
-                expected_rr = (expected_move_pct * leverage) / stop_roe_pct
-                reward_multiple = min(reward_multiple, max(self.min_reward_multiple, expected_rr * 1.25))
-                rationale.append(f"expected_move_cap={expected_rr:.2f}R")
 
             reward_multiple = min(max(reward_multiple, self.min_reward_multiple), self.max_reward_multiple)
 
@@ -437,11 +335,6 @@ class RiskPolicyEngine:
                 dynamic_target_cap,
                 max(stop_price_pct * effective_min_rr, volatility_pct * self.target_vol_cap_multiplier),
             )
-        if expected_move_pct > 0:
-            dynamic_target_cap = min(
-                dynamic_target_cap,
-                max(stop_price_pct * effective_min_rr, expected_move_pct * 1.15),
-            )
         take_profit_price_pct = min(
             max(take_profit_price_pct, stop_price_pct * effective_min_rr),
             dynamic_target_cap,
@@ -469,11 +362,7 @@ class RiskPolicyEngine:
             time_limit_hours = min(72.0, time_limit_hours + 4.0)
         if trend_alignment == "countertrend":
             time_limit_hours = max(2.0, time_limit_hours * 0.65)
-        if data_degraded or memory_recommendation in {"caution", "avoid", "block"}:
-            time_limit_hours = max(2.0, time_limit_hours * 0.70)
-        if abs(funding_rate) >= 0.0005 and (
-            (side == "long" and funding_rate < 0) or (side == "short" and funding_rate > 0)
-        ):
+        if abs(funding_rate) >= 0.0005 and (funding_rate > 0 if side == "long" else funding_rate < 0):
             time_limit_hours = max(2.0, time_limit_hours * 0.75)
         if stop_price_pct >= self.max_stop_price_pct * 0.9:
             time_limit_hours = min(time_limit_hours, max(6.0, self.default_time_limit_hours))
@@ -486,10 +375,8 @@ class RiskPolicyEngine:
             breakeven_at_r += 0.15
         elif regime in {"crash", "volatile"}:
             breakeven_at_r = max(0.5, breakeven_at_r - 0.25)
-        if trend_alignment == "countertrend" or data_degraded:
+        if trend_alignment == "countertrend":
             breakeven_at_r = max(0.45, breakeven_at_r - 0.20)
-        if memory_recommendation in {"caution", "avoid", "block"}:
-            breakeven_at_r = max(0.40, breakeven_at_r - 0.25)
         if short_caution:
             breakeven_at_r = min(breakeven_at_r, self.short_caution_breakeven_at_r)
             rationale.append("short_caution:earlier_breakeven")
@@ -523,11 +410,7 @@ class RiskPolicyEngine:
             volatility_pct=round(volatility_pct, 6),
             regime=regime,
             regime_confidence=round(regime_confidence, 4),
-            source_quality=round(source_quality, 4),
-            calibration_ece=round(calibration_ece, 6),
             funding_rate=round(funding_rate, 8),
-            spread_pct=round(spread_pct, 6),
-            memory_recommendation=memory_recommendation,
             rr_mode=self.rr_mode,
             rationale=rationale,
         )
@@ -536,13 +419,12 @@ class RiskPolicyEngine:
         self,
         signal: TradeSignal,
         regime_data: Optional[Dict[str, Any]] = None,
-        source_policy: Optional[Dict[str, Any]] = None,
     ) -> TradeSignal:
         existing_policy = dict((signal.context or {}).get("risk_policy", {}) or {})
         if existing_policy.get("policy_version") == "dynamic_v1":
             return signal
 
-        resolved = self.resolve(signal, regime_data=regime_data, source_policy=source_policy)
+        resolved = self.resolve(signal, regime_data=regime_data)
         adjusted = resolved.apply_to_signal(signal)
         adjusted.context["risk_policy"]["policy_version"] = "dynamic_v1"
         return adjusted
@@ -616,157 +498,19 @@ class RiskPolicyEngine:
         return 0.0
 
     @staticmethod
-    def _extract_expected_move(signal: TradeSignal) -> float:
+    def _extract_funding_rate(signal: TradeSignal) -> float:
+        """What longs pay to shorts in eight hours."""
         context = signal.context or {}
-        features = context.get("features", {})
-        candidates = (
-            context.get("expected_return"),
-            context.get("expected_move_pct"),
-            features.get("expected_return") if isinstance(features, dict) else None,
-        )
-        for value in candidates:
+        features = context.get("features")
+        features = features if isinstance(features, dict) else {}
+        for value in (context.get("funding_rate"), context.get("funding"), features.get("funding_rate"), features.get("funding")):
             try:
-                expected = float(value or 0.0)
+                rate = float(value)
             except (TypeError, ValueError):
                 continue
-            if expected > 0:
-                return expected
+            if rate == rate:
+                return rate
         return 0.0
-
-    @staticmethod
-    def _extract_source_quality(signal: TradeSignal, source_policy: Optional[Dict[str, Any]]) -> float:
-        if isinstance(source_policy, dict):
-            for key in ("quality", "score", "win_rate"):
-                try:
-                    value = float(source_policy.get(key, 0.0) or 0.0)
-                except (TypeError, ValueError):
-                    continue
-                if value > 0:
-                    return value if value <= 1.0 else min(value / 100.0, 1.0)
-        try:
-            value = float(signal.source_accuracy or 0.0)
-        except (TypeError, ValueError):
-            value = 0.0
-        return value if value > 0 else 0.5
-
-    @staticmethod
-    def _context_features(signal: TradeSignal) -> tuple[Dict[str, Any], Dict[str, Any]]:
-        context = signal.context or {}
-        features = context.get("features", {})
-        if not isinstance(features, dict):
-            features = {}
-        return context, features
-
-    @staticmethod
-    def _float_candidate(*values: Any) -> float:
-        for value in values:
-            try:
-                out = float(value)
-            except (TypeError, ValueError):
-                continue
-            if out == out:
-                return out
-        return 0.0
-
-    @classmethod
-    def _extract_calibration_ece(
-        cls,
-        signal: TradeSignal,
-        source_policy: Optional[Dict[str, Any]],
-    ) -> float:
-        context, features = cls._context_features(signal)
-        if isinstance(source_policy, dict):
-            policy_cal = source_policy.get("calibration")
-            if isinstance(policy_cal, dict):
-                value = cls._float_candidate(policy_cal.get("ece"))
-                if value > 0:
-                    return value
-            value = cls._float_candidate(
-                source_policy.get("ece"),
-                source_policy.get("calibration_ece"),
-            )
-            if value > 0:
-                return value
-        value = cls._float_candidate(
-            context.get("calibration_ece"),
-            context.get("source_ece"),
-            features.get("calibration_ece"),
-        )
-        return max(0.0, value)
-
-    @classmethod
-    def _extract_funding_rate(
-        cls,
-        signal: TradeSignal,
-        source_policy: Optional[Dict[str, Any]],
-    ) -> float:
-        context, features = cls._context_features(signal)
-        return cls._float_candidate(
-            context.get("funding_rate"),
-            context.get("funding"),
-            features.get("funding_rate"),
-            features.get("funding"),
-            source_policy.get("funding_rate") if isinstance(source_policy, dict) else None,
-        )
-
-    @classmethod
-    def _extract_spread_pct(cls, signal: TradeSignal) -> float:
-        context, features = cls._context_features(signal)
-        spread = cls._float_candidate(
-            context.get("spread_pct"),
-            context.get("bid_ask_spread_pct"),
-            features.get("spread_pct"),
-            features.get("bid_ask_spread_pct"),
-        )
-        if spread > 1.0:
-            spread /= 10_000.0
-        return max(0.0, spread)
-
-    @classmethod
-    def _extract_order_flow_imbalance(cls, signal: TradeSignal) -> float:
-        context, features = cls._context_features(signal)
-        return cls._float_candidate(
-            context.get("order_flow_imbalance"),
-            context.get("ofi"),
-            features.get("order_flow_imbalance"),
-            features.get("ofi"),
-        )
-
-    @staticmethod
-    def _extract_memory_recommendation(signal: TradeSignal) -> str:
-        context = signal.context or {}
-        memory = context.get("trade_memory") or context.get("memory")
-        if isinstance(memory, dict):
-            rec = memory.get("recommendation") or memory.get("action")
-        else:
-            rec = (
-                context.get("trade_memory_recommendation")
-                or context.get("memory_recommendation")
-                or ""
-            )
-        return str(rec or "").strip().lower()
-
-    @staticmethod
-    def _extract_data_degraded(
-        signal: TradeSignal,
-        source_policy: Optional[Dict[str, Any]],
-    ) -> bool:
-        context = signal.context or {}
-        if isinstance(source_policy, dict):
-            status = str(source_policy.get("status") or "").strip().lower()
-            if status in {"degraded", "partial", "policy_error"}:
-                return True
-        if context.get("data_degraded") or context.get("partial_inputs"):
-            return True
-        data_sources = context.get("data_sources") or context.get("source_health")
-        if isinstance(data_sources, dict):
-            for value in data_sources.values():
-                status = str(
-                    value.get("status") if isinstance(value, dict) else value
-                ).strip().lower()
-                if status in {"down", "degraded", "partial", "stale"}:
-                    return True
-        return False
 
     @staticmethod
     def _side_regime_alignment(side: str, regime: str) -> str:

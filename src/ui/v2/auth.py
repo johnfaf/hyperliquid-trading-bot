@@ -25,6 +25,10 @@ def _server_token() -> str:
     return os.environ.get("DASHBOARD_AUTH_TOKEN", "").strip()
 
 
+def token_is_set() -> bool:
+    return bool(_server_token())
+
+
 def _session_ttl_s() -> int:
     try:
         raw = int(os.environ.get("DASHBOARD_SESSION_TTL_S", str(DEFAULT_TTL_S)))

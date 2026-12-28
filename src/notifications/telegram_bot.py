@@ -10,7 +10,10 @@ import logging
 import requests
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, List, Optional
+
+from src.core.price_text import price_text
 
 logger = logging.getLogger(__name__)
 
@@ -163,11 +166,11 @@ def notify_trade_opened(trade: Dict, source: str = "strategy"):
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"<b>Coin:</b> {trade.get('coin', '?')}\n"
         f"<b>Side:</b> {trade.get('side', '?').upper()}\n"
-        f"<b>Entry:</b> ${trade.get('entry_price', trade.get('price', 0)):,.4f}\n"
+        f"<b>Entry:</b> ${price_text(trade.get('entry_price', trade.get('price', 0)))}\n"
         f"<b>Size:</b> {trade.get('size', 0):.4f}\n"
         f"<b>Leverage:</b> {leverage}x\n"
-        f"<b>SL:</b> ${trade.get('stop_loss', 0):,.4f}\n"
-        f"<b>TP:</b> ${trade.get('take_profit', 0):,.4f}\n"
+        f"<b>SL:</b> ${price_text(trade.get('stop_loss', 0))}\n"
+        f"<b>TP:</b> ${price_text(trade.get('take_profit', 0))}\n"
     )
 
     if confidence:
@@ -215,8 +218,8 @@ def notify_trade_closed(trade: Dict, exit_price: float, pnl: float, reason: str 
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"<b>Coin:</b> {trade.get('coin', '?')}\n"
         f"<b>Side:</b> {trade.get('side', '?').upper()}\n"
-        f"<b>Entry:</b> ${trade.get('entry_price', 0):,.4f}\n"
-        f"<b>Exit:</b> ${exit_price:,.4f}\n"
+        f"<b>Entry:</b> ${price_text(trade.get('entry_price', 0))}\n"
+        f"<b>Exit:</b> ${price_text(exit_price)}\n"
         f"<b>PnL:</b> ${pnl:+,.2f}{pnl_pct}\n"
         f"<b>Reason:</b> {reason_text}\n"
         f"\n⏰ {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}"
@@ -330,7 +333,6 @@ def notify_runtime_incident(snapshot: Dict, resolved: bool = False):
     _send_message(text)
 
 
-
 def notify_live_margin_blocked(
     *,
     free_margin: float,
@@ -363,40 +365,24 @@ def notify_live_margin_blocked(
     text += f"\n⏰ {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}"
     _send_message(text)
 
-def notify_manual_close_detected(trade: Dict, exit_price: float):
-    """Alert when reconcile finds an exchange position disappeared unexpectedly."""
-    text = (
-        f"\u26A0\uFE0F <b>MANUAL / EXTERNAL CLOSE DETECTED</b>\n"
-        f"\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
-        f"<b>Coin:</b> {trade.get('coin', '?')}\n"
-        f"<b>Side:</b> {str(trade.get('side', '?')).upper()}\n"
-        f"<b>Entry:</b> ${float(trade.get('entry_price', 0) or 0):,.4f}\n"
-        f"<b>Exchange Exit:</b> ${float(exit_price or 0):,.4f}\n"
-        f"<b>Paper Trade ID:</b> {trade.get('id', trade.get('trade_id', '?'))}\n"
-        f"<b>Reason:</b> exchange position missing during reconcile\n"
-        f"\n\u23F0 {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}"
-    )
-    _send_message(text)
+
+def stop_log_folder() -> Path:
+    """Where each stop of real orders is noted, one file a day.  Beside the database, so an update keeps it."""
+    import config
+
+    return Path(config.DB_PATH).parent / "kill_switch_log"
 
 
 def _write_local_kill_switch_log(payload: Dict) -> None:
-    """★ M29 FIX: guaranteed-local fallback for kill-switch alerts.
+    """Note a stop of real orders on disk, because Telegram may be down or not set up.
 
-    Telegram alerts are best-effort -- if Telegram is down or its creds
-    are missing during a kill-switch event, an operator who SSHs in
-    has no out-of-band record of when/why the switch tripped.  Append
-    a JSONL row to ``data/kill_switch_log/YYYYMMDD.jsonl`` so the local
-    filesystem always has the audit trail.  Errors here are swallowed
-    -- we never want this fallback to itself block the kill switch.
+    Errors are swallowed: this note must never keep the kill switch from acting.
     """
     try:
-        import os
         import json as _json
-        log_dir = os.path.join("data", "kill_switch_log")
-        os.makedirs(log_dir, exist_ok=True)
-        date_stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
-        log_path = os.path.join(log_dir, f"{date_stamp}.jsonl")
-        with open(log_path, "a", encoding="utf-8") as fh:
+        folder = stop_log_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / f"{datetime.now(timezone.utc):%Y%m%d}.jsonl", "a", encoding="utf-8") as fh:
             fh.write(_json.dumps(payload, default=str) + "\n")
     except Exception:
         pass
@@ -509,16 +495,6 @@ def notify_strong_signal(coin: str, side: str, reasons: List[str], confidence: f
 
     text += f"\n⏰ {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}"
 
-    _send_message(text)
-
-
-def notify_trailing_stop_update(coin: str, side: str, old_sl: float, new_sl: float):
-    """Notify when a trailing stop is updated."""
-    text = (
-        f"📈 <b>TRAILING STOP UPDATED</b>\n"
-        f"<b>{coin}</b> {side.upper()}\n"
-        f"SL: ${old_sl:,.4f} → ${new_sl:,.4f}\n"
-    )
     _send_message(text)
 
 

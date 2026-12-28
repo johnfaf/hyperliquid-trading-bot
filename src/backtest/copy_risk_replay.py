@@ -1,15 +1,15 @@
 """Fail-closed matched replay of observable copy guard and book predicates."""
 from functools import lru_cache
 from hashlib import sha256
-from math import comb, isfinite
+from math import isfinite
 from pathlib import Path
 
-from src.analysis.trade_analytics import source_status_from_pvalue
+from src.analysis.trade_analytics import money_verdict
 from src.backtest.research_counterfactual import ENTRY, HOUR, SYMBOLS
 
 STAGE = "copy_risk_snapshot_v1"
-UNREPLAYED = ("regime_forecaster", "wallet_side_policy", "firewall", "rotation", "sizing", "order_admission")
-LIMITS = {"min_trades", "degrade_win_rate", "block_win_rate", "block_net_pnl"}
+UNREPLAYED = ("firewall", "rotation", "sizing", "order_admission")
+LIMITS = {"judge_after", "losing_t"}
 
 
 @lru_cache(maxsize=1)
@@ -17,7 +17,7 @@ def code_digest():
     base = Path(__file__).resolve().parents[2]
     h = sha256()
     for filename in ("src/backtest/copy_risk_replay.py", "src/trading/copy_trader.py",
-                     "src/analysis/trade_analytics.py", "src/analysis/strategy_scorer.py"):
+                     "src/analysis/trade_analytics.py"):
         h.update(filename.encode()+b"\0"+(base/filename).read_text(encoding="utf-8").encode()+b"\0")
     return h.hexdigest()
 
@@ -32,27 +32,14 @@ def _count(value, maximum):
 
 def replay_guard(receipt):
     settings, metrics = receipt["settings"], receipt["metrics"]
-    if (set(settings) != LIMITS or not 1 <= settings["min_trades"] <= 10000
-            or type(settings["min_trades"]) is not int
-            or not _number(settings["degrade_win_rate"], 0, 1)
-            or not _number(settings["block_win_rate"], 0, 1)
-            or not _number(settings["block_net_pnl"], -1e12, 1e12)
+    if (set(settings) != LIMITS or type(settings["judge_after"]) is not int or not 1 <= settings["judge_after"] <= 10000
+            or not _number(settings["losing_t"], 0, 100)
             or not _count(metrics["count"], 250)
-            or not _number(metrics["win_rate"], 0, 1)
-            or not _number(metrics["net_pnl"], -1e12, 1e12)):
+            or not _number(metrics["avg_return"], -1e6, 1e6)
+            or not _number(metrics["error"], 0, 1e6)):
         raise ValueError("invalid source guard inputs")
-    n, wr = metrics["count"], metrics["win_rate"]
-    pvalue = None
-    if n >= settings["min_trades"]:
-        wins = round(n * wr)
-        tail = min(wins,n-wins)
-        pvalue = min(1., 2 * sum(comb(n,k) for k in range(tail+1)) / (2**n))
-        recorded = metrics.get("win_rate_pvalue")
-        if not _number(recorded,0,1) or abs(round(pvalue, 4)-recorded) > 1e-8:
-            raise ValueError("no matching significance calculation")
-    return source_status_from_pvalue(
-        count=n, win_rate=wr, net_pnl=metrics["net_pnl"], pvalue=pvalue, **settings,
-    )
+    verdict = money_verdict(**metrics, **settings)
+    return "blocked" if verdict == "losing" else verdict
 
 
 def _known_block(receipt):
@@ -96,7 +83,7 @@ def compare(row, event, *, expected_code=None):
                 or receipt["paper_only"] is not True or sig["coin"] not in SYMBOLS
                 or (sig["coin"],sig["side"],sig["confidence"])!=(row["coin"],row["side"],row["confidence"])):
             return "unbound_capture", out
-        if receipt["status"] not in ("healthy","blocked","degraded","insufficient"):
+        if receipt["status"] not in ("healthy","blocked","insufficient"):
             return "policy_unmeasured", out
         status = replay_guard(receipt)
         if status != receipt["status"]:

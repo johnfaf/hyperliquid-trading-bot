@@ -1,69 +1,20 @@
-"""VACUUM the runtime SQLite DB at /data/bot.db.
+"""Gives the empty room in the bot's database file back to the disk.
 
-Background
-----------
-The bot's runtime DB at ``/data/bot.db`` accumulates orphan rows over
-time -- mostly ``strategy_scores`` history for retired strategies.
-The cleanup CLI ``scripts/trim_strategies_per_wallet.py`` and direct
-``DELETE`` operations remove the logical rows, but SQLite keeps the
-freed pages on a freelist instead of returning them to the OS.
+SQLite keeps the room of deleted rows inside the file and fills it again later.  After many rows were deleted at once,
+for example by ``src/data/housekeeping.py`` on a database that had grown for months, this makes the file small.
 
-On the 2026-05-25 production incident the runtime DB held ~398K
-``strategy_scores`` rows, of which 95% were dead history.  Deleting
-the dead rows brought the row count down to ~21K, but the DB FILE
-still occupied the original page count.  ``PRAGMA integrity_check``
-in ``run_db_audit`` walks every page (live + freelist) so the boot
-audit continued to hang.
+It writes a second copy of the data beside the database for a moment, so it needs up to twice the size of what is left
+on that disk, and refuses to start without it.  Nothing else can write until it is done, which takes seconds to a few
+minutes.  Best run it while the bot is stopped; while it runs, the bot may report "database is locked" for a while.
 
-VACUUM rewrites the entire SQLite file, dropping the freelist pages.
-After VACUUM the DB file size on disk reflects only the live rows,
-and PRAGMA-style full scans complete in seconds.
-
-Cost
-----
-VACUUM acquires an EXCLUSIVE lock on the database for the duration.
-On a bot.db of a few hundred MB this typically takes 1-5 minutes.
-ANY OTHER WRITER WILL BLOCK during VACUUM.  For the live trading
-bot, that means trading-cycle writes, ws_position_monitor writes,
-decision_journal writes all queue until VACUUM completes.
-
-Recommended usage
------------------
-Run during a planned maintenance window:
-  1. Scale the bot to zero (``railway down`` or via the dashboard)
-     so no writers contend with VACUUM.
-  2. ``railway ssh "python scripts/vacuum_runtime_db.py"``
-  3. Scale back up.
-
-Or, accept brief disruption and let it run live -- this script
-reports the before/after sizes and elapsed time so you can decide
-whether the disruption was acceptable.
-
-Safety
-------
-The script:
-  - Logs the DB file size before / after
-  - Sets a busy_timeout so the EXCLUSIVE lock acquisition waits up
-    to ``--busy-timeout-ms`` (default 30s) before failing
-  - ``--dry-run`` reports the expected work without doing anything
-    (uses PRAGMA freelist_count to estimate page reclaim)
-  - Catches operational errors and reports them without crashing
-
-Usage
------
-    # Show what would be reclaimed (no writes)
-    python scripts/vacuum_runtime_db.py --dry-run
-
-    # Actually VACUUM (waits up to 30s for the exclusive lock)
-    python scripts/vacuum_runtime_db.py
-
-    # Wait longer for the exclusive lock on a busy DB
-    python scripts/vacuum_runtime_db.py --busy-timeout-ms 120000
+    python -m scripts.vacuum_runtime_db --dry-run    # How much it would give back
+    python -m scripts.vacuum_runtime_db
 """
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -130,6 +81,13 @@ def run_vacuum(db_path: str, busy_timeout_ms: int = 30_000) -> dict:
     if "error" in before:
         return {"before": before, "after": before, "elapsed_s": 0.0,
                 "error": f"Pre-VACUUM inspection failed: {before['error']}"}
+
+    folder = os.path.dirname(os.path.abspath(db_path))
+    needed = 2 * (before["page_count"] - before["freelist_count"]) * before["page_size"]
+    if shutil.disk_usage(folder).free < needed:
+        return {"before": before, "after": before, "elapsed_s": 0.0,
+                "error": f"it needs {_human_bytes(needed)} free on the disk of {folder}"}
+    os.environ["SQLITE_TMPDIR"] = folder    # Without this the second copy goes into the container's own small disk.
 
     result: dict = {"before": before}
     started = time.time()
@@ -228,10 +186,6 @@ def main() -> int:
     print(f"  reclaimed: {_human_bytes(reclaimed)} ({reclaimed:,} bytes)")
     print(f"  pages:   {page_count:,} -> {after.get('page_count', 0):,}")
     print(f"  freelist now: {after.get('freelist_count', 0):,}")
-    print()
-    print("Safe to flip DB_SAFE_AUTO_REPAIR_ON_BOOT and BOOT_DB_AUDIT_SKIP "
-          "back to default once this completes -- the boot-time scans now "
-          "have a normal page count to walk.")
     return 0
 
 

@@ -83,9 +83,7 @@ trading.
 The private dashboard tunnel still targets VPS port `8080`. The refreshed
 Overview shows paper performance, decisions and service status; Settings
 shows effective risk settings and stock-paper readiness. Settings are
-read-only and never display signing keys. The legacy dashboard, including its
-options and stress views, is retained on VPS loopback port `8082` for a
-separate administrative SSH tunnel. Neither dashboard port is public.
+read-only and never display signing keys. The port is not public.
 
 ## Stock decision evidence and supervised drill
 

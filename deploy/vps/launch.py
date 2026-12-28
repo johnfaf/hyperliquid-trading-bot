@@ -26,7 +26,7 @@ def prepare_environment(env):
     result.update(BOT_RUN_MODE="paper", DB_BACKEND=backend, HL_BOT_DB="/data/bot.db",
                   LIVE_TRADING_ENABLED="false", LIVE_TRADING_DUAL_CONTROL_CONFIRM="false",
                   LIGHTER_LIVE_TRADING_ENABLED="false", LIGHTER_LIVE_TRADING_DUAL_CONTROL_CONFIRM="false",
-                  HEDGER_DRY_RUN="true", LIVE_EXECUTION_VENUE="hyperliquid",
+                  LIVE_EXECUTION_VENUE="hyperliquid",
                   LIVE_KILL_SWITCH_DISABLED="false", SECRET_MANAGER_PROVIDER="none",
                   PYTHON_DOTENV_DISABLED="1")
     return result
@@ -35,13 +35,12 @@ def prepare_environment(env):
 def main():
     try:
         env = prepare_environment(os.environ)
-        for directory in (Path("/data"), Path("/app/models")):
-            with TemporaryFile(dir=directory):
-                pass
+        with TemporaryFile(dir=Path("/data")):
+            pass
     except ValueError as exc:
         raise SystemExit(f"Paper startup blocked: {exc}") from None
     except OSError:
-        raise SystemExit("Paper data and model mounts must be writable") from None
+        raise SystemExit("The folder for paper data must be writable") from None
     print(f"Paper boot: SQLite authoritative (backend={env['DB_BACKEND']})", flush=True)
     os.execve(sys.executable, [sys.executable, "-u", "/app/main.py"], env)
 

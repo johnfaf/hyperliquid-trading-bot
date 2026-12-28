@@ -1,8 +1,8 @@
 """Regime-flip exit policy for live positions (default OFF).
 
-Closes a live position via reduce-only market order when the bot's regime
-detector + forecaster both flip against the position's direction with high
-confidence for a sustained number of cycles.  This is *in addition to*
+Closes a live position via reduce-only market order when the coin's own
+market phase flips against the position's direction with high confidence
+for a sustained number of cycles.  This is *in addition to*
 the SL/TP brackets already attached at entry -- the regime-flip exit is
 a higher-conviction "the thesis is broken" exit that fires BEFORE the
 fixed-distance SL would.
@@ -15,12 +15,10 @@ Layered safety gates (every gate must pass to close):
      (anti-whipsaw on fresh entries while initial volatility settles)
   4. The coin's current regime direction is OPPOSITE to the position side
   5. The coin's regime confidence is >= REGIME_FLIP_EXIT_MIN_CONFIDENCE
-  6. (Optional) The forecaster signal also points against the position
-     by >= REGIME_FLIP_EXIT_FORECASTER_MIN_SIGNAL magnitude
-  7. The against-direction condition has held for
+  6. The against-direction condition has held for
      >= REGIME_FLIP_EXIT_MIN_CONSECUTIVE_CYCLES cycles
 
-When DRY_RUN is True (default), gate 7 still increments the counter and
+When DRY_RUN is True (default), gate 6 still increments the counter and
 logs "would close" -- the actual close call is skipped.  This lets
 operators observe the trigger pattern in production before flipping
 DRY_RUN off.  The counter is keyed per (coin, side) so flipping sides
@@ -36,6 +34,7 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 import config
+from src.analysis.regime_detector import phase_side
 from src.core import clock_provider
 from src.core.live_execution import get_live_trader, is_live_trading_active
 from src.data import database as db
@@ -49,42 +48,12 @@ logger = logging.getLogger(__name__)
 _against_cycle_counters: Dict[Tuple[str, str], int] = {}
 
 
-_BULLISH_TOKENS = {"up", "bullish", "trending_up", "uptrend", "rally"}
-_BEARISH_TOKENS = {"down", "bearish", "trending_down", "downtrend", "crash"}
-
-
 def _coin_direction(coin_data: Dict[str, Any]) -> str:
-    """Normalise the per-coin regime read into ``up`` / ``down`` / ``""``.
-
-    Mirrors the logic in ``trading_cycle._direction_from_coin_item`` but
-    without the volume/momentum thresholds -- we want the *regime
-    classifier's* direction, not the entry filter's stricter rule.
-    """
+    """``up`` or ``down`` when this coin is in a trend, else ""."""
     if not isinstance(coin_data, dict):
         return ""
-    explicit = str(
-        coin_data.get("direction")
-        or coin_data.get("regime")
-        or coin_data.get("predicted_regime")
-        or ""
-    ).strip().lower()
-    if explicit in _BULLISH_TOKENS:
-        return "up"
-    if explicit in _BEARISH_TOKENS:
-        return "down"
-    # Fall back to a numeric momentum / trend_direction sign with a small
-    # tolerance so jitter around 0 doesn't flip us.
-    try:
-        momentum = float(coin_data.get("momentum", 0) or 0)
-        trend = float(coin_data.get("trend_direction", 0) or 0)
-        signal = momentum if abs(momentum) >= abs(trend) else trend
-    except (TypeError, ValueError):
-        signal = 0.0
-    if signal > 0.01:
-        return "up"
-    if signal < -0.01:
-        return "down"
-    return ""
+    phase = str(coin_data.get("direction") or coin_data.get("regime") or coin_data.get("predicted_regime") or "").strip().lower()
+    return phase if phase in ("up", "down") else {"long": "up", "short": "down"}.get(phase_side(phase), "")
 
 
 def _coin_confidence(coin_data: Dict[str, Any]) -> float:
@@ -104,34 +73,6 @@ def _coin_confidence(coin_data: Dict[str, Any]) -> float:
         except (TypeError, ValueError):
             continue
     return 0.0
-
-
-def _forecaster_signal(container, coin: str) -> Optional[float]:
-    """Return the predictive forecaster's signed signal for ``coin``.
-
-    Positive = bullish lean, negative = bearish lean, magnitude 0..~1.
-    Returns None when no forecaster is attached or no read is cached.
-    Never raises.
-    """
-    try:
-        forecaster = getattr(container, "predictive_forecaster", None)
-        if forecaster is None:
-            return None
-        # Forecasters cache last reads under different attribute names
-        # depending on implementation; try the documented ones in order.
-        for attr in ("last_signals", "latest_signals", "_last_signals"):
-            store = getattr(forecaster, attr, None)
-            if isinstance(store, dict):
-                read = store.get(coin) or store.get(coin.upper())
-                if isinstance(read, dict):
-                    sig = read.get("signal")
-                    if sig is not None:
-                        return float(sig)
-                elif read is not None:
-                    return float(read)
-    except Exception as exc:
-        logger.debug("regime_flip_exit forecaster read failed for %s: %s", coin, exc)
-    return None
 
 
 def _resolve_open_age_seconds(coin: str, now_ts: float) -> Optional[float]:
@@ -217,12 +158,6 @@ def evaluate_regime_flip_exits(container, regime_data: Optional[Dict[str, Any]])
         config, "REGIME_FLIP_EXIT_MIN_CONSECUTIVE_CYCLES", 2,
     )))
     min_hold_s = max(0, int(getattr(config, "REGIME_FLIP_EXIT_MIN_HOLD_SECONDS", 300)))
-    require_fc = bool(getattr(
-        config, "REGIME_FLIP_EXIT_REQUIRE_FORECASTER_AGREE", True,
-    ))
-    fc_min_signal = float(getattr(
-        config, "REGIME_FLIP_EXIT_FORECASTER_MIN_SIGNAL", 0.20,
-    ))
     dry_run = bool(getattr(config, "REGIME_FLIP_EXIT_DRY_RUN", True))
 
     now_ts = clock_provider.unix_now()
@@ -266,22 +201,7 @@ def evaluate_regime_flip_exits(container, regime_data: Optional[Dict[str, Any]])
                 _reset_counter(coin, side_raw)
                 continue
 
-            # Gate 4 (optional): forecaster must also agree
-            if require_fc:
-                fc_sig = _forecaster_signal(container, coin)
-                if fc_sig is None:
-                    # No forecaster read available -- conservative: do
-                    # NOT count this cycle (defer to next read).
-                    continue
-                fc_against = (
-                    (side_raw == "long" and fc_sig <= -fc_min_signal)
-                    or (side_raw == "short" and fc_sig >= fc_min_signal)
-                )
-                if not fc_against:
-                    _reset_counter(coin, side_raw)
-                    continue
-
-            # Gate 5: persistence
+            # Gate 4: persistence
             count = _bump_counter(coin, side_raw)
             if count < min_cycles:
                 logger.info(

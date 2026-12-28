@@ -69,7 +69,7 @@ def host_status(path: Path, now: datetime) -> dict:
 
 
 def paper_book(path: Path, start: datetime) -> dict:
-    result = {"cash": None, "lifetime_pnl": None, "open": None, "closes": [], "decisions": None}
+    result = {"cash": None, "lifetime_pnl": None, "open": None, "closes": []}
     try:
         with closing(read_sqlite(path)) as conn:
             account = conn.execute("SELECT balance, total_pnl FROM paper_account WHERE id = 1").fetchone()
@@ -98,12 +98,6 @@ def paper_book(path: Path, start: datetime) -> dict:
                         "source": meta.get("strategy_type") or meta.get("source") or "Unattributed",
                         "reason": meta.get("close_reason") or "Unrecorded",
                     })
-            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='decision_snapshots'").fetchone():
-                result["decisions"] = dict(conn.execute("""
-                    SELECT count(*) AS total, count(paper_trade_id) AS linked,
-                    count(CASE WHEN final_status LIKE '%rejected' OR firewall_decision='rejected' THEN 1 END) AS rejected
-                    FROM decision_snapshots WHERE created_at >= ?
-                    """, (start.isoformat(),)).fetchone())
     except sqlite3.Error as exc:
         log.debug("Trading desk ledger unavailable: %s", exc)
     return result

@@ -1,34 +1,16 @@
-"""
-Multi-Exchange Scanner
-======================
-Top-level orchestrator that coordinates trader discovery and signal
-confirmation across all connected venues.
+"""Compare Hyperliquid with the exchange Lighter.
 
-Architecture:
-  1. Primary discovery on Hyperliquid (richest leaderboard data)
-  2. Secondary discovery on Lighter (volume-based)
-  3. Cross-venue confirmation for all signals
-  4. Funding arbitrage scanning across venues
-  5. Unified candidate ranking with cross-venue boost
-
-This module is designed to slot into the existing pipeline:
-  trader_discovery.py → strategy_identifier.py → signal_processor.py
-                                    ↑
-                         multi_exchange_scanner (this)
-                              ↑
-                    [hyperliquid + lighter adapters]
-
-The scanner runs as part of the main cycle, providing enriched
-trader/strategy data to the existing pipeline.
+Once per trading cycle it checks whether both can be reached, lists the coins
+that trade on both, looks for a difference in funding, and asks whether Lighter
+agrees with an idea.  With ``LIGHTER_STRATEGY_INJECTION_ENABLED`` the top
+traders of Lighter also become strategies (off by default).
 """
 import json
-import time
 import logging
 from typing import Dict, List, Optional
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .base_adapter import BaseExchangeAdapter, NormalizedTrader, NormalizedMarketData
+from .base_adapter import BaseExchangeAdapter
 from .hyperliquid_adapter import HyperliquidAdapter
 from .lighter_adapter import LighterAdapter, VenueState
 from .cross_venue import CrossVenueConfirmation, CrossVenueSignal, FundingArbitrageOpportunity
@@ -36,68 +18,8 @@ from .cross_venue import CrossVenueConfirmation, CrossVenueSignal, FundingArbitr
 logger = logging.getLogger(__name__)
 
 
-def _trader_rank_key(trader: NormalizedTrader) -> tuple:
-    """Rank across venues without directly comparing incompatible PnL windows."""
-    raw = trader.raw_data or {}
-
-    def _float(value, default: float = 0.0) -> float:
-        try:
-            return float(value or default)
-        except (TypeError, ValueError):
-            return default
-
-    pnl_30d = _float(trader.pnl_30d or raw.get("pnl_30d_usd"))
-    pnl_7d = _float(trader.pnl_7d or raw.get("pnl_7d_usd"))
-    volume_30d = _float(raw.get("volume_30d_usd") or raw.get("total_volume"))
-    lifetime_pnl = _float(trader.pnl_total or raw.get("pnl_total_usd"))
-    return (
-        pnl_30d,
-        pnl_7d,
-        volume_30d,
-        int(trader.trade_count_30d or 0),
-        lifetime_pnl,
-    )
-
-
-@dataclass
-class ScanResult:
-    """Result of a multi-exchange scan cycle."""
-    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    cycle_duration_s: float = 0.0
-
-    # Trader discovery — real counts, not request counts
-    traders_discovered: Dict[str, int] = field(default_factory=dict)  # {venue: actual_trader_count}
-    total_unique_traders: int = 0
-    multi_venue_traders: int = 0
-
-    # Signal confirmation
-    signals_checked: int = 0
-    signals_confirmed: int = 0
-    signals_boosted: int = 0
-    avg_confirmation_score: float = 0.0
-
-    # Funding arb
-    funding_arb_opportunities: int = 0
-    best_arb_spread: float = 0.0
-
-    # Venue health — three-state: configured / healthy / down
-    venue_health: Dict[str, str] = field(default_factory=dict)  # {venue: state_name}
-
-    # Errors
-    errors: List[str] = field(default_factory=list)
-
-
 class MultiExchangeScanner:
-    """
-    Coordinates multi-exchange trader discovery and signal confirmation.
-
-    Usage in main.py:
-        scanner = MultiExchangeScanner()
-        # During each cycle:
-        traders = scanner.discover_traders(limit=100)
-        confirmed_signals = scanner.confirm_signals(raw_signals)
-        arb_opps = scanner.scan_funding_arb()
-    """
+    """The two exchanges and the comparison between them."""
 
     def __init__(self, config: Optional[Dict] = None):
         self.config = config or {}
@@ -111,9 +33,6 @@ class MultiExchangeScanner:
         self.cross_venue = CrossVenueConfirmation(adapter_list) if len(adapter_list) > 1 else None
 
         # State
-        self._last_scan: Optional[ScanResult] = None
-        self._trader_cache: Dict[str, NormalizedTrader] = {}
-        self._scan_count = 0
         self._health_check_count = 0
         self._common_markets_checks = 0
         self._funding_scan_count = 0
@@ -191,56 +110,6 @@ class MultiExchangeScanner:
                 logger.warning(f"Health check exception for {name}: {e}")
         return health
 
-    # ─── Trader Discovery ──────────────────────────────────
-
-    def discover_traders(self, limit: int = 100) -> List[NormalizedTrader]:
-        """
-        Discover traders across all HEALTHY venues and merge into unified list.
-        """
-        start = time.time()
-        all_traders: Dict[str, NormalizedTrader] = {}
-        per_venue_counts: Dict[str, int] = {}
-
-        for venue_name, adapter in self.adapters.items():
-            try:
-                traders = adapter.get_top_traders(limit=limit)
-                per_venue_counts[venue_name] = len(traders)  # REAL trader count
-
-                for t in traders:
-                    key = t.address.lower()
-                    if key in all_traders:
-                        existing = all_traders[key]
-                        existing.raw_data[f"also_on_{venue_name}"] = True
-                        if t.pnl_total and not existing.pnl_total:
-                            existing.pnl_total = t.pnl_total
-                    else:
-                        all_traders[key] = t
-
-            except Exception as e:
-                per_venue_counts[venue_name] = 0
-                logger.error(f"Trader discovery failed on {venue_name}: {e}")
-
-        sorted_traders = sorted(
-            all_traders.values(),
-            key=_trader_rank_key,
-            reverse=True,
-        )[:limit]
-
-        multi_venue = sum(
-            1 for t in sorted_traders
-            if any(k.startswith("also_on_") for k in t.raw_data)
-        )
-
-        duration = time.time() - start
-        logger.info(
-            f"MultiExchange discovery: {len(sorted_traders)} unique traders "
-            f"(per venue: {per_venue_counts}) in {duration:.1f}s, "
-            f"{multi_venue} multi-venue"
-        )
-
-        self._trader_cache = {t.address.lower(): t for t in sorted_traders}
-        return sorted_traders
-
     def inject_lighter_strategies(
         self,
         *,
@@ -269,11 +138,12 @@ class MultiExchangeScanner:
         updated = 0
         skipped = 0
 
+        left_out = {row["address"].lower() for row in db.traders_left_out()}
         with db.get_connection() as conn:
             for trader in traders:
                 raw = dict(trader.raw_data or {})
                 volume = float(raw.get("volume_30d_usd") or raw.get("total_volume") or 0.0)
-                if volume < float(min_volume_usd or 0.0):
+                if volume < float(min_volume_usd or 0.0) or str(trader.address).lower() in left_out:
                     skipped += 1
                     continue
 
@@ -482,25 +352,6 @@ class MultiExchangeScanner:
 
     # ─── Market Data Aggregation ───────────────────────────
 
-    def get_aggregated_market_data(
-        self,
-        coins: Optional[List[str]] = None,
-    ) -> Dict[str, Dict[str, NormalizedMarketData]]:
-        """Get market data from all venues, organized by coin."""
-        result: Dict[str, Dict[str, NormalizedMarketData]] = {}
-
-        for venue_name, adapter in self.adapters.items():
-            try:
-                markets = adapter.get_market_data(coins)
-                for m in markets:
-                    if m.coin not in result:
-                        result[m.coin] = {}
-                    result[m.coin][venue_name] = m
-            except Exception as e:
-                logger.warning(f"Market data fetch failed for {venue_name}: {e}")
-
-        return result
-
     def get_common_markets(self) -> List[str]:
         """Get coins listed on ALL connected HEALTHY venues."""
         self._common_markets_checks += 1
@@ -526,60 +377,6 @@ class MultiExchangeScanner:
 
         return sorted(common)
 
-    # ─── Full Scan Cycle ───────────────────────────────────
-
-    def run_scan_cycle(self, trader_limit: int = 100) -> ScanResult:
-        """Run a complete multi-exchange scan cycle."""
-        start = time.time()
-        self._scan_count += 1
-        result = ScanResult()
-
-        # 1. Health check
-        result.venue_health = self.check_health()
-        unhealthy = [v for v, state in result.venue_health.items() if state == "down"]
-        if unhealthy:
-            logger.warning(f"Unhealthy venues: {unhealthy}")
-            result.errors.append(f"Unhealthy venues: {unhealthy}")
-
-        # 2. Trader discovery
-        try:
-            traders = self.discover_traders(limit=trader_limit)
-            result.total_unique_traders = len(traders)
-            # Store REAL discovered trader counts per venue (not request counts)
-            for name, adapter in self.adapters.items():
-                stats = adapter.get_stats()
-                # If the adapter tracks real counts, use those
-                result.traders_discovered[name] = stats.get("markets_loaded", 0)
-            result.multi_venue_traders = sum(
-                1 for t in traders
-                if any(k.startswith("also_on_") for k in t.raw_data)
-            )
-        except Exception as e:
-            result.errors.append(f"Discovery error: {e}")
-            logger.error(f"Discovery cycle failed: {e}")
-
-        # 3. Funding arb scan
-        try:
-            arbs = self.scan_funding_arb()
-            result.funding_arb_opportunities = len(arbs)
-            if arbs:
-                result.best_arb_spread = arbs[0].funding_spread_annualized
-        except Exception as e:
-            result.errors.append(f"Funding arb error: {e}")
-
-        result.cycle_duration_s = time.time() - start
-        self._last_scan = result
-
-        logger.info(
-            f"Scan cycle #{self._scan_count} complete in {result.cycle_duration_s:.1f}s: "
-            f"venues={result.venue_health}, "
-            f"{result.total_unique_traders} traders, "
-            f"{result.funding_arb_opportunities} arb opps, "
-            f"errors={len(result.errors)}"
-        )
-
-        return result
-
     # ─── Stats ─────────────────────────────────────────────
 
     def get_stats(self) -> Dict:
@@ -587,11 +384,9 @@ class MultiExchangeScanner:
         stats = {
             "venues": list(self.adapters.keys()),
             "venue_count": len(self.adapters),
-            "scan_count": self._scan_count,
             "health_check_count": self._health_check_count,
             "common_markets_checks": self._common_markets_checks,
             "funding_scan_count": self._funding_scan_count,
-            "cached_traders": len(self._trader_cache),
             "lighter_injected_strategy_count": self._injected_strategy_count,
             "lighter_strategy_injection_enabled": bool(
                 self.config.get("lighter_strategy_injection_enabled", False)

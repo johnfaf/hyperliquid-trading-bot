@@ -1,14 +1,7 @@
-"""Forward / recency-weighted edge for survivorship-resistant trader ranking
-(signal #8, PR-B).
+"""How often a wallet wins with one coin and one side, from its own closed trades.
 
-Ranking copy-source wallets by all-time PnL/win-rate rewards luck and dead
-regimes -- a wallet that was great six months ago keeps its slot. This weights
-RECENT outcomes more (exponential decay by age) and shrinks small samples toward
-0.5, so a wallet has to KEEP winning to stay promoted. It's the same shrinkage
-idea as the calibration ladder, applied across time instead of across keys.
-
-Pure + observe-first: returns (edge, effective_n); the copy ranker consumes it
-behind a flag. No new deps.
+Recent results count more, and a short record is pulled towards one half.  The Sources page shows the records, and
+COPY_SUBBOOK_EDGE_ENABLED (off by default) refuses copies of a coin and side that a wallet mostly loses with.
 """
 from __future__ import annotations
 
@@ -47,48 +40,17 @@ def recency_weighted_edge(
     return float(edge), float(sum_w)
 
 
-def wallet_recent_outcomes(db_path: str, wallet_address: str, now_ms: float,
-                           *, lookback_days: float = 60.0):
-    """``[(age_days, win)]`` from a wallet's recent CLOSED fills (closed_pnl != 0)
-    in ``wallet_fills``. win = 1.0 if closed_pnl > 0 else 0.0. Read-only;
-    returns [] on any error so the caller can fall back to the all-time edge."""
-    cutoff = float(now_ms) - float(lookback_days) * 86_400_000.0
-    out = []
-    try:
-        import sqlite3
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        try:
-            cur = conn.execute(
-                "SELECT time_ms, closed_pnl FROM wallet_fills "
-                "WHERE LOWER(wallet_address) = LOWER(?) AND time_ms >= ? "
-                "AND closed_pnl IS NOT NULL AND closed_pnl != 0",
-                (str(wallet_address), cutoff),
-            )
-            for t_ms, pnl in cur.fetchall():
-                try:
-                    age = max(0.0, (float(now_ms) - float(t_ms)) / 86_400_000.0)
-                    out.append((age, 1.0 if float(pnl) > 0 else 0.0))
-                except (TypeError, ValueError):
-                    continue
-        finally:
-            conn.close()
-    except Exception:
-        return []
-    return out
-
-
 def wallet_subbook_outcomes(db_path: str, wallet_address: str, coin: str,
                             side: str, now_ms: float, *,
                             lookback_days: float = 90.0):
     """``[(age_days, win)]`` for one wallet's (coin, side) SUB-BOOK from recent
     closed fills -- a wallet may be great at ETH longs and bad at alt shorts, so
-    copy should be gated per sub-book, not per wallet. Read-only; [] on error."""
+    copy should be gated per sub-book, not per wallet. Read-only; [] on error.
+
+    A fill with a profit or loss closes a position, so its own side is the opposite one."""
     cutoff = float(now_ms) - float(lookback_days) * 86_400_000.0
     side_n = str(side or "").strip().lower()
-    if side_n in ("buy",):
-        side_n = "long"
-    elif side_n in ("sell",):
-        side_n = "short"
+    closing = "buy" if side_n in ("short", "sell") else "sell"
     out = []
     try:
         import sqlite3
@@ -99,7 +61,7 @@ def wallet_subbook_outcomes(db_path: str, wallet_address: str, coin: str,
                 "WHERE LOWER(wallet_address) = LOWER(?) AND UPPER(coin) = UPPER(?) "
                 "AND LOWER(side) = ? AND time_ms >= ? "
                 "AND closed_pnl IS NOT NULL AND closed_pnl != 0",
-                (str(wallet_address), str(coin), side_n, cutoff),
+                (str(wallet_address), str(coin), closing, cutoff),
             )
             for t_ms, pnl in cur.fetchall():
                 try:
@@ -143,7 +105,7 @@ def subbook_edge_table(db_path: str, now_ms: float, *, lookback_days: float = 90
                     win = 1.0 if float(pnl) > 0 else 0.0
                 except (TypeError, ValueError):
                     continue
-                groups.setdefault((wallet, coin, side), []).append((age, win))
+                groups.setdefault((wallet, coin, "short" if side == "buy" else "long"), []).append((age, win))
         finally:
             conn.close()
     except Exception:

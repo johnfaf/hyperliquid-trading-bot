@@ -8,6 +8,7 @@ Every signal source (strategy scorer, copy trader, options flow)
 must produce a TradeSignal before it reaches the decision firewall.
 """
 import contextvars
+import copy
 import json
 import uuid
 from dataclasses import dataclass, field, asdict
@@ -32,11 +33,8 @@ class SignalSource(str, Enum):
     STRATEGY = "strategy"
     COPY_TRADE = "copy_trade"
     OPTIONS_FLOW = "options_flow"
-    POLYMARKET = "polymarket"
-    LIQUIDATION_STRATEGY = "liquidation_strategy"
     ARENA_CHAMPION = "arena_champion"
     MANUAL = "manual"
-    WHALE_TRADE = "whale_trade"
 
 
 class SignalStrength(str, Enum):
@@ -218,13 +216,12 @@ class TradeSignal:
     timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     signal_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])  # Auto-generated trace ID
     regime: str = ""                  # Market regime when signal was generated
-    regime_size_modifier: float = 1.0 # Size adjustment from regime
+    regime_size_modifier: float = 1.0 # The market regime's part of what the firewall took off position_pct
     options_flow_aligned: Optional[bool] = None  # Did options flow confirm?
     volume_confirmed: Optional[bool] = None       # Did multi-exchange volume confirm?
 
     # Scoring (filled by agent scoring system)
     source_accuracy: float = 0.0      # Historical accuracy of this signal source
-    source_sharpe: float = 0.0        # Historical Sharpe of this source
 
     # Strength classification (derived)
     @property
@@ -237,8 +234,12 @@ class TradeSignal:
 
     @property
     def effective_size(self) -> float:
-        """Position size adjusted by regime and confidence."""
-        return self.position_pct * self.regime_size_modifier * min(self.confidence * 1.5, 1.0)
+        """Share of the account to use at this confidence (the firewall lowers position_pct itself)."""
+        return self.position_pct * min(self.confidence * 1.5, 1.0)
+
+    def copied(self) -> "TradeSignal":
+        """A copy for a first check, which would otherwise lower confidence, size and leverage once more."""
+        return copy.deepcopy(self)
 
     def activate_trace(self) -> str:
         """Set this signal's ID as the active trace for downstream logging.
@@ -281,21 +282,6 @@ class TradeSignal:
         return True
 
 
-def signal_from_strategy(strategy: Dict, coin: str, side: str,
-                          entry_price: float, confidence: float = 0.5) -> TradeSignal:
-    """Helper: create a TradeSignal from a strategy dict."""
-    return TradeSignal(
-        coin=coin,
-        side=SignalSide(side),
-        confidence=confidence,
-        source=SignalSource.STRATEGY,
-        reason=f"Strategy: {strategy.get('name', 'unknown')} ({strategy.get('strategy_type', '')})",
-        strategy_id=strategy.get("id"),
-        strategy_type=strategy.get("strategy_type", ""),
-        entry_price=entry_price,
-    )
-
-
 def signal_from_copy_trade(trader_address: str, coin: str, side: str,
                              entry_price: float, confidence: float = 0.6) -> TradeSignal:
     """Helper: create a TradeSignal from a copy trade detection."""
@@ -322,14 +308,8 @@ def signal_from_execution_dict(execution: Dict[str, Any]) -> TradeSignal:
         source = SignalSource.COPY_TRADE
     elif source_raw == SignalSource.OPTIONS_FLOW.value:
         source = SignalSource.OPTIONS_FLOW
-    elif source_raw == SignalSource.POLYMARKET.value:
-        source = SignalSource.POLYMARKET
-    elif source_raw == SignalSource.LIQUIDATION_STRATEGY.value:
-        source = SignalSource.LIQUIDATION_STRATEGY
     elif source_raw == SignalSource.ARENA_CHAMPION.value:
         source = SignalSource.ARENA_CHAMPION
-    elif source_raw == SignalSource.WHALE_TRADE.value:
-        source = SignalSource.WHALE_TRADE
     else:
         source = SignalSource.STRATEGY
 
@@ -422,41 +402,14 @@ def signal_from_options_flow(ticker: str, direction: str,
                               net_flow: float, prints: int,
                               conviction_pct: float) -> TradeSignal:
     """Helper: create a TradeSignal from options flow conviction."""
+    from src.data.options_flow import flow_confidence
+
     side = SignalSide.LONG if direction.upper() == "BULLISH" else SignalSide.SHORT
-    confidence = conviction_pct / 100.0
     return TradeSignal(
         coin=ticker,
         side=side,
-        confidence=confidence,
+        confidence=flow_confidence(conviction_pct, prints),
         source=SignalSource.OPTIONS_FLOW,
         reason=f"Options flow: net ${net_flow:,.0f} {direction} across {prints} prints",
         options_flow_aligned=True,
-    )
-
-
-def signal_from_whale_trade(coin: str, whale_side: str, notional: float,
-                            exchange: str = "crypto.com",
-                            confidence: float = 0.55) -> TradeSignal:
-    """Helper: create a TradeSignal from whale trade detection.
-
-    Args:
-        coin: Coin symbol (e.g., "BTC", "ETH")
-        whale_side: "buy" or "sell" from whale trade
-        notional: Trade notional value in USD
-        exchange: Exchange name (default "crypto.com")
-        confidence: Signal confidence (default 0.55, can be adjusted for notional size)
-
-    Returns:
-        TradeSignal with whale trade direction inferred from side
-    """
-    # Infer signal direction: whale buying = long signal, whale selling = short signal
-    side = SignalSide.LONG if whale_side.lower() == "buy" else SignalSide.SHORT
-
-    return TradeSignal(
-        coin=coin,
-        side=side,
-        confidence=confidence,
-        source=SignalSource.WHALE_TRADE,
-        reason=f"Whale {whale_side.upper()} ${notional:,.0f} on {exchange}",
-        entry_price=0.0,  # No specific entry price for whale signals
     )

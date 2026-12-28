@@ -68,11 +68,13 @@ def test_rebuild_empty_trades_is_safe(scorer):
 def test_rebuild_dynamic_weight_uses_canonical_recalculate(scorer):
     """A strong winning source should land a high dynamic_weight; a
     losing one should land low -- proving _recalculate ran."""
-    winners = [{"pnl": 5.0, "return_pct": 0.05} for _ in range(20)]
-    losers = [{"pnl": -5.0, "return_pct": -0.05} for _ in range(20)]
+    winners = [{"pnl": 5.0, "return_pct": 0.05} for _ in range(40)]
+    losers = [{"pnl": -5.0, "return_pct": -0.05} for _ in range(40)]
     w = scorer.rebuild_source_from_trades("strategy:winner", winners)
     el = scorer.rebuild_source_from_trades("strategy:loser", losers)
-    assert w.dynamic_weight > el.dynamic_weight
+    assert w.dynamic_weight > 0.5 > el.dynamic_weight
+    assert (scorer.get_source_policy("strategy:winner")["status"], scorer.get_source_policy("strategy:loser")["status"]) == (
+        "active", "paused")
     assert w.accuracy == 1.0
     assert el.accuracy == 0.0
 
@@ -114,6 +116,14 @@ def test_script_excludes_tainted_and_reconciler(script_mod):
     assert "strategy:momentum_short" in grouped
     assert len(grouped["strategy:momentum_short"]) == 1
     assert grouped["strategy:momentum_short"][0]["pnl"] == 3.0
+
+
+def test_script_judges_the_amount_a_trade_moved(script_mod):
+    """The rows have no return of their own, so every rebuilt trade counted as 0% and no source could be judged."""
+    row = {"coin": "BTC", "side": "long", "pnl": -6.0, "closed_at": "t1", "entry_price": 100.0, "size": 2.0, "leverage": 3.0,
+           "metadata": {"source_key": "strategy:breakout"}}
+    trade, = script_mod._group_clean_trades([row])["strategy:breakout"]
+    assert trade["return_pct"] == pytest.approx(-0.01)
 
 
 def test_script_source_key_derivation(script_mod):

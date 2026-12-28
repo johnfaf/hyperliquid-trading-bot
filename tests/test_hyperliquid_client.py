@@ -121,6 +121,36 @@ def test_get_user_fills_normalizes_hyperliquid_side_codes(monkeypatch):
     assert [f["side"] for f in fills] == ["buy", "sell"]
 
 
+def exchange(times, asked):
+    """Answers like the real one: "userFills" ignores a start time, "userFillsByTime" gives 2,000 at a time, oldest first."""
+    def post(payload, priority=None):
+        asked.append(payload)
+        rows = [{"coin": "BTC", "side": "B", "px": "1", "sz": "1", "dir": "Open Long", "time": at} for at in times]
+        if payload["type"] == "userFills":
+            return rows[-2000:][::-1]
+        return [row for row in rows if row["time"] >= payload["startTime"]][:2000]
+    return post
+
+
+def test_trades_since_a_day_are_only_those_since_that_day(monkeypatch):
+    wallet, asked = "0x" + "1" * 40, []
+    monkeypatch.setattr(hl, "_post", exchange(range(1, 5001), asked))
+    assert [fill["time"] for fill in hl.get_user_fills(wallet)] == list(range(3001, 5001))
+    assert [fill["time"] for fill in hl.get_user_fills(wallet, start_time=4990)] == list(range(4990, 5001))
+    assert [fill["time"] for fill in hl.get_user_fills(wallet, start_time=500)] == list(range(500, 5001))
+    assert [request.get("startTime") for request in asked] == [None, 4990, 500, 2500, 4500]
+    asked.clear()
+    assert len(hl.get_user_fills(wallet, start_time=1, most=1000)) == 2000 and len(asked) == 1      # Too many to care
+
+
+def test_no_answer_is_not_the_same_as_no_trades(monkeypatch):
+    wallet = "0x" + "1" * 40
+    answers = iter([[], None, [{"time": at} for at in range(2000)], None])
+    monkeypatch.setattr(hl, "_post", lambda payload, priority=None: next(answers))
+    assert hl.get_user_fills(wallet) == [] and hl.get_user_fills(wallet) is None
+    assert hl.get_user_fills(wallet, start_time=1) is None               # The second page is missing
+
+
 def test_get_user_state_can_skip_the_cache(monkeypatch):
     asked = []
 

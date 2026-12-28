@@ -5,13 +5,6 @@ import os
 import math
 
 
-def _parse_coin_list(raw_value: str) -> list[str]:
-    return [
-        coin.strip().upper()
-        for coin in (raw_value or "").split(",")
-        if coin and coin.strip()
-    ]
-
 # ─── API Endpoints ─────────────────────────────────────────────
 HYPERLIQUID_API_URL = "https://api.hyperliquid.xyz"
 HYPERLIQUID_INFO_URL = f"{HYPERLIQUID_API_URL}/info"
@@ -19,10 +12,8 @@ HYPERLIQUID_EXCHANGE_URL = f"{HYPERLIQUID_API_URL}/exchange"
 
 # ─── Database ──────────────────────────────────────────────────
 # Priority: HL_BOT_DB env var > /data/ volume > local ./data/
-# On Railway: set HL_BOT_DB=/data/bot.db in Variables tab, or the code
-# auto-detects the /data volume if it exists and is writable.
 def _can_use_persistent_volume() -> bool:
-    """Return True when Railway-style /data persistence is actually available."""
+    """True when there is a /data folder that can be written to, as in a container."""
     if os.name == "nt":
         return False
 
@@ -45,7 +36,7 @@ def _resolve_db_path() -> str:
     env_db = os.environ.get("HL_BOT_DB")
     if env_db:
         return env_db
-    # 2. Use Railway-style persistent volume only on supported platforms.
+    # 2. The /data volume of a container
     if _can_use_persistent_volume():
         return "/data/bot.db"
     # 3. Fallback to local ./data/
@@ -61,8 +52,7 @@ _HAS_PERSISTENT_VOLUME = DB_PATH.startswith("/data")
 _raw_db_backend = os.environ.get("DB_BACKEND", "sqlite").strip().lower()
 _POSTGRES_DSN_CANDIDATES = (
     ("POSTGRES_DSN", os.environ.get("POSTGRES_DSN", "")),
-    # Railway exposes Postgres as DATABASE_URL by default.  Accept it so
-    # operators do not accidentally run SQLite after selecting Postgres.
+    # Many hosting services give it one of these names.
     ("DATABASE_URL", os.environ.get("DATABASE_URL", "")),
     ("DATABASE_PRIVATE_URL", os.environ.get("DATABASE_PRIVATE_URL", "")),
 )
@@ -122,12 +112,6 @@ if DB_AUDIT_CANDLE_CACHE_MISSING_ACTIVE_SEVERITY not in {"low", "medium", "high"
     DB_AUDIT_CANDLE_CACHE_MISSING_ACTIVE_SEVERITY = "medium"
 DB_AUDIT_PENDING_DECISION_MAX_AGE_MINUTES = float(
     os.environ.get("DB_AUDIT_PENDING_DECISION_MAX_AGE_MINUTES", 30.0)
-)
-DB_AUDIT_REGIME_MAX_AGE_HOURS = float(
-    os.environ.get("DB_AUDIT_REGIME_MAX_AGE_HOURS", 24.0)
-)
-DB_AUDIT_NON_ACTIVE_REGIME_RETENTION_DAYS = float(
-    os.environ.get("DB_AUDIT_NON_ACTIVE_REGIME_RETENTION_DAYS", 7.0)
 )
 DB_AUDIT_SOURCE_STALE_MULTIPLIER = float(
     os.environ.get("DB_AUDIT_SOURCE_STALE_MULTIPLIER", 2.0)
@@ -193,64 +177,25 @@ BOOT_DB_AUDIT_BACKGROUND = os.environ.get(
 ).lower() in ("true", "1", "yes")
 
 # ★ AUDIT FIX (May 2026): per-trader cap on strategies identified by
-# ``StrategyIdentifier.identify_strategies``.  The 9 detectors
-# (momentum, mean_reversion, scalping, swing_trading, funding_arb,
-# delta_neutral, concentrated_bet, trend_following, breakout) are NOT
-# mutually exclusive; a single trader routinely trips 3-5 of them.
+# ``StrategyIdentifier.identify_strategies``.  The detectors (momentum,
+# mean_reversion, scalping, swing_trading, concentrated_bet,
+# trend_following, breakout) are NOT mutually exclusive; a single
+# trader routinely trips 3-5 of them.
 # Without a cap, the 2026-05-24 discovery saved 1817 strategies for
 # 775 humans (~2.3 per trader), which bloated /data/bot.db enough to
 # stall safe-repair and audit on boot for 10+ minutes.
 #
 # Default 2 keeps the trader's PRIMARY + SECONDARY trading pattern
 # while pruning lower-confidence overlapping classifications.  Set to
-# 1 to collapse to a single dominant strategy per trader, or >= 9 to
-# restore the legacy behaviour (no cap).
+# 1 to collapse to a single dominant strategy per trader, or 0 for no cap.
 STRATEGY_PER_TRADER_CAP = int(
     os.environ.get("STRATEGY_PER_TRADER_CAP", 2)
 )
-# ★ AUDIT FIX (May 2026): polymarket history tables
-# (polymarket_price_points, polymarket_market_snapshots) accumulate
-# rows on every scan with no built-in retention.  Production saw
-# ~4.5M rows and a 15 GB SQLite DB on 2026-05-25.  The bot only
-# consults the most recent polymarket data for signal generation
-# (last few hours -> last 24-48 h max), so older rows are pure
-# storage cost.  Default 30 days keeps a generous buffer.  Set to
-# 0 to disable retention pruning entirely (preserves all history).
-POLYMARKET_HISTORY_RETENTION_DAYS = int(
-    os.environ.get("POLYMARKET_HISTORY_RETENTION_DAYS", 30)
-)
-
-# ─── Feature Store (Postgres-only, auto-enabled when POSTGRES_DSN set) ─
-FEATURE_STORE_COINS = os.environ.get("FEATURE_STORE_COINS", "").strip()
-# ★ AUDIT FIX (2026-05-26): cap raised 30 -> 80 because production
-# saw signals fire on coins outside the 30-coin watched set (BCH,
-# VVV observed) -> data_readiness_missing rejection every cycle.
-# 80 covers the typical copy-trader candidate long tail without
-# meaningfully increasing API load (1h candle fetch is ~80 calls
-# per cycle).
-FEATURE_STORE_MAX_COINS = int(os.environ.get("FEATURE_STORE_MAX_COINS", 80))
-FEATURE_STORE_BOOTSTRAP_TOP_COINS = int(os.environ.get("FEATURE_STORE_BOOTSTRAP_TOP_COINS", 8))
-# ★ AUDIT FIX (2026-05-26): coins from recent tracked-trader
-# position_snapshots get added to the watched-coin set as
-# CANDIDATEs.  This is what was missing for the BCH / VVV signals
-# observed in production -- a wallet opens a position and the bot
-# signals on it before any decision_snapshot exists.
-FEATURE_POSITION_SNAPSHOT_COINS_MAX = int(
-    os.environ.get("FEATURE_POSITION_SNAPSHOT_COINS_MAX", 50)
-)
-FEATURE_STORE_BACKFILL_5M_DAYS = int(os.environ.get("FEATURE_STORE_BACKFILL_5M_DAYS", 7))
-FEATURE_STORE_BACKFILL_1H_DAYS = int(os.environ.get("FEATURE_STORE_BACKFILL_1H_DAYS", 30))
-FEATURE_STORE_BACKFILL_4H_DAYS = int(os.environ.get("FEATURE_STORE_BACKFILL_4H_DAYS", 90))
-FEATURE_STORE_BACKFILL_1D_DAYS = int(os.environ.get("FEATURE_STORE_BACKFILL_1D_DAYS", 365))
-
 # Runtime backup size guard.  Wallet fills are the largest backup component;
 # keeping the newest rows preserves redeploy continuity without writing a
 # hundreds-of-MB JSON file on every reporting cycle.  Set 0 to disable capping.
 HL_BOT_BACKUP_MAX_WALLET_FILLS = int(os.environ.get("HL_BOT_BACKUP_MAX_WALLET_FILLS", 5000))
 HL_BOT_BACKUP_MAX_GOLDEN_WALLETS = int(os.environ.get("HL_BOT_BACKUP_MAX_GOLDEN_WALLETS", 200))
-HL_BOT_BACKUP_INCLUDE_EQUITY_CURVES = os.environ.get(
-    "HL_BOT_BACKUP_INCLUDE_EQUITY_CURVES", "false"
-).lower() in ("true", "1", "yes")
 
 # Dynamic risk policy engine
 RISK_POLICY_DEFAULT_REWARD_MULTIPLE = float(
@@ -347,65 +292,22 @@ RISK_POLICY_SHORT_CAUTION_BREAKEVEN_AT_R = float(
     os.environ.get("RISK_POLICY_SHORT_CAUTION_BREAKEVEN_AT_R", 0.65)
 )
 
-# ─── Macro Regime Overlay ────────────────────────────────────────
-# Protective regime that scrapes external macro sources and adjusts risk posture
-MACRO_REGIME_ENABLED = os.environ.get("MACRO_REGIME_ENABLED", "true").lower() in ("true", "1", "yes")
-MACRO_REGIME_REFRESH_SECONDS = int(os.environ.get("MACRO_REGIME_REFRESH_SECONDS", 900))
-MACRO_REGIME_BLOCK_AT_LEVEL = os.environ.get("MACRO_REGIME_BLOCK_AT_LEVEL", "extreme").strip()
+# ─── Wallet search ────────────────────────────────────────────
+# How many wallets the daily search looks at, those with the most profit per dollar traded first.  500 take about an hour.
+MAX_TRACKED_TRADERS = 500
 
-# ─── Trader Discovery ─────────────────────────────────────────
-# Minimum PnL (USD) to consider a trader "top"
-# Set low initially so seed addresses get picked up; raise once the bot is mature
-MIN_PNL_THRESHOLD = 0
-# Maximum number of top traders to track at any time
-MAX_TRACKED_TRADERS = 2000  # Scan top 2000 — bots are skipped via DB, APIManager handles rate limits
-# How often to refresh the leaderboard (seconds)
-LEADERBOARD_REFRESH_INTERVAL = 3600  # 1 hour
-
-# ─── Bot Detection (tunable thresholds) ──────────────────────
-# ★ AUDIT FIX (May 2026): hard cutoff tightened from 100 -> 80
-# trades/day.  Observed cases with 100-150 trades/day classified as
-# "Uncertain" instead of bot; 80/day is still aggressive but well
-# above human plausibility (a discretionary human placing manual
-# orders 10 hours/day at peak attention does ~30-40 trades).  Elevated
-# frequency signal threshold dropped 50 -> 30 to align.
-BOT_HARD_CUTOFF_TRADES = int(os.environ.get("BOT_HARD_CUTOFF_TRADES", 80))    # >N trades/day = instant bot
-BOT_THRESHOLD = int(os.environ.get("BOT_THRESHOLD", 3))                        # signal score >= N = bot
-BOT_MM_PNL_THRESHOLD = float(os.environ.get("BOT_MM_PNL_THRESHOLD", 0.0))     # median PnL < N = spread/MM
-BOT_ELEVATED_FREQ = int(os.environ.get("BOT_ELEVATED_FREQ", 30))              # trades/day for elevated freq signal
-# Statistical-anomaly separation (catches accounts the frequency-based
-# detectors miss): a ~100% win rate sustained over a meaningful closed
-# sample is statistically implausible for a real directional trader -- it
-# is wash trading, a vault/MM, or "selective close" (never realizes a
-# loss). Such accounts (and zero-evidence junk wallets) are uncopyable and
-# must be separated from humans rather than displayed at "100% winrate".
-BOT_PERFECT_WINRATE = float(os.environ.get("BOT_PERFECT_WINRATE", 0.98))       # win rate >= N (with min trades) = anomaly
-BOT_PERFECT_WINRATE_MIN_TRADES = int(
-    os.environ.get("BOT_PERFECT_WINRATE_MIN_TRADES", 15)
-)  # min closed trades before a perfect/near-perfect record counts as a bot signal
-# Minimum statistical evidence for a trader to be "copyable" (shown on the
-# dashboard, eligible as a copy source).  A trader below this bar is NOT a
-# bot -- it just has too little realized history to act on, so it is hidden
-# as insufficient-evidence (and stays re-discoverable: discovery re-evaluates
-# it and it returns automatically once it has a real track record).  Bar:
-# >= TRADER_MIN_CLOSED_TRADES realized closed trades AND non-zero realized
-# PnL/ROI (a $0-pnl/0%-ROI row is degenerate junk, e.g. the trivial
-# "100% winrate / 0% ROI" accounts).
+# ─── Bot detection ────────────────────────────────────────────
+# Someone who trades by hand for ten hours a day makes 30 to 40 trades.
+BOT_HARD_CUTOFF_TRADES = int(os.environ.get("BOT_HARD_CUTOFF_TRADES", 80))    # More trades a day than that: a bot.
+BOT_THRESHOLD = int(os.environ.get("BOT_THRESHOLD", 3))     # A stored score from here on means "bot"; its strategies are not used.
+# A wallet that finished fewer positions in 60 days is not a bot, but says too little about itself to be copied.
 TRADER_MIN_CLOSED_TRADES = int(os.environ.get("TRADER_MIN_CLOSED_TRADES", 10))
 
 # ─── Strategy Analysis ────────────────────────────────────────
 # Minimum number of trades to classify a strategy
 MIN_TRADES_FOR_STRATEGY = 10
-# Time windows for analysis
-TIME_WINDOWS = {
-    "short": 24,     # hours
-    "medium": 168,    # 1 week
-    "long": 720,      # 30 days
-}
 
 # ─── Strategy Scoring ─────────────────────────────────────────
-# Weight decay factor for older strategy scores (per day)
-SCORE_DECAY_RATE = 0.95
 # Minimum composite score for a strategy to remain active. 0.05 was effectively
 # a no-op (every strategy passed); 0.20 forces real selectivity while still
 # leaving a comfortable margin above noise.
@@ -481,15 +383,10 @@ PAPER_TRADING_STOP_LOSS_PCT = float(os.environ.get("PAPER_TRADING_STOP_LOSS_PCT"
 # unaffected -- this guard ONLY suppresses the SL CLOSE check.
 # Set to 0 to restore legacy fire-immediately behaviour.
 SL_MIN_HOLD_SECONDS = int(os.environ.get("SL_MIN_HOLD_SECONDS", 600))
-# ★ AUDIT FIX (2026-05-26): per-coin-side blocklist for sources the
-# bot has empirically lost on.  Production analysis: HYPE long had
-# 0/6 wins, -$2.89 net.  Comma-separated ``COIN:SIDE`` pairs
-# (case-insensitive).  Defaults catch the worst empirical losers
-# from the 2026-04-05 -> 2026-05-26 wallet history.  Set to empty
-# string to disable.
-PER_COIN_SIDE_BLOCKLIST = os.environ.get(
-    "PER_COIN_SIDE_BLOCKLIST", "HYPE:long",
-).strip()
+# Coins you never want on one side, as COIN:SIDE pairs with commas between them ("HYPE:long").  Empty = none.
+# HYPE longs stood here from May to December 2026 because of six losing trades (-$2.89).  From June to December
+# they did better than longs in BTC, ETH, SOL, XRP and DOGE, so six trades had said nothing.
+PER_COIN_SIDE_BLOCKLIST = os.environ.get("PER_COIN_SIDE_BLOCKLIST", "").strip()
 PAPER_TRADING_TAKE_PROFIT_MULTIPLE = float(
     os.environ.get("PAPER_TRADING_TAKE_PROFIT_MULTIPLE", 2.5)
 )
@@ -509,36 +406,6 @@ PAPER_TRADING_FUNDING_ENABLED = os.environ.get(
 PAPER_EXECUTION_MAX_TRADES_PER_CYCLE = int(
     os.environ.get("PAPER_EXECUTION_MAX_TRADES_PER_CYCLE", 3)
 )
-TRADE_QUALITY_FEE_EV_GATE_ENABLED = os.environ.get(
-    "TRADE_QUALITY_FEE_EV_GATE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE = float(
-    os.environ.get("TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE", 1.5)
-)
-TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS = float(
-    os.environ.get("TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", PAPER_TRADING_SLIPPAGE_MAX_BPS)
-)
-TRADE_QUALITY_SHORT_MIN_CONFIDENCE = float(
-    os.environ.get("TRADE_QUALITY_SHORT_MIN_CONFIDENCE", 0.55)
-)
-TRADE_QUALITY_STRONG_SHORT_CONFIRMATION = os.environ.get(
-    "TRADE_QUALITY_STRONG_SHORT_CONFIRMATION", "true"
-).lower() in ("true", "1", "yes")
-# When true, paper_trader's trade-quality gate sources its edge from
-# the firewall EV gate's already-computed breakdown (signal context
-# ev_breakdown) instead of the legacy confidence proxy, and treats a
-# solidly-positive firewall EV as short-confirmation. Reconciles the
-# two EV gates into one source of truth and breaks the cold-start
-# deadlock where confidence pinned at 0.50 forced the proxy edge to
-# ~0 and silently vetoed every signal the firewall EV gate accepted.
-# NOTE: during calibration cold-start the firewall EV uses an assumed
-# p_win=0.50 with the strategy's R-multiples, so this lets regime-
-# aligned trades through on assumption-driven EV until per-bucket
-# calibration matures -- a deliberate tradeoff to get outcome data
-# flowing. Set false to revert to the confidence-proxy behaviour.
-TRADE_QUALITY_USE_FIREWALL_EV = os.environ.get(
-    "TRADE_QUALITY_USE_FIREWALL_EV", "true"
-).lower() in ("true", "1", "yes")
 
 # Live trading wallet / secret-management controls.
 # Agent-wallet-only mode: signer key must be for a delegated agent wallet, and
@@ -577,8 +444,8 @@ PAPER_MAX_PLANNED_STOP_LOSS_PCT = _safe_env_float(
 PAPER_PORTFOLIO_GUARD_ENABLED = _safe_env_bool("PAPER_PORTFOLIO_GUARD_ENABLED", False)
 PAPER_WATCH_ENABLED = _safe_env_bool("PAPER_WATCH_ENABLED", False)
 
-# Append-only record of what copy, options, Polymarket, whale, liquidation and LLM
-# sources said, so they can be tested later. Observes only. See docs/signal-recorder.md.
+# Append-only record of what the copy, options and LLM sources said,
+# so they can be tested later. Observes only. See docs/signal-recorder.md.
 SIGNAL_LOG_ENABLED = _safe_env_bool("SIGNAL_LOG_ENABLED", True)
 SIGNAL_LOG_MIN_FREE_MB = _safe_env_float("SIGNAL_LOG_MIN_FREE_MB", 1024.0, lo=0.0, hi=1_000_000.0)
 # Buys market-wide crashes in a paper account of its own.  See docs/crash-buyer.md.
@@ -590,6 +457,9 @@ POLYMARKET_REWARDS_BALANCE = _safe_env_float("POLYMARKET_REWARDS_BALANCE", 2_000
 PAPER_FUNDING_LEDGER_ENABLED = _safe_env_bool("PAPER_FUNDING_LEDGER_ENABLED", False)
 PAPER_DAILY_EQUITY_LOSS_PCT = _safe_env_float("PAPER_DAILY_EQUITY_LOSS_PCT", .03, lo=.001, hi=.25)
 PAPER_MAX_EQUITY_DRAWDOWN_PCT = _safe_env_float("PAPER_MAX_EQUITY_DRAWDOWN_PCT", .10, lo=.001, hi=.50)
+# The drawdown counts from the best value of this many days, so the pause after a
+# loss ends by itself; 0 = from the best value ever, which stops the paper account for good.
+PAPER_EQUITY_PEAK_DAYS = _safe_env_float("PAPER_EQUITY_PEAK_DAYS", 14.0, lo=0.0, hi=3650.0)
 PAPER_MAX_OPEN_STOP_RISK_PCT = _safe_env_float("PAPER_MAX_OPEN_STOP_RISK_PCT", .02, lo=.001, hi=.25)
 
 # Hard ceiling on the notional ($ USDC) of any single live order.  This is a
@@ -642,17 +512,11 @@ LIVE_RECENT_LOSS_LOOKBACK_HOURS = _safe_env_float(
 LIVE_RECENT_LOSS_SIDE_MIN_CLOSED = _safe_env_int(
     "LIVE_RECENT_LOSS_SIDE_MIN_CLOSED", 5, lo=1, hi=1_000,
 )
-LIVE_RECENT_LOSS_SIDE_BLOCK_WIN_RATE = _safe_env_float(
-    "LIVE_RECENT_LOSS_SIDE_BLOCK_WIN_RATE", 0.40, lo=0.0, hi=1.0,
-)
 LIVE_RECENT_LOSS_SIDE_BLOCK_NET_PNL = _safe_env_float(
     "LIVE_RECENT_LOSS_SIDE_BLOCK_NET_PNL", -5.0, lo=-1_000_000.0, hi=1_000_000.0,
 )
 LIVE_RECENT_LOSS_COIN_SIDE_MIN_CLOSED = _safe_env_int(
     "LIVE_RECENT_LOSS_COIN_SIDE_MIN_CLOSED", 2, lo=1, hi=1_000,
-)
-LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_WIN_RATE = _safe_env_float(
-    "LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_WIN_RATE", 0.50, lo=0.0, hi=1.0,
 )
 LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_NET_PNL = _safe_env_float(
     "LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_NET_PNL", -2.0, lo=-1_000_000.0, hi=1_000_000.0,
@@ -709,7 +573,6 @@ LIVE_MIN_ORDER_SAME_SIDE_MERGE_ENABLED = os.environ.get(
 LIVE_MIN_ORDER_SAME_SIDE_MAX_BUMP_MULTIPLIER = float(
     os.environ.get("LIVE_MIN_ORDER_SAME_SIDE_MAX_BUMP_MULTIPLIER", 2.5)
 )
-LIVE_ANALYTICS_LOOKBACK_TRADES = int(os.environ.get("LIVE_ANALYTICS_LOOKBACK_TRADES", 200))
 LIVE_ENTRY_EXECUTION_MODE = os.environ.get(
     "LIVE_ENTRY_EXECUTION_MODE", "maker_then_market"
 ).strip().lower()
@@ -721,15 +584,6 @@ LIVE_MAKER_ENTRY_TIMEOUT_S = _safe_env_float(
 )
 LIVE_MAKER_ENTRY_FALLBACK_TO_MARKET = _safe_env_bool(
     "LIVE_MAKER_ENTRY_FALLBACK_TO_MARKET", True,
-)
-LIVE_SCHEDULE_CANCEL_ENABLED = _safe_env_bool(
-    "LIVE_SCHEDULE_CANCEL_ENABLED", False,
-)
-LIVE_SCHEDULE_CANCEL_ENTRY_TIMEOUT_S = _safe_env_float(
-    "LIVE_SCHEDULE_CANCEL_ENTRY_TIMEOUT_S", 60.0, lo=5.0, hi=86_400.0,
-)
-LIVE_SCHEDULE_CANCEL_WORKING_TIMEOUT_S = _safe_env_float(
-    "LIVE_SCHEDULE_CANCEL_WORKING_TIMEOUT_S", 300.0, lo=5.0, hi=86_400.0,
 )
 
 # ── A1: ATR-aware stop-loss floor ────────────────────────────────────────
@@ -753,164 +607,13 @@ ATR_STOP_NOISE_FLOOR_BPS = _safe_env_float(
     "ATR_STOP_NOISE_FLOOR_BPS", 50.0, lo=0.0, hi=1000.0,
 )
 
-# ── A4: HL ↔ CEX funding-carry shadow telemetry ─────────────────────────
-# When enabled, every cross-venue confirmation call that sees both an HL
-# and a CEX funding rate runs evaluate_carry() and logs the resulting
-# CarryOpportunity (actionable / vetoed + edge). PURE TELEMETRY — never
-# mutates the cross-venue signal or routes a real order. Designed for
-# the 2-week shadow-mode validation before any execution wiring lands.
-#
-# DEFAULT OFF. Flip true to populate logs for the shadow evaluator.
-FUNDING_CARRY_SHADOW_ENABLED = _safe_env_bool("FUNDING_CARRY_SHADOW_ENABLED", False)
-FUNDING_CARRY_SHADOW_MIN_EDGE_BPS = _safe_env_float(
-    "FUNDING_CARRY_SHADOW_MIN_EDGE_BPS", 8.0, lo=0.0, hi=500.0,
-)
-FUNDING_CARRY_SHADOW_HOLD_HOURS = _safe_env_float(
-    "FUNDING_CARRY_SHADOW_HOLD_HOURS", 4.0, lo=0.25, hi=24.0,
-)
-
-# ── A6: maker-first execution policy SHADOW telemetry ───────────────────
-# When enabled, every live entry order placement also runs the
-# MakerExecutionPolicy.decide() function against a synthesized BBO
-# (mid ± MAKER_FIRST_SHADOW_SPREAD_BPS / 2) and the source-class
-# default policy, logging the recommended action: POST_ALO / HOLD /
-# REPOST_AT_BBO / TAKER_FALLBACK / ABANDON / FILLED.
-#
-# PURE TELEMETRY -- the actual order placement path is unchanged.
-# Designed to populate a few thousand decisions before any live
-# wiring lands, so we can validate:
-#   1. Are signals reaching the entry order WITHIN max_signal_age_s
-#      under the per-source default policies? (If not, raise the
-#      timeout or admit the lane is too slow for taker fallback.)
-#   2. What's the action histogram per source class? (If it's all
-#      ABANDON-stale, copy_trade is too slow for maker-only.)
-#
-# DEFAULT OFF. Flip true to start populating MAKER_SHADOW logs.
-MAKER_FIRST_SHADOW_ENABLED = _safe_env_bool("MAKER_FIRST_SHADOW_ENABLED", False)
-MAKER_FIRST_SHADOW_SPREAD_BPS = _safe_env_float(
-    "MAKER_FIRST_SHADOW_SPREAD_BPS", 1.0, lo=0.1, hi=100.0,
-)
-
-# Regime reversal supervision for open LIVE positions.
-# Default mode is intentionally staged: detect confirmed opposite regimes and
-# tighten protection, but do not flatten/reverse real capital unless the
-# operator explicitly enables those higher-impact gates.
-REGIME_REVERSAL_ENABLED = _safe_env_bool("REGIME_REVERSAL_ENABLED", True)
-REGIME_REVERSAL_TIGHTEN_ENABLED = _safe_env_bool("REGIME_REVERSAL_TIGHTEN_ENABLED", True)
-REGIME_REVERSAL_CLOSE_ENABLED = _safe_env_bool("REGIME_REVERSAL_CLOSE_ENABLED", False)
-REGIME_REVERSAL_REVERSE_ENABLED = _safe_env_bool("REGIME_REVERSAL_REVERSE_ENABLED", False)
-REGIME_REVERSAL_REVERSE_ON_CRASH = _safe_env_bool("REGIME_REVERSAL_REVERSE_ON_CRASH", False)
-# Regime hysteresis (#7): the overall regime label is consumed as hard
-# truth by ~12 gates; in the logs it flipped bullish/crash/neutral cycle
-# to cycle and poisoned the market-side guard. When enabled, a *changed*
-# label must persist REGIME_HYSTERESIS_MIN_STREAK consecutive cycles (or
-# arrive with >= REGIME_HYSTERESIS_OVERRIDE_CONF confidence, so a genuine
-# crash still flips instantly) before the gates see the new label.
-# DEFAULT OFF -> behavior is byte-identical until an operator opts in.
-REGIME_HYSTERESIS_ENABLED = _safe_env_bool("REGIME_HYSTERESIS_ENABLED", False)
-REGIME_HYSTERESIS_MIN_STREAK = int(
-    os.environ.get("REGIME_HYSTERESIS_MIN_STREAK", 2)
-)
-REGIME_HYSTERESIS_OVERRIDE_CONF = _safe_env_float(
-    "REGIME_HYSTERESIS_OVERRIDE_CONF", 0.85, lo=0.0, hi=1.0
-)
-# Recent-side block escape (#1): long/short hardening blocks a whole side
-# from a count-based lookback of the last N closed trades. When a side is
-# blocked it stops trading -> no new closes -> the count-based window
-# never refreshes -> the block is PERMANENT (the live deadlock: 0 trades
-# in 6h, "Recent longs are underperforming x35"). After a side has been
-# continuously blocked this many hours, downgrade the hard block to
-# "degraded" (reduced-size probe) so the sample can refresh and the gate
-# re-evaluates on fresh data. ~one reduced probe per cooldown. 0 disables
-# (legacy permanent block).
+# Rules that block a side, source, coin or copied wallet for its past losses
+# see no new trades while they block, so the block would never end ("Recent
+# longs are underperforming" for weeks). After this many hours without such a
+# trade, one paper trade at a reduced size may try again; its result decides
+# what follows. Real money stays blocked. 0 = never try again.
 FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS = _safe_env_float(
     "FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS", 24.0, lo=0.0, hi=720.0
-)
-# Feature precompute coverage (#3): cap how many recent copy-trade
-# candidate coins to fold into the watched/feature-precompute universe so
-# copy signals on the broad tracked-trader coin set stop being dropped
-# with data_readiness_missing:candles,feature_vector.
-FEATURE_COPY_CANDIDATE_COINS_MAX = int(
-    # ★ AUDIT FIX (2026-05-26): raised 25 -> 60 to match the broader
-    # 80-coin watched universe (FEATURE_STORE_MAX_COINS).  Combined
-    # with the new FEATURE_POSITION_SNAPSHOT_COINS_MAX path the
-    # data_readiness_missing rejection class drops to near zero.
-    os.environ.get("FEATURE_COPY_CANDIDATE_COINS_MAX", 60)
-)
-# Copy-source-floor regime relaxation (#2): DEFAULT ON.
-#
-# History: this lever shipped default-OFF on the assumption that the
-# 45%-floor rejections were AgentScorer correctly down-weighting
-# unproven copy sources. 30 days of audit_trail forensics disproved
-# that. Across 2 different traders on 8 different coins, the rejected
-# confidence value was EXACTLY 43% every time -- a constant. Tracing
-# the cascade against the log:
-#
-#   raw copy confidence (per trader / coin): 0.64, 0.85, 0.89, ..., 0.95
-#   -> all capped to 0.50 by "synthetic regime non-authoritative"
-#   -> source-side guard x 0.75 = 0.375
-#   -> agent-scorer weight-blend with default 0.5 (cold-start constant)
-#     0.375 * 0.6 + 0.5 * 0.4 = 0.425 ~= 0.43
-#   -> below the 0.45 source-allocator warmup floor -> REJECTED
-#   -> source never accrues closed trades -> stays "unproven" forever
-#
-# The merit signal is erased upstream at the synthetic cap, so the 0.45
-# floor isn't filtering bad sources -- it's rejecting a constant. This
-# is a STRUCTURAL deadlock of the same shape as #1, not a tuning
-# preference. Default-OFF was wrong; flipping to default-ON.
-#
-# The relax only fires when (a) source_key starts with "copy_trade" AND
-# (b) regime_data.forecaster_synthetic_warm_start is True -- i.e. only
-# when the cascade can structurally crush a high-confidence trader
-# signal. Non-synthetic-regime merit gating is unchanged.
-#
-# Operator escape hatch: set
-# COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED=false in Railway env vars
-# to revert to the prior conservative behaviour without redeploying.
-COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED = _safe_env_bool(
-    "COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED", True
-)
-COPY_SOURCE_FLOOR_SYNTHETIC_RELAX = _safe_env_float(
-    "COPY_SOURCE_FLOOR_SYNTHETIC_RELAX", 0.07, lo=0.0, hi=0.30
-)
-# Copy-source-floor synthetic EXEMPTION (#1, the real fix). Evidence
-# (logs.1779171559187): every copy signal -- raw 0.64..0.95, all coins,
-# all source traders -- is flattened to 0.50 by the synthetic-regime cap,
-# then blended to a CONSTANT 0.43 that is deterministically 2pts under
-# the 0.45 source floor -> 100% of copy signals rejected forever while
-# the forecaster stays synthetic. That is NOT the AgentScorer grading
-# source merit (the merit signal was erased upstream by the cap); it is a
-# structural dead-zone. So when a copy signal's confidence was capped by
-# a synthetic / non-authoritative regime read, SKIP the source-confidence
-# floor entirely (other source-policy checks -- paused/blocked/
-# quarantine/day-cap -- still apply). DEFAULT ON to break the deadlock;
-# flag-gated so an operator can revert to the legacy floor if desired.
-COPY_SOURCE_FLOOR_SYNTHETIC_EXEMPT_ENABLED = _safe_env_bool(
-    "COPY_SOURCE_FLOOR_SYNTHETIC_EXEMPT_ENABLED", True
-)
-REGIME_REVERSAL_MIN_CONFIDENCE = _safe_env_float(
-    "REGIME_REVERSAL_MIN_CONFIDENCE", 0.70, lo=0.0, hi=1.0,
-)
-REGIME_REVERSAL_REVERSE_CONFIDENCE = _safe_env_float(
-    "REGIME_REVERSAL_REVERSE_CONFIDENCE", 0.82, lo=0.0, hi=1.0,
-)
-REGIME_REVERSAL_CONFIRM_CYCLES = _safe_env_int(
-    "REGIME_REVERSAL_CONFIRM_CYCLES", 3, lo=1, hi=100,
-)
-REGIME_REVERSAL_MIN_POSITION_AGE_SECONDS = _safe_env_int(
-    "REGIME_REVERSAL_MIN_POSITION_AGE_SECONDS", 180, lo=0, hi=86_400,
-)
-REGIME_REVERSAL_COOLDOWN_SECONDS = _safe_env_int(
-    "REGIME_REVERSAL_COOLDOWN_SECONDS", 900, lo=0, hi=86_400,
-)
-REGIME_REVERSAL_MAX_ACTIONS_PER_COIN_PER_DAY = _safe_env_int(
-    "REGIME_REVERSAL_MAX_ACTIONS_PER_COIN_PER_DAY", 2, lo=0, hi=100,
-)
-REGIME_REVERSAL_TIGHTEN_STOP_R_MULTIPLE = _safe_env_float(
-    "REGIME_REVERSAL_TIGHTEN_STOP_R_MULTIPLE", 0.35, lo=0.01, hi=2.0,
-)
-REGIME_REVERSAL_REVERSE_POSITION_PCT = _safe_env_float(
-    "REGIME_REVERSAL_REVERSE_POSITION_PCT", 0.03, lo=0.001, hi=0.50,
 )
 COPY_TRADER_ENABLED = os.environ.get(
     "COPY_TRADER_ENABLED", "true"
@@ -927,39 +630,6 @@ COPY_TRADER_SCAN_TOP_N = int(
 COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE = int(
     os.environ.get("COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE", 1)
 )
-COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES = int(
-    os.environ.get("COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 6)
-)
-COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE", 0.40)
-)
-COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE", 0.25)
-)
-COPY_TRADER_AUTO_PAUSE_BLOCK_NET_PNL = float(
-    os.environ.get("COPY_TRADER_AUTO_PAUSE_BLOCK_NET_PNL", -25.0)
-)
-COPY_TRADER_SOURCE_SIDE_GUARD_ENABLED = os.environ.get(
-    "COPY_TRADER_SOURCE_SIDE_GUARD_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-COPY_TRADER_SOURCE_SIDE_MIN_CLOSED_TRADES = int(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_MIN_CLOSED_TRADES", 3)
-)
-COPY_TRADER_SOURCE_SIDE_DEGRADE_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_DEGRADE_WIN_RATE", 0.45)
-)
-COPY_TRADER_SOURCE_SIDE_BLOCK_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_BLOCK_WIN_RATE", 0.35)
-)
-COPY_TRADER_SOURCE_SIDE_BLOCK_NET_PNL = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_BLOCK_NET_PNL", -0.25)
-)
-COPY_TRADER_SOURCE_SIDE_CONFIDENCE_MULTIPLIER = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_CONFIDENCE_MULTIPLIER", 0.75)
-)
-COPY_TRADER_SOURCE_SIDE_SIZE_MULTIPLIER = float(
-    os.environ.get("COPY_TRADER_SOURCE_SIDE_SIZE_MULTIPLIER", 0.50)
-)
 # Hard blocklist for copy-trade sources. Comma-separated 0x-addresses (case-
 # insensitive). Any signal whose source_trader matches is dropped immediately,
 # bypassing all guards. Use for confirmed bad actors or sources you want
@@ -971,20 +641,6 @@ COPY_TRADER_BLOCKED_SOURCES = tuple(
         "0x350e33a7",
     ).split(",")
     if addr.strip()
-)
-# Aggregate per-source hard cutoff. After at least
-# COPY_TRADER_HARD_CUTOFF_MIN_TRADES closed trades, if a source's overall
-# win rate falls below COPY_TRADER_HARD_CUTOFF_WIN_RATE the source is auto-
-# disabled (different from auto_pause: this is per-source, not per-side, and
-# evaluates regardless of net PnL).
-COPY_TRADER_HARD_CUTOFF_ENABLED = os.environ.get(
-    "COPY_TRADER_HARD_CUTOFF_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-COPY_TRADER_HARD_CUTOFF_MIN_TRADES = int(
-    os.environ.get("COPY_TRADER_HARD_CUTOFF_MIN_TRADES", 30)
-)
-COPY_TRADER_HARD_CUTOFF_WIN_RATE = float(
-    os.environ.get("COPY_TRADER_HARD_CUTOFF_WIN_RATE", 0.50)
 )
 LIVE_EXTERNAL_KILL_SWITCH_FILE = os.environ.get("LIVE_EXTERNAL_KILL_SWITCH_FILE", "").strip()
 LIVE_KILL_SWITCH_STATE_FILE = os.environ.get("LIVE_KILL_SWITCH_STATE_FILE", "/data/live_kill_switch_state.json").strip()
@@ -1012,60 +668,6 @@ LIVE_DAILY_PNL_REFRESH_FAILURE_THRESHOLD = max(
 # all-time history. Set to 0 to disable decay entirely.
 CALIBRATION_HALF_LIFE_DAYS = float(
     os.environ.get("CALIBRATION_HALF_LIFE_DAYS", "30")
-)
-# Per-source minimum outcomes before we trust calibrated confidence at
-# all. Below this threshold, predictions are capped to the cold-start
-# prior (CALIBRATION_COLDSTART_PRIOR) so an uncalibrated source cannot
-# emit aggressive confidences.
-CALIBRATION_MIN_OUTCOMES = int(
-    os.environ.get("CALIBRATION_MIN_OUTCOMES", "30")
-)
-CALIBRATION_COLDSTART_PRIOR = float(
-    os.environ.get("CALIBRATION_COLDSTART_PRIOR", "0.50")
-)
-# When true (default), the bucketed-threshold firewall floor does NOT
-# raise above the operator's FIREWALL_MIN_CONFIDENCE just because a
-# (source|side|regime) bucket lacks evidence (no-data / thin /
-# global-fallback). Absence of evidence is not evidence of badness;
-# inventing a cold-start confidence tax there deadlocked bootstrap
-# (regime-aligned, strongly +EV signals at ~0.4x cold-start
-# confidence were all rejected as "below bucket floor 50%"). A
-# *measured* bad-ECE bucket still hard-quarantines. Cold-start risk is
-# controlled by the leverage clamp + reduced size + positive-EV
-# requirement, not a redundant confidence tax. Set false to restore
-# the old max(min_confidence, coldstart_prior) cold-start floor.
-CALIBRATION_COLDSTART_USES_GLOBAL_MIN = os.environ.get(
-    "CALIBRATION_COLDSTART_USES_GLOBAL_MIN", "true"
-).lower() in ("true", "1", "yes")
-# Above this minimum we still apply Bayesian shrinkage; we only trust
-# the empirical isotonic fit once a source crosses this many outcomes.
-CALIBRATION_ISOTONIC_MIN_OUTCOMES = int(
-    os.environ.get("CALIBRATION_ISOTONIC_MIN_OUTCOMES", "100")
-)
-# Hierarchical / empirical-Bayes calibration (default OFF).
-# Problem it solves: outcomes fragment across (source|side|regime) cells, so on
-# a thin account every cell sits below CALIBRATION_MIN_OUTCOMES and confidence
-# collapses to the cold-start prior (the flat ~0.50 we observed). When enabled,
-# a thin fine cell BORROWS STRENGTH from its parents up the ladder
-#   global -> source|*|any -> source|side|any -> source|side|regime
-# via beta-binomial shrinkage, so a source with enough *total* evidence (spread
-# across regimes) gets a real calibrated confidence instead of the prior cap.
-# Falls back to the exact legacy cold-start cap when even the parents are thin,
-# so it never makes an evidence-free source more aggressive. OFF => byte-for-byte
-# identical to current behaviour.
-CALIBRATION_HIERARCHICAL_ENABLED = os.environ.get(
-    "CALIBRATION_HIERARCHICAL_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-# Beta-binomial shrinkage strength K when blending a ladder level toward its
-# parent estimate: est = (wins + K*parent_est) / (n + K). Higher = more
-# shrinkage toward the parent (more conservative).
-CALIBRATION_HIERARCHICAL_SHRINKAGE = float(
-    os.environ.get("CALIBRATION_HIERARCHICAL_SHRINKAGE", "10.0")
-)
-# Blend strength between the empirical-Bayes rate and the raw predicted
-# confidence: w_emp = src_n / (src_n + N). Lower N = trust the EB rate sooner.
-CALIBRATION_HIERARCHICAL_BLEND_N = float(
-    os.environ.get("CALIBRATION_HIERARCHICAL_BLEND_N", "10.0")
 )
 # ── DecisionEngine EV-first ranking (algo #3, default OFF) ──
 # The engine ranks candidates on a heuristic composite (score 0.35, regime
@@ -1115,31 +717,7 @@ LIVE_MIRROR_PROVEN_MIN_SAMPLES = float(
 LIVE_MIRROR_PROVEN_MIN_EDGE = float(
     os.environ.get("LIVE_MIRROR_PROVEN_MIN_EDGE", "0.50")
 )
-# ── Copy-trader edge-ranked selection (algo #4, default OFF) ──
-# scan_top_traders takes the top-N copyable wallets by raw PnL. When enabled,
-# re-rank the candidate pool by a SHRUNK win-rate edge -- beta-binomial
-# shrinkage toward 0.5 by trade_count, so a 3/3 wallet can't outrank a 45/60
-# one -- and drop wallets below COPY_TRADER_MIN_SHRUNK_EDGE. Concentrates
-# copying on robustly-good traders. OFF => legacy top-N-by-PnL.
-COPY_TRADER_EDGE_RANK_ENABLED = os.environ.get(
-    "COPY_TRADER_EDGE_RANK_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-COPY_TRADER_EDGE_SHRINKAGE = float(
-    os.environ.get("COPY_TRADER_EDGE_SHRINKAGE", "20.0")
-)
-COPY_TRADER_MIN_SHRUNK_EDGE = float(
-    os.environ.get("COPY_TRADER_MIN_SHRUNK_EDGE", "0.50")
-)
-# ── Forward (recency-weighted) trader edge (signal #8 / PR-B, default OFF) ──
-# Rank copy wallets by a recency-weighted edge from their recent fills instead
-# of all-time win-rate -- survivorship-resistant, so a wallet must KEEP winning
-# to stay promoted. OFF => legacy all-time shrunk edge.
-COPY_FORWARD_EDGE_ENABLED = os.environ.get(
-    "COPY_FORWARD_EDGE_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-COPY_FORWARD_EDGE_LOOKBACK_DAYS = float(
-    os.environ.get("COPY_FORWARD_EDGE_LOOKBACK_DAYS", "60")
-)
+# Recent results of a wallet's coin and side count more.  After this many days a result counts half.
 COPY_FORWARD_EDGE_HALF_LIFE_DAYS = float(
     os.environ.get("COPY_FORWARD_EDGE_HALF_LIFE_DAYS", "14")
 )
@@ -1154,31 +732,6 @@ COPY_SUBBOOK_EDGE_ENABLED = os.environ.get(
 COPY_SUBBOOK_MIN_SAMPLES = int(os.environ.get("COPY_SUBBOOK_MIN_SAMPLES", "8"))
 COPY_SUBBOOK_MIN_EDGE = float(os.environ.get("COPY_SUBBOOK_MIN_EDGE", "0.50"))
 COPY_SUBBOOK_LOOKBACK_DAYS = float(os.environ.get("COPY_SUBBOOK_LOOKBACK_DAYS", "90"))
-# ── ML deployment discipline: OOS-beats-baseline gate (signal #8 / PR-C, default OFF) ──
-# A model (XGBoost forecaster / alpha pipeline) is only trusted if it beats a
-# naive majority-class baseline out-of-sample under purged walk-forward. When
-# enabled, models that don't clear ML_OOS_MIN_MARGIN are disabled (the consumer
-# falls back to neutral). ML_OOS_EMBARGO purges bars between train and test to
-# prevent horizon-label leakage.
-ML_REQUIRE_OOS_BEATS_BASELINE = os.environ.get(
-    "ML_REQUIRE_OOS_BEATS_BASELINE", "false"
-).lower() in ("true", "1", "yes")
-ML_OOS_MIN_MARGIN = float(os.environ.get("ML_OOS_MIN_MARGIN", "0.0"))
-ML_OOS_EMBARGO = int(os.environ.get("ML_OOS_EMBARGO", "1"))
-# ── Confluence gate (signal #3, default OFF) ──
-# A non-copy entry must have >= N independent confirmations (options flow /
-# multi-exchange volume / regime / cross-venue) to trade. 0 disables the gate.
-FIREWALL_CONFLUENCE_MIN_CONFIRMATIONS = int(
-    os.environ.get("FIREWALL_CONFLUENCE_MIN_CONFIRMATIONS", "0")
-)
-# ── Regime routing (signal #4, default OFF) ──
-# When enabled, the regime filter DROPS strategies whose compatibility in the
-# current regime is below REGIME_ROUTING_MIN_COMPAT (emit-where-it-works),
-# rather than merely down-weighting misfits and trading them anyway.
-REGIME_ROUTING_ENABLED = os.environ.get(
-    "REGIME_ROUTING_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-REGIME_ROUTING_MIN_COMPAT = float(os.environ.get("REGIME_ROUTING_MIN_COMPAT", "0.3"))
 # ── Portfolio correlation / net-exposure cap (algo #7, default OFF) ──
 # The DecisionEngine sizes signals independently (diversity is only a 0.05
 # tie-breaker), so on a highly-correlated crypto book it can stack many
@@ -1191,21 +744,6 @@ PORTFOLIO_NET_EXPOSURE_CAP_ENABLED = os.environ.get(
 ).lower() in ("true", "1", "yes")
 PORTFOLIO_MAX_SAME_SIDE_POSITIONS = int(
     os.environ.get("PORTFOLIO_MAX_SAME_SIDE_POSITIONS", "3")
-)
-# ── Cross-sectional market-neutral signal (signal #7, default OFF) ──
-# Per-coin directional bets leave the book implicitly long-beta. When enabled,
-# each cycle ranks CROSS_SECTIONAL_UNIVERSE by trailing momentum and emits a
-# market-neutral basket: long the top-K, short the bottom-K. Isolates relative
-# alpha. OFF => not injected (zero behaviour change).
-CROSS_SECTIONAL_ENABLED = os.environ.get(
-    "CROSS_SECTIONAL_ENABLED", "false"
-).lower() in ("true", "1", "yes")
-CROSS_SECTIONAL_TOP_K = int(os.environ.get("CROSS_SECTIONAL_TOP_K", "3"))
-CROSS_SECTIONAL_LOOKBACK = int(os.environ.get("CROSS_SECTIONAL_LOOKBACK", "24"))
-CROSS_SECTIONAL_UNIVERSE = os.environ.get(
-    "CROSS_SECTIONAL_UNIVERSE",
-    "BTC,ETH,SOL,BNB,XRP,DOGE,HYPE,TAO,ZEC,ALGO,HBAR,ZRO,FARTCOIN,"
-    "TRUMP,MOODENG,MORPHO,PENGU,IP,MET,MON,XPL",
 )
 # ── Meta-labeling size scaling (signal #8 / PR-A, default OFF) ──
 # Scale position size by the calibrated win-probability of the specific trade
@@ -1236,15 +774,6 @@ MICROSTRUCTURE_IC_MIN_WEIGHT = float(
 )
 MICROSTRUCTURE_IC_MAX_WEIGHT = float(
     os.environ.get("MICROSTRUCTURE_IC_MAX_WEIGHT", "1.5")
-)
-# Auto-quarantine sources whose ECE crosses this threshold once they
-# have at least CALIBRATION_QUARANTINE_MIN_SAMPLES outcomes. Quarantined
-# sources are routed to shadow only until ECE recovers.
-CALIBRATION_QUARANTINE_ECE = float(
-    os.environ.get("CALIBRATION_QUARANTINE_ECE", "0.25")
-)
-CALIBRATION_QUARANTINE_MIN_SAMPLES = int(
-    os.environ.get("CALIBRATION_QUARANTINE_MIN_SAMPLES", "50")
 )
 # When the global calibrator goes off the rails (ECE >= this), pause
 # live entries entirely. Paper trades continue to feed the calibrator.
@@ -1319,10 +848,6 @@ ROTATION_ENGINE_ENABLED = os.environ.get(
 ROTATION_DRY_RUN_TELEMETRY = os.environ.get(
     "ROTATION_DRY_RUN_TELEMETRY", "false"
 ).lower() in ("true", "1", "yes")
-ROTATION_SHADOW_MODE_DAYS = int(os.environ.get("ROTATION_SHADOW_MODE_DAYS", "0"))
-ROTATION_REQUIRE_EXPLICIT_THRESHOLDS = os.environ.get(
-    "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", "false"
-).lower() in ("true", "1", "yes")
 
 # ─── Decision Firewall ─────────────────────────────────────────
 # Minimum signal confidence to pass the firewall.
@@ -1346,13 +871,9 @@ FIREWALL_BLOCK_UNKNOWN_SOURCES = os.environ.get(
 ).lower() in ("true", "1", "yes")
 
 # ─── Cold-start leverage clamp ────────────────────────────────
-# While a (source|side|regime) calibration bucket has fewer than
-# COLDSTART_CALIBRATION_MIN_SAMPLES real outcomes, the EV gate runs on
-# the assumed p_win=0.50 prior -- the trade is unproven. Clamp leverage
-# to COLDSTART_MAX_LEVERAGE so an unproven bucket can't (a) over-
-# concentrate capital-at-risk, or (b) saturate the leveraged-notional
-# aggregate-exposure cap and lock out diversified signals (observed in
-# prod: one 8x cold-start short → 23 exposure rejections / 6h).
+# Until COLDSTART_CALIBRATION_MIN_SAMPLES trades of a source, side and market phase have finished, no trade of it runs
+# more leverage than COLDSTART_MAX_LEVERAGE.  One would take up the whole exposure limit, which counts leverage, and
+# lock out every other idea for hours (one 8x short once refused 23 others within six hours).
 COLDSTART_LEVERAGE_CLAMP_ENABLED = os.environ.get(
     "COLDSTART_LEVERAGE_CLAMP_ENABLED", "true"
 ).lower() in ("true", "1", "yes")
@@ -1362,145 +883,6 @@ COLDSTART_MAX_LEVERAGE = _safe_env_float(
 COLDSTART_CALIBRATION_MIN_SAMPLES = int(
     os.environ.get("COLDSTART_CALIBRATION_MIN_SAMPLES", 30) or 30
 )
-
-# ─── Live promotion gate ──────────────────────────────────────
-# Walk-forward gate that blocks paper -> live mirror until a strategy /
-# source has accumulated enough out-of-sample evidence. Layered on top
-# of synthetic-strategy quarantine -- quarantine catches broken rows,
-# this catches well-formed but unproven sources.
-LIVE_PROMOTION_GATE_ENABLED = os.environ.get(
-    "LIVE_PROMOTION_GATE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-LIVE_PROMOTION_MIN_TRADES = int(
-    os.environ.get("LIVE_PROMOTION_MIN_TRADES", 30)
-)
-LIVE_PROMOTION_MIN_WIN_RATE = _safe_env_float(
-    "LIVE_PROMOTION_MIN_WIN_RATE", 0.45, lo=0.0, hi=1.0
-)
-LIVE_PROMOTION_MIN_SCORE = _safe_env_float(
-    "LIVE_PROMOTION_MIN_SCORE", 0.20, lo=0.0, hi=1.0
-)
-
-# Promotion bootstrap tier (DEFAULT OFF).
-# ────────────────────────────────────────────────────────────────
-# The standard promotion gate requires 30 paper trades + 45% win rate to
-# qualify a source for live mirror. In a defensive posture where the
-# firewall blocks ~95% of candidates, sources accumulate paper trades
-# slowly enough that nothing ever reaches live (~weeks per source).
-# The bootstrap tier provides an alternative path: a smaller sample
-# (default 5 trades) at a HIGHER accuracy bar (default 60%) earns a
-# fractional-size live mirror (default 0.25× standard size). The source
-# can graduate to the full tier later by accumulating 30 trades.
-#
-# Off by default because mirroring live with less evidence is a real
-# risk trade-off — operator must opt in by setting
-# PROMOTION_BOOTSTRAP_TIER_ENABLED=true.
-PROMOTION_BOOTSTRAP_TIER_ENABLED = _safe_env_bool(
-    "PROMOTION_BOOTSTRAP_TIER_ENABLED", False,
-)
-PROMOTION_BOOTSTRAP_MIN_TRADES = int(
-    os.environ.get("PROMOTION_BOOTSTRAP_MIN_TRADES", 5)
-)
-PROMOTION_BOOTSTRAP_MIN_WIN_RATE = _safe_env_float(
-    "PROMOTION_BOOTSTRAP_MIN_WIN_RATE", 0.60, lo=0.0, hi=1.0
-)
-PROMOTION_BOOTSTRAP_SIZE_SCALE = _safe_env_float(
-    "PROMOTION_BOOTSTRAP_SIZE_SCALE", 0.25, lo=0.01, hi=1.0
-)
-
-# A5: optional Deflated-Sharpe gate on strategy promotion. DEFAULT OFF.
-# Only ever BLOCKS a promotion the base gate already approved -- it never
-# unblocks. When on, the strategy's recent paper-trade P&L Sharpe must be
-# statistically significant after deflating for selection bias
-# (num_trials). Missing/insufficient history or any compute error fails
-# OPEN (defer to the base gate) so this can only tighten, never break
-# promotion. P&L is a valid input -- Sharpe is scale-invariant.
-PROMOTION_REQUIRE_DSR = _safe_env_bool("PROMOTION_REQUIRE_DSR", False)
-PROMOTION_DSR_NUM_TRIALS = int(
-    os.environ.get("PROMOTION_DSR_NUM_TRIALS", 50)
-)
-PROMOTION_DSR_MIN_OBS = int(
-    os.environ.get("PROMOTION_DSR_MIN_OBS", 20)
-)
-# Drift-aware promotion gate: consult learning_drift_reports before
-# approving a paper-to-live promotion. When enabled, any recent
-# DriftReport with blocks_promotion=TRUE (created within the last
-# PROMOTION_DRIFT_MAX_AGE_HOURS) downgrades the promotion. This wires
-# the FeatureDriftMonitor's blocks_promotion flag -- previously the
-# monitor computed and persisted the flag but NO code consumed it, so
-# the protection was dead.
-#
-# Strictly downgrade-only: never approves a promotion the base gate
-# rejected. Any error (DB, parse, schema) fails OPEN. Default OFF so
-# behavior is byte-identical until an operator opts in.
-PROMOTION_REQUIRE_DRIFT_OK = _safe_env_bool("PROMOTION_REQUIRE_DRIFT_OK", False)
-PROMOTION_DRIFT_MAX_AGE_HOURS = _safe_env_float(
-    "PROMOTION_DRIFT_MAX_AGE_HOURS", 24.0, lo=0.1, hi=720.0,
-)
-# A2: optional Thompson-sampling source allocator blended into
-# AgentScorer.get_weight(). DEFAULT OFF -> get_weight is byte-identical
-# to the legacy dynamic-weight path. When on, the allocator is fed the
-# same per-source win/loss outcomes and its posterior sample is blended
-# with the legacy weight by AGENT_BANDIT_BLEND (1.0 = pure Thompson,
-# 0.0 = legacy). Lazy: no allocator object/state exists unless enabled.
-AGENT_BANDIT_ALLOCATOR_ENABLED = _safe_env_bool(
-    "AGENT_BANDIT_ALLOCATOR_ENABLED", False
-)
-AGENT_BANDIT_BLEND = _safe_env_float(
-    "AGENT_BANDIT_BLEND", 1.0, lo=0.0, hi=1.0
-)
-
-# ── Loss attribution: don't penalise sources for the bot's tight stops ──
-# When the bot's stop-loss triggers on a sub-noise move (the historical
-# 5-of-8 noise stop-outs from last week, some on -0.03% moves), it isn't
-# the source trader's fault -- it's our own too-tight SL. Without this
-# guard, the bandit (A2) records a loss against the source, lowering
-# its future allocation. This is the structural risk we called out
-# when designing A1: A1 fixes the cause, A2 needs to be aware so it
-# doesn't poison its posterior with our own noise stops while A1 rolls
-# out (or for any signal where ATR data is unavailable / A1 is off).
-#
-# When enabled: a close classified as NOISE_STOP (or RECONCILED) by
-# src.signals.loss_attribution.classify_close() is *skipped* by the
-# bandit feed -- the source's posterior is untouched. SIGNAL_LOSS
-# (a real adverse move beyond the noise band) still feeds the bandit
-# as a loss. TAKE_PROFIT still feeds as a win.
-#
-# DEFAULT OFF: bandit behavior is byte-identical until an operator
-# opts in. Pair this with A1 (ATR_STOP_FLOOR_ENABLED) once both have
-# soaked in shadow.
-BANDIT_SKIP_NOISE_STOPS_ENABLED = _safe_env_bool(
-    "BANDIT_SKIP_NOISE_STOPS_ENABLED", False
-)
-
-# ─── Funding-rate divergence brake ─────────────────────────────
-# Cross-market safety brake: when BTC/ETH funding is meaningfully
-# positive AND price is below the 4h moving average (crowded longs
-# paying premium into a selloff), block new longs. Symmetric for
-# crowded shorts into rallies. Asymmetric -- never confirms or
-# boosts a trade, only blocks.
-FUNDING_DIVERGENCE_ENABLED = os.environ.get(
-    "FUNDING_DIVERGENCE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-FUNDING_DIVERGENCE_FUNDING_THRESHOLD = _safe_env_float(
-    "FUNDING_DIVERGENCE_FUNDING_THRESHOLD", 0.00015, lo=0.0, hi=0.01
-)
-FUNDING_DIVERGENCE_PRICE_DEV_THRESHOLD = _safe_env_float(
-    "FUNDING_DIVERGENCE_PRICE_DEV_THRESHOLD", 0.005, lo=0.0, hi=0.5
-)
-FUNDING_DIVERGENCE_CACHE_TTL_S = _safe_env_float(
-    "FUNDING_DIVERGENCE_CACHE_TTL_S", 300.0, lo=10.0, hi=3600.0
-)
-
-# ─── Per-bucket firewall confidence thresholds ─────────────────
-# When enabled, the firewall consults the calibration tracker to
-# derive a per-(source, side, regime) min-confidence floor instead of
-# using a single global value. Asymmetric: never lowers below
-# FIREWALL_MIN_CONFIDENCE, only raises for thin/miscalibrated buckets.
-# Disable while the calibration table is being repopulated.
-FIREWALL_USE_BUCKETED_THRESHOLDS = os.environ.get(
-    "FIREWALL_USE_BUCKETED_THRESHOLDS", "true"
-).lower() in ("true", "1", "yes")
 
 # ─── Orphan position reaper ───────────────────────────────────
 # An orphan is a live position the bot found on the exchange but
@@ -1522,15 +904,11 @@ ORPHAN_REAPER_REQUIRE_BREAKEVEN = os.environ.get(
     "ORPHAN_REAPER_REQUIRE_BREAKEVEN", "true"
 ).lower() in ("true", "1", "yes")
 
-# ─── Expected-value gate ──────────────────────────────────────
-# Replace confidence-only thresholds with a post-cost EV check. A signal
-# at modest confidence with 3R/1R asymmetry can clear; a signal at high
-# confidence with 1R/1R after fees+slippage+funding can be rejected.
-# Live trades additionally need the lower-confidence-bound positive.
+# ─── What a trade costs against what it can win ───────────────
+# Costs divided by the distance between stop and target: by so many points an idea has to win more often than chance
+# before it earns anything.  Above the limit it is refused.  src/signals/ev_gate.py explains it.
 EV_GATE_ENABLED = os.environ.get("EV_GATE_ENABLED", "true").lower() in ("true", "1", "yes")
-EV_GATE_MIN_BPS = _safe_env_float("EV_GATE_MIN_BPS", 10.0, lo=0.0, hi=10_000.0)
-EV_GATE_MIN_COST_RATIO = _safe_env_float("EV_GATE_MIN_COST_RATIO", 1.5, lo=1.0, hi=10.0)
-EV_GATE_LIVE_SIGMA_MULT = _safe_env_float("EV_GATE_LIVE_SIGMA_MULT", 2.0, lo=0.0, hi=10.0)
+EV_GATE_MAX_COST_SHARE = _safe_env_float("EV_GATE_MAX_COST_SHARE", 0.10, lo=0.01, hi=1.0)
 
 # ─── Trade-cost estimator ─────────────────────────────────────
 TRADE_COSTS_DEFAULT_HOLDING_HOURS = _safe_env_float(
@@ -1553,95 +931,8 @@ DATA_READINESS_REQUIRED_COMPONENTS = os.environ.get(
     "candles,funding,spread,feature_vector",
 )
 
-# ─── Calibration trend monitor ────────────────────────────────
-CALIBRATION_TREND_ENABLED = os.environ.get(
-    "CALIBRATION_TREND_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-CALIBRATION_TREND_WINDOW_DAYS = int(
-    os.environ.get("CALIBRATION_TREND_WINDOW_DAYS", 3) or 3
-)
-CALIBRATION_TREND_DETERIORATION_BRIER_PER_DAY = _safe_env_float(
-    "CALIBRATION_TREND_DETERIORATION_BRIER_PER_DAY", 0.02, lo=0.0, hi=1.0
-)
-CALIBRATION_TREND_MIN_SAMPLES_PER_DAY = int(
-    os.environ.get("CALIBRATION_TREND_MIN_SAMPLES_PER_DAY", 5) or 5
-)
-CALIBRATION_TREND_DERISK_MULTIPLIER = _safe_env_float(
-    "CALIBRATION_TREND_DERISK_MULTIPLIER", 0.75, lo=0.1, hi=1.0
-)
 FIREWALL_MAX_SIGNALS_PER_SOURCE_PER_DAY = int(
     os.environ.get("FIREWALL_MAX_SIGNALS_PER_SOURCE_PER_DAY", 0)
-)
-# Long-side hardening — symmetric mirror of SHORT_HARDENING_*.
-# The firewall's _apply_long_hardening already supports per-knob tuning;
-# this block wires them to env vars so operators can override the same
-# way the short-side ones are overridable.  Defaults track the values
-# baked into ``DecisionFirewall.__init__`` so existing behaviour is
-# unchanged when nothing is set.
-#
-# Disable entirely with LONG_HARDENING_ENABLED=false when the recent
-# long-trade history is contaminated (e.g. after a deploy thrash) and
-# the operator wants to let new longs back through so the rolling
-# 120-trade lookback can refresh.
-LONG_HARDENING_ENABLED = os.environ.get("LONG_HARDENING_ENABLED", "true").lower() in ("true", "1", "yes")
-LONG_HARDENING_LOOKBACK_TRADES = int(os.environ.get("LONG_HARDENING_LOOKBACK_TRADES", 120))
-LONG_HARDENING_MIN_CLOSED_TRADES = int(os.environ.get("LONG_HARDENING_MIN_CLOSED_TRADES", 12))
-LONG_HARDENING_DEGRADE_WIN_RATE = float(os.environ.get("LONG_HARDENING_DEGRADE_WIN_RATE", 0.48))
-LONG_HARDENING_BLOCK_WIN_RATE = float(os.environ.get("LONG_HARDENING_BLOCK_WIN_RATE", 0.40))
-LONG_HARDENING_BLOCK_NET_PNL = float(os.environ.get("LONG_HARDENING_BLOCK_NET_PNL", -0.5))
-LONG_HARDENING_CONFIDENCE_MULTIPLIER = float(
-    os.environ.get("LONG_HARDENING_CONFIDENCE_MULTIPLIER", 0.80)
-)
-LONG_HARDENING_SIZE_MULTIPLIER = float(os.environ.get("LONG_HARDENING_SIZE_MULTIPLIER", 0.50))
-
-SHORT_HARDENING_ENABLED = os.environ.get("SHORT_HARDENING_ENABLED", "true").lower() in ("true", "1", "yes")
-SHORT_HARDENING_LOOKBACK_TRADES = int(os.environ.get("SHORT_HARDENING_LOOKBACK_TRADES", 120))
-SHORT_HARDENING_MIN_CLOSED_TRADES = int(os.environ.get("SHORT_HARDENING_MIN_CLOSED_TRADES", 12))
-SHORT_HARDENING_DEGRADE_WIN_RATE = float(os.environ.get("SHORT_HARDENING_DEGRADE_WIN_RATE", 0.48))
-SHORT_HARDENING_BLOCK_WIN_RATE = float(os.environ.get("SHORT_HARDENING_BLOCK_WIN_RATE", 0.30))
-SHORT_HARDENING_BLOCK_NET_PNL = float(os.environ.get("SHORT_HARDENING_BLOCK_NET_PNL", -25.0))
-SHORT_HARDENING_CONFIDENCE_MULTIPLIER = float(
-    os.environ.get("SHORT_HARDENING_CONFIDENCE_MULTIPLIER", 0.80)
-)
-SHORT_HARDENING_SIZE_MULTIPLIER = float(os.environ.get("SHORT_HARDENING_SIZE_MULTIPLIER", 0.50))
-SHORT_HARDENING_BLOCK_OVERRIDE_ENABLED = os.environ.get(
-    "SHORT_HARDENING_BLOCK_OVERRIDE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE = float(
-    os.environ.get("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE", 0.70)
-)
-SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE = float(
-    os.environ.get("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE", 0.60)
-)
-SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER = float(
-    os.environ.get("SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER", 0.35)
-)
-SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED = os.environ.get(
-    "SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM = float(
-    os.environ.get("SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM", 0.003)
-)
-SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER = float(
-    os.environ.get("SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER", 0.25)
-)
-SHORT_HARDENING_SOURCE_GUARD_ENABLED = os.environ.get(
-    "SHORT_HARDENING_SOURCE_GUARD_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES = int(
-    os.environ.get("SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES", 3)
-)
-SHORT_HARDENING_SOURCE_BLOCK_NET_PNL = float(
-    os.environ.get("SHORT_HARDENING_SOURCE_BLOCK_NET_PNL", -0.25)
-)
-SHORT_HARDENING_COIN_GUARD_ENABLED = os.environ.get(
-    "SHORT_HARDENING_COIN_GUARD_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SHORT_HARDENING_COIN_MIN_CLOSED_TRADES = int(
-    os.environ.get("SHORT_HARDENING_COIN_MIN_CLOSED_TRADES", 4)
-)
-SHORT_HARDENING_COIN_BLOCK_NET_PNL = float(
-    os.environ.get("SHORT_HARDENING_COIN_BLOCK_NET_PNL", -0.25)
 )
 FIREWALL_COIN_COOLDOWN_SECONDS = int(os.environ.get("FIREWALL_COIN_COOLDOWN_SECONDS", 180))
 FIREWALL_SAME_SIDE_COOLDOWN_SECONDS = int(
@@ -1696,36 +987,16 @@ FIREWALL_AVERAGING_MAX_LOSS_ROE_PCT = float(
 FIREWALL_ENTRY_LOCATION_FILTER_ENABLED = os.environ.get(
     "FIREWALL_ENTRY_LOCATION_FILTER_ENABLED", "true"
 ).lower() in ("true", "1", "yes")
-FIREWALL_ENTRY_MAX_ATR_EXTENSION = float(
-    os.environ.get("FIREWALL_ENTRY_MAX_ATR_EXTENSION", 1.8)
-)
+# No short further than this below the average of the last 20 hours (docs/entry-rules.md).
 FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT = float(
     os.environ.get("FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.035)
-)
-FIREWALL_SIDE_IMBALANCE_GUARD_ENABLED = _safe_env_bool(
-    "FIREWALL_SIDE_IMBALANCE_GUARD_ENABLED", True
-)
-FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES = int(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES", 60)
-)
-FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES = int(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES", 12)
-)
-FIREWALL_SIDE_IMBALANCE_MAX_SHARE = float(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_MAX_SHARE", 0.80)
-)
-FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP = float(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP", 0.15)
-)
-FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER = float(
-    os.environ.get("FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER", 0.50)
 )
 
 # Regime-flip exit on live positions (DEFAULT OFF).
 # ────────────────────────────────────────────────────────────────
-# Closes a live position via reduce-only market order when the bot's
-# regime detector AND forecaster both flip against the position's
-# direction with high confidence for a sustained number of cycles.
+# Closes a live position via reduce-only market order when the coin's
+# own market phase flips against the position's direction with high
+# confidence for a sustained number of cycles.
 # In addition to (not a replacement for) the SL/TP brackets already
 # placed at entry.  When OFF: no positions are closed by this code
 # path; existing SL/TP behavior is byte-identical to before.
@@ -1734,8 +1005,7 @@ FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER = float(
 #   1. min hold time (anti-whipsaw on fresh entries)
 #   2. coin's regime is opposite to position side
 #   3. coin's regime confidence >= REGIME_FLIP_EXIT_MIN_CONFIDENCE
-#   4. forecaster signal points against position (optional, default ON)
-#   5. against-direction has persisted >= MIN_CONSECUTIVE_CYCLES
+#   4. against-direction has persisted >= MIN_CONSECUTIVE_CYCLES
 #
 # When DRY_RUN=true (default), the module logs what it WOULD close
 # but never sends the order -- safe to enable for observation.
@@ -1753,12 +1023,6 @@ REGIME_FLIP_EXIT_MIN_CONSECUTIVE_CYCLES = int(
 )
 REGIME_FLIP_EXIT_MIN_HOLD_SECONDS = int(
     os.environ.get("REGIME_FLIP_EXIT_MIN_HOLD_SECONDS", 300)
-)
-REGIME_FLIP_EXIT_REQUIRE_FORECASTER_AGREE = _safe_env_bool(
-    "REGIME_FLIP_EXIT_REQUIRE_FORECASTER_AGREE", True,
-)
-REGIME_FLIP_EXIT_FORECASTER_MIN_SIGNAL = _safe_env_float(
-    "REGIME_FLIP_EXIT_FORECASTER_MIN_SIGNAL", 0.20, lo=0.0, hi=1.0,
 )
 
 # Break-even stop policy (DEFAULT OFF).
@@ -1853,163 +1117,32 @@ TRAILING_STOP_MIN_STEP_PCT = _safe_env_float(
     "TRAILING_STOP_MIN_STEP_PCT", 0.002, lo=0.0, hi=0.05,
 )
 
-# Cross-asset momentum override: when core majors break out together, block
-# countertrend entries and pause mean-reversion-style fades. Auto-closing
-# countertrend live positions is available but off by default.
-GLOBAL_MOMENTUM_OVERRIDE_ENABLED = _safe_env_bool(
-    "GLOBAL_MOMENTUM_OVERRIDE_ENABLED", True
-)
-GLOBAL_MOMENTUM_CORE_COINS = _parse_coin_list(
-    os.environ.get("GLOBAL_MOMENTUM_CORE_COINS", "BTC,ETH,SOL")
-)
-GLOBAL_MOMENTUM_MIN_AGREEING_COINS = int(
-    os.environ.get("GLOBAL_MOMENTUM_MIN_AGREEING_COINS", 2)
-)
-GLOBAL_MOMENTUM_MIN_CONFIDENCE = float(
-    os.environ.get("GLOBAL_MOMENTUM_MIN_CONFIDENCE", 0.58)
-)
-GLOBAL_MOMENTUM_MIN_MOMENTUM = float(
-    os.environ.get("GLOBAL_MOMENTUM_MIN_MOMENTUM", 0.006)
-)
-GLOBAL_MOMENTUM_MIN_VOLUME_RATIO = float(
-    os.environ.get("GLOBAL_MOMENTUM_MIN_VOLUME_RATIO", 0.75)
-)
-GLOBAL_MOMENTUM_CLOSE_COUNTERTREND = _safe_env_bool(
-    "GLOBAL_MOMENTUM_CLOSE_COUNTERTREND", False
-)
-BTC_MARKET_LEADER_GUARD_ENABLED = _safe_env_bool(
-    "BTC_MARKET_LEADER_GUARD_ENABLED", True
-)
-BTC_MARKET_LEADER_COIN = os.environ.get("BTC_MARKET_LEADER_COIN", "BTC").strip().upper() or "BTC"
-BTC_MARKET_LEADER_MIN_CONFIDENCE = float(
-    os.environ.get("BTC_MARKET_LEADER_MIN_CONFIDENCE", GLOBAL_MOMENTUM_MIN_CONFIDENCE)
-)
-BTC_MARKET_LEADER_MIN_MOMENTUM = float(
-    os.environ.get("BTC_MARKET_LEADER_MIN_MOMENTUM", 0.003)
-)
-BTC_MARKET_LEADER_MIN_VOLUME_RATIO = float(
-    os.environ.get("BTC_MARKET_LEADER_MIN_VOLUME_RATIO", GLOBAL_MOMENTUM_MIN_VOLUME_RATIO)
-)
-
-# Directional market-side guard: blocks/de-risks entries fighting a strong
-# current market read. This closes the old asymmetry where short-side history
-# hardening could make shorts harder than longs during bearish BTC momentum.
+# Market-side guard: no entry against a clear trend of the coin itself, except longs after a steep fall
+# (docs/entry-rules.md has the measurements).
 FIREWALL_MARKET_SIDE_GUARD_ENABLED = _safe_env_bool(
     "FIREWALL_MARKET_SIDE_GUARD_ENABLED", True
 )
 FIREWALL_MARKET_SIDE_GUARD_MIN_CONFIDENCE = float(
     os.environ.get("FIREWALL_MARKET_SIDE_GUARD_MIN_CONFIDENCE", 0.60)
 )
-# Market-read inputs for the market-side guard.  Without these a lone
-# regime label (e.g. trending_down @74%) silently vetoes a high-conviction
-# counter-regime entry -- the "BULLISH options flow shown but LONG blocked,
-# only SHORTs persist" bug.  Letting strong fresh options-flow conviction
-# (and the down-weighted synthetic forecaster) count as market-read
-# candidates lets independent bullish/bearish confluence satisfy the guard
-# instead of being unilaterally overridden.  A hard crash/panic carve-out
-# below still refuses to let one options print buy into a confirmed crash.
+# A clear lean of options traders lets their own signal go against that trend.
 FIREWALL_MARKET_READ_USES_OPTIONS_FLOW = _safe_env_bool(
     "FIREWALL_MARKET_READ_USES_OPTIONS_FLOW", True
 )
-# Minimum options-flow conviction (0-1) before it counts as a market read.
 FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION = float(
     os.environ.get("FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION", 0.70)
 )
-# If an opposite-side crash/panic regime read is at/above this confidence,
-# options flow may NOT grant alignment (never buy a confirmed crash on one
-# print).  Options flow can still override a *moderate* trending_down.
-FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF = float(
-    os.environ.get("FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF", 0.85)
-)
-# Synthetic warm-start forecaster is no longer discarded outright; it
-# contributes at this confidence weight (0 = ignore, 1 = full weight).
-# Default 0.5 keeps it able to *align* but not single-handedly *block*.
-FIREWALL_FORECASTER_SYNTHETIC_WEIGHT = float(
-    os.environ.get("FIREWALL_FORECASTER_SYNTHETIC_WEIGHT", 0.5)
-)
 
-# Per-source capital allocator / throttling.
-SOURCE_POLICY_ENABLED = os.environ.get(
-    "SOURCE_POLICY_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-SOURCE_POLICY_MIN_CLOSED_TRADES = int(
-    os.environ.get("SOURCE_POLICY_MIN_CLOSED_TRADES", 3)
-)
-SOURCE_POLICY_KEEP_TOP_N = int(os.environ.get("SOURCE_POLICY_KEEP_TOP_N", 5))
-SOURCE_POLICY_PAUSE_WEIGHT = float(
-    os.environ.get("SOURCE_POLICY_PAUSE_WEIGHT", 0.12)
-)
-SOURCE_POLICY_DEGRADE_WEIGHT = float(
-    os.environ.get("SOURCE_POLICY_DEGRADE_WEIGHT", 0.32)
-)
-SOURCE_POLICY_WARMUP_MAX_SIGNALS_PER_DAY = int(
-    os.environ.get("SOURCE_POLICY_WARMUP_MAX_SIGNALS_PER_DAY", 4)
-)
-SOURCE_POLICY_DEGRADED_MAX_SIGNALS_PER_DAY = int(
-    os.environ.get("SOURCE_POLICY_DEGRADED_MAX_SIGNALS_PER_DAY", 1)
-)
-# Options-flow per-day cap graduation. Warmup/degraded fixed caps
-# throttle an options_flow directional source to ~1 signal/day until
-# it has a track record (prod 6h scan: 23 of 93 decisions rejected on
-# this cap). Once a source whose key starts with ``options_flow`` has
-# produced MORE THAN OPTIONS_FLOW_CAP_MIN_TRADES closed trades, its
-# per-day cap is lifted to OPTIONS_FLOW_GRADUATED_CAP. Never overrides
-# a paused/blocked source (hard safety stop stays hard).
-OPTIONS_FLOW_CAP_GRADUATION_ENABLED = os.environ.get(
-    "OPTIONS_FLOW_CAP_GRADUATION_ENABLED", "true"
-).lower() in ("true", "1", "yes")
-OPTIONS_FLOW_CAP_MIN_TRADES = int(
-    os.environ.get("OPTIONS_FLOW_CAP_MIN_TRADES", 3)
-)
-OPTIONS_FLOW_GRADUATED_CAP = int(
-    os.environ.get("OPTIONS_FLOW_GRADUATED_CAP", 4)
-)
-# Regime-aware LLM exhaustion guard. The exhaustion-trap block (no
-# shorting RSI<22 / no longing RSI>78) protects against reversal in
-# ranging/volatile/contra-regime contexts, but in a CONFIRMED strong
-# trend it inverts -- shorting RSI<22 while regime==TRENDING_DOWN is
-# trend continuation, the highest-conviction setup. A blanket hard
-# block there deadlocks the core strategy (observed: LLM pass_rate 4%,
-# 0 orders while the bot wanted to short a trending_down market). When
-# enabled, trend-aligned signals are de-risked (confidence *=
-# LLM_EXHAUSTION_TREND_ALIGNED_CONF_MULT) instead of hard-blocked;
-# non-aligned contexts keep the hard block.
-LLM_EXHAUSTION_REGIME_AWARE = os.environ.get(
-    "LLM_EXHAUSTION_REGIME_AWARE", "true"
-).lower() in ("true", "1", "yes")
-LLM_EXHAUSTION_TREND_ALIGNED_CONF_MULT = _safe_env_float(
-    "LLM_EXHAUSTION_TREND_ALIGNED_CONF_MULT", 0.85, lo=0.1, hi=1.0
-)
-SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER = float(
-    os.environ.get("SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER", 0.75)
-)
-SOURCE_POLICY_DEGRADED_SIZE_MULTIPLIER = float(
-    os.environ.get("SOURCE_POLICY_DEGRADED_SIZE_MULTIPLIER", 0.60)
-)
-SOURCE_POLICY_WARMUP_MIN_CONFIDENCE = float(
-    os.environ.get("SOURCE_POLICY_WARMUP_MIN_CONFIDENCE", 0.45)
-)
-SOURCE_POLICY_DEGRADED_MIN_CONFIDENCE = float(
-    os.environ.get("SOURCE_POLICY_DEGRADED_MIN_CONFIDENCE", 0.55)
-)
-SOURCE_POLICY_DYNAMIC_CAPS_ENABLED = _safe_env_bool(
-    "SOURCE_POLICY_DYNAMIC_CAPS_ENABLED", True,
-)
-SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY = _safe_env_int(
-    "SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY", 3, lo=0, hi=100_000,
-)
-SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY = _safe_env_int(
-    "SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY", 8, lo=0, hi=100_000,
-)
-SOURCE_POLICY_STRONG_MIN_CLOSED_TRADES = _safe_env_int(
-    "SOURCE_POLICY_STRONG_MIN_CLOSED_TRADES", 12, lo=1, hi=100_000,
-)
-SOURCE_POLICY_STRONG_WIN_RATE = _safe_env_float(
-    "SOURCE_POLICY_STRONG_WIN_RATE", 0.55, lo=0.0, hi=1.0,
-)
-SOURCE_POLICY_STRONG_RECENT_PNL_FLOOR = _safe_env_float(
-    "SOURCE_POLICY_STRONG_RECENT_PNL_FLOOR", 0.0, lo=-1_000_000.0, hi=1_000_000.0,
-)
+# One rule for what a source's past trades say about its next ones (docs/entry-rules.md): a source is judged by the
+# money its finished trades made, not by how often it won, and only once there are enough of them to tell.
+SOURCE_POLICY_ENABLED = _safe_env_bool("SOURCE_POLICY_ENABLED", True)
+# Until this many trades have finished, a source is new: smaller trades, and fewer of them a day.
+SOURCE_POLICY_JUDGE_AFTER_TRADES = _safe_env_int("SOURCE_POLICY_JUDGE_AFTER_TRADES", 30, lo=5, hi=200)
+# How many standard errors the average result must lie below zero before a loss is no bad luck any more.
+SOURCE_POLICY_LOSING_T = _safe_env_float("SOURCE_POLICY_LOSING_T", 2.0, lo=0.0, hi=10.0)
+SOURCE_POLICY_NEW_MAX_TRADES_PER_DAY = _safe_env_int("SOURCE_POLICY_NEW_MAX_TRADES_PER_DAY", 4, lo=0, hi=100_000)
+SOURCE_POLICY_MAX_TRADES_PER_DAY = _safe_env_int("SOURCE_POLICY_MAX_TRADES_PER_DAY", 8, lo=0, hi=100_000)
+SOURCE_POLICY_NEW_SIZE_MULTIPLIER = _safe_env_float("SOURCE_POLICY_NEW_SIZE_MULTIPLIER", 0.75, lo=0.05, hi=1.0)
 
 # Runtime readiness / incident monitoring.
 READINESS_STALE_SECONDS = int(os.environ.get("READINESS_STALE_SECONDS", 600))
@@ -2021,76 +1154,26 @@ READINESS_ALERT_COOLDOWN_S = int(
     os.environ.get("READINESS_ALERT_COOLDOWN_S", 900)
 )
 
-# ─── Decision-engine signal sources (arena/polymarket/options_flow) ───
-# These three subsystems all log activity but were producing zero signals in
-# the May logs because their thresholds were tuned for steady-state, not
-# bootstrap. Defaults below are looser than before but still real filters.
+# ─── Options trades that count as a bet ────────────────────────
+# What it must cost in dollars, and its share of the contracts that are open.
 OPTIONS_FLOW_MIN_NOTIONAL = int(
     os.environ.get("OPTIONS_FLOW_MIN_NOTIONAL", 10_000)
 )
 OPTIONS_FLOW_MIN_VOL_OI_RATIO = float(
     os.environ.get("OPTIONS_FLOW_MIN_VOL_OI_RATIO", 0.08)
 )
-OPTIONS_FLOW_MIN_CONVICTION_PCT = float(
-    os.environ.get("OPTIONS_FLOW_MIN_CONVICTION_PCT", 30.0)
-)
-ARENA_CHAMPION_MIN_FITNESS = float(
-    os.environ.get("ARENA_CHAMPION_MIN_FITNESS", 0.10)
-)
-ARENA_CHAMPION_MIN_TRADES = int(
-    os.environ.get("ARENA_CHAMPION_MIN_TRADES", 3)
-)
-ARENA_CHAMPION_MIN_WIN_RATE = float(
-    os.environ.get("ARENA_CHAMPION_MIN_WIN_RATE", 0.45)
-)
-POLYMARKET_MIN_VOLUME_THRESHOLD = int(
-    os.environ.get("POLYMARKET_MIN_VOLUME_THRESHOLD", 5_000)
-)
-POLYMARKET_MIN_LIQUIDITY_THRESHOLD = int(
-    os.environ.get("POLYMARKET_MIN_LIQUIDITY_THRESHOLD", 500)
-)
-
-# ─── Cross-Venue Hedger ────────────────────────────────────────
-# Default hedge venue is Kraken Futures (futures.kraken.com). Binance/Bybit
-# code paths exist but live execution is NOT implemented for those — leave
-# disabled. dry_run defaults to True; flip to False only after credentials
-# are set and you've reviewed at least one [DRY-RUN] log cycle.
-HEDGER_DRY_RUN = os.environ.get(
-    "HEDGER_DRY_RUN", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-HEDGER_HEDGE_RATIO = float(os.environ.get("HEDGER_HEDGE_RATIO", 0.5))
-HEDGER_CRASH_CONFIDENCE = float(os.environ.get("HEDGER_CRASH_CONFIDENCE", 0.5))
-HEDGER_KRAKEN_ENABLED = os.environ.get(
-    "HEDGER_KRAKEN_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-HEDGER_BINANCE_ENABLED = os.environ.get(
-    "HEDGER_BINANCE_ENABLED", "false"
-).strip().lower() in ("1", "true", "yes", "on")
-HEDGER_BYBIT_ENABLED = os.environ.get(
-    "HEDGER_BYBIT_ENABLED", "false"
-).strip().lower() in ("1", "true", "yes", "on")
-HEDGER_KRAKEN_SYMBOL_TEMPLATE = os.environ.get(
-    "HEDGER_KRAKEN_SYMBOL_TEMPLATE", "PF_{COIN}USD"
-)
-HEDGER_KRAKEN_ORDER_TYPE = os.environ.get("HEDGER_KRAKEN_ORDER_TYPE", "mkt")
-HEDGER_RATE_LIMIT_MS = int(os.environ.get("HEDGER_RATE_LIMIT_MS", 100))
 
 # ─── Scheduling ────────────────────────────────────────────────
 # 3-tier scheduling:
 #   Tier 1 — Fast cycle:   position checks, SL/TP, copy-trade scan
-#   Tier 2 — Trading cycle: regime detection, scoring, paper trading, arena
+#   Tier 2 — Trading cycle: regime detection, scoring, paper trading
 #   Tier 3 — Discovery:     leaderboard scan, bot detection, strategy ID
 FAST_CYCLE_INTERVAL = 60           # 1 minute — position management
 TRADING_CYCLE_INTERVAL = int(os.environ.get("TRADING_CYCLE_INTERVAL", 900))   # 15 minutes — regime + trading (was 5 min, too frequent)
 DISCOVERY_CYCLE_INTERVAL = int(os.environ.get("DISCOVERY_CYCLE_INTERVAL", 86400))  # 24 hours — leaderboard scan
-# Env-overridable so you can change on Railway without redeploying code:
+# Can be changed without new code:
 #   TRADING_CYCLE_INTERVAL=180  → trade every 3 min (high vol)
 #   DISCOVERY_CYCLE_INTERVAL=43200  → discover every 12h
-
-# Legacy (kept for backward compat, not used by new scheduler)
-MAIN_LOOP_INTERVAL = 300
-RESEARCH_CYCLE_INTERVAL = TRADING_CYCLE_INTERVAL
-SCORING_INTERVAL = 86400
 
 # ─── Multi-Exchange Scanner ────────────────────────────────────
 # Enable/disable secondary venues (Hyperliquid is always primary)
@@ -2123,231 +1206,26 @@ LIGHTER_MAX_SLIPPAGE_BPS = _safe_env_float("LIGHTER_MAX_SLIPPAGE_BPS", 20.0, lo=
 LIGHTER_SIZE_DECIMALS_DEFAULT = _safe_env_int("LIGHTER_SIZE_DECIMALS_DEFAULT", 4, lo=0, hi=18)
 LIGHTER_PRICE_DECIMALS_DEFAULT = _safe_env_int("LIGHTER_PRICE_DECIMALS_DEFAULT", 2, lo=0, hi=18)
 
-# ─── Predictive Regime Forecaster ──────────────────────────────
-ENABLE_PREDICTIVE_FORECASTER = os.environ.get("ENABLE_PREDICTIVE_FORECASTER", "true").lower() in ("true", "1", "yes")
-FORECASTER_CRASH_THRESHOLD = float(os.environ.get("FORECASTER_CRASH_THRESHOLD", -0.15))
-ARKHAM_API_KEY = os.environ.get("ARKHAM_API_KEY")  # Optional: platform.arkhamintelligence.com
-
-# Arena champion bootstrap controls.
-ARENA_CHAMPION_MIN_FITNESS = float(os.environ.get("ARENA_CHAMPION_MIN_FITNESS", 0.15))
-ARENA_CHAMPION_MIN_TRADES = int(os.environ.get("ARENA_CHAMPION_MIN_TRADES", 5))
-ARENA_CHAMPION_MIN_WIN_RATE = float(os.environ.get("ARENA_CHAMPION_MIN_WIN_RATE", 0.45))
-ARENA_COIN_UNIVERSE = _parse_coin_list(
-    os.environ.get("ARENA_COIN_UNIVERSE", "").strip() or FEATURE_STORE_COINS
-)
-if not ARENA_COIN_UNIVERSE:
-    ARENA_COIN_UNIVERSE = ["BTC", "ETH", "SOL"]
-ARENA_MAX_COINS = int(os.environ.get("ARENA_MAX_COINS", 3))
-ARENA_INTERVAL = os.environ.get("ARENA_INTERVAL", "1h").strip() or "1h"
-ARENA_LOOKBACK_HOURS = int(os.environ.get("ARENA_LOOKBACK_HOURS", 720))
-ARENA_REQUIRE_CONTRARIAN_VALIDATION = _safe_env_bool(
-    "ARENA_REQUIRE_CONTRARIAN_VALIDATION", True
-)
-ARENA_HIGH_CONFIDENCE_THRESHOLD = float(
-    os.environ.get("ARENA_HIGH_CONFIDENCE_THRESHOLD", 0.80)
-)
-ARENA_UNVALIDATED_CONFIDENCE_CAP = float(
-    os.environ.get("ARENA_UNVALIDATED_CONFIDENCE_CAP", 0.74)
-)
-# Total virtual capital allocated across all Alpha Arena agents. Per-agent share
-# is TOTAL / N_active. Default matches the paper trader starting balance so the
-# Arena scoreboard stays consistent with paper equity instead of inflating to
-# $90K against a $10K paper account.
-ARENA_TOTAL_POOL_USD = _safe_env_float(
-    "ARENA_TOTAL_POOL_USD", 10_000.0, lo=10.0, hi=10_000_000.0
-)
-
 # Options-flow conviction gate (0-100).
 OPTIONS_FLOW_MIN_CONVICTION_PCT = float(
     os.environ.get("OPTIONS_FLOW_MIN_CONVICTION_PCT", 30.0)
 )
 
-# ─── XGBoost Forecaster (optional ML upgrade) ─────────────────
-ENABLE_XGBOOST_FORECASTER = os.environ.get("ENABLE_XGBOOST_FORECASTER", "true").lower() in ("true", "1", "yes")
-XGBOOST_MODEL_PATH = "models/regime_xgboost.json"
-XGBOOST_CRASH_THRESHOLD = float(os.environ.get("XGBOOST_CRASH_THRESHOLD", -0.18))
-XGBOOST_MIN_CONFIDENCE = float(os.environ.get("XGBOOST_MIN_CONFIDENCE", 0.52))
-XGBOOST_RETRAIN_INTERVAL = int(os.environ.get("XGBOOST_RETRAIN_INTERVAL", 86400))  # 24h walk-forward
-XGBOOST_SYNTHETIC_MAX_CONFIDENCE = _safe_env_float(
-    "XGB_SYNTHETIC_MAX_CONFIDENCE", 0.45, lo=0.0, hi=0.60,
-)
-# Forward-return labeler: turns past predictions into observed training labels
-# by inspecting price moves over a forward window. Without this, the model
-# only ever sees synthetic warm-start data (source=synthetic in logs).
-XGBOOST_LABELER_ENABLED = os.environ.get(
-    "XGBOOST_LABELER_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-XGBOOST_LABELER_FORWARD_MINUTES = int(
-    os.environ.get("XGBOOST_LABELER_FORWARD_MINUTES", 60)
-)
-# Forward % move thresholds. Tighter than typical signal thresholds because
-# regime labels are about market state, not trade direction.
-XGBOOST_LABELER_CRASH_PCT = float(
-    os.environ.get("XGBOOST_LABELER_CRASH_PCT", -0.015)  # -1.5%
-)
-XGBOOST_LABELER_BULLISH_PCT = float(
-    os.environ.get("XGBOOST_LABELER_BULLISH_PCT", 0.015)  # +1.5%
-)
-# Class-balanced training: even with vol-relative labels, prod regime data is
-# ~84% neutral / 8% crash / 8% bullish, so an unweighted XGBoost minimises
-# logloss by predicting neutral for almost everything (signal=0.000).  When
-# enabled, train() applies inverse-frequency sample weights so the model
-# actually learns the minority crash/bullish regimes.  Default ON.
-XGBOOST_CLASS_BALANCED = os.environ.get(
-    "XGBOOST_CLASS_BALANCED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-# ── Volatility-relative labeling ────────────────────────────────────────
-# A fixed ±1.5%/60min bar is ~2-3 sigma for BTC, so in practice it labeled
-# ~100% of forward windows "neutral" -> single-class data -> the XGBoost
-# regime model could never train (it fell back to the weighted-signal
-# forecaster permanently).  Volatility-relative mode classifies crash/bullish
-# by how large the forward return is *relative to the coin's own realized
-# volatility* (>= VOL_K forward-sigmas) rather than a fixed percentage, which
-# yields a balanced 3-class label set across coins and vol regimes.
-# Default ON; set XGBOOST_LABELER_VOL_RELATIVE=false to restore fixed-% bars.
-XGBOOST_LABELER_VOL_RELATIVE = os.environ.get(
-    "XGBOOST_LABELER_VOL_RELATIVE", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-# Crash/bullish trigger at >= VOL_K * forward-sigma (1.0 ~= a 1-sigma move).
-XGBOOST_LABELER_VOL_K = float(
-    os.environ.get("XGBOOST_LABELER_VOL_K", 1.0)
-)
-# Absolute floor (fraction): a move below this is always neutral, so sub-fee
-# noise in dead-flat windows is never labeled directional even at 1+ sigma.
-XGBOOST_LABELER_MIN_ABS_MOVE = float(
-    os.environ.get("XGBOOST_LABELER_MIN_ABS_MOVE", 0.001)  # 0.1%
-)
-XGBOOST_LABELER_BATCH_SIZE = int(
-    os.environ.get("XGBOOST_LABELER_BATCH_SIZE", 200)
-)
-# Minimum age of a prediction before we'll label it (lets the forward window
-# fully mature; should be >= forward_minutes).
-XGBOOST_LABELER_MIN_AGE_MINUTES = int(
-    os.environ.get("XGBOOST_LABELER_MIN_AGE_MINUTES", 65)
-)
-# Maximum age of a prediction we'll still TRY to label.  Hyperliquid retains
-# only ~3.5 days of 1m candles, so older predictions can never get a forward
-# return -- their candles are gone.  A prod audit found 13.6k such rows (back
-# to April) sitting as label_source='predicted', and the DESC scan burned its
-# whole 500-row batch on them every cycle (no_data~500, labeled~0).  Rows older
-# than this are excluded from the scan and marked 'expired' so the labeler
-# works only the window where candles still exist.  72h leaves margin under the
-# ~83h (5000x1m) cap.  Set 0 to disable the bound (legacy behavior).
-XGBOOST_LABELER_MAX_AGE_HOURS = float(
-    os.environ.get("XGBOOST_LABELER_MAX_AGE_HOURS", 72)
-)
-
-# ── Multi-coin regime warm-up ───────────────────────────────────────────
-# The two periodic predict_regime() calls in the trading cycle use BTC as a
-# market-regime proxy, so regime_history accumulated BTC-only rows (~9/day
-# after the May freeze).  That starved the XGBoost trainer of coin diversity
-# even after vol-relative labeling unblocked the class balance.  This warm-up
-# periodically stores predictions for a few extra coins purely to feed the
-# labeler/trainer -- it does NOT drive any trade decision (those still use the
-# per-signal predict_regime(signal.coin) path).  Default ON; fully tunable.
-XGBOOST_REGIME_WARMUP_ENABLED = os.environ.get(
-    "XGBOOST_REGIME_WARMUP_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-# Run the warm-up every Nth reporting cycle (cycles are ~3min, so 5 ~= 15min).
-# Cycle-count based (not wall-clock) so it adds no datetime/time calls.
-XGBOOST_REGIME_WARMUP_EVERY_N_CYCLES = int(
-    os.environ.get("XGBOOST_REGIME_WARMUP_EVERY_N_CYCLES", 5)
-)
-# Comma-separated coin list; empty => fall back to ARENA_COIN_UNIVERSE.
-XGBOOST_REGIME_WARMUP_COINS = os.environ.get("XGBOOST_REGIME_WARMUP_COINS", "")
-# Hard cap so a fat env list can't blow up per-cycle external API calls.
-XGBOOST_REGIME_WARMUP_MAX_COINS = int(
-    os.environ.get("XGBOOST_REGIME_WARMUP_MAX_COINS", 5)
-)
-
-# --- Feature Store Alpha Pipeline (Phase B) ---
-ENABLE_ALPHA_PIPELINE = os.environ.get("ENABLE_ALPHA_PIPELINE", "true").lower() in ("true", "1", "yes")
-ALPHA_TIMEFRAME = os.environ.get("ALPHA_TIMEFRAME", "1h")
-ALPHA_LOOKBACK_DAYS = int(os.environ.get("ALPHA_LOOKBACK_DAYS", 120))
-ALPHA_MIN_TRAINING_SAMPLES = int(os.environ.get("ALPHA_MIN_TRAINING_SAMPLES", 250))
-ALPHA_RETRAIN_INTERVAL = int(os.environ.get("ALPHA_RETRAIN_INTERVAL", 21600))
-ALPHA_WALK_FORWARD_SPLITS = int(os.environ.get("ALPHA_WALK_FORWARD_SPLITS", 5))
-ALPHA_LABEL_MIN_ABS_RETURN = float(os.environ.get("ALPHA_LABEL_MIN_ABS_RETURN", 0.0005))
-ALPHA_SIGNAL_MIN_CONFIDENCE = float(os.environ.get("ALPHA_SIGNAL_MIN_CONFIDENCE", 0.58))
-ALPHA_MIN_SIGNIFICANT_TRADES = int(os.environ.get("ALPHA_MIN_SIGNIFICANT_TRADES", 60))
-ALPHA_MIN_SIGNIFICANCE_PVALUE = float(os.environ.get("ALPHA_MIN_SIGNIFICANCE_PVALUE", 0.10))
-ALPHA_MAX_PREDICTION_COINS = int(os.environ.get("ALPHA_MAX_PREDICTION_COINS", 12))
-ALPHA_CACHE_TTL = int(os.environ.get("ALPHA_CACHE_TTL", 180))
-ALPHA_MODEL_DIR = os.environ.get("ALPHA_MODEL_DIR", "models/alpha_direction")
-
-# ─── LSTM Alpha Agent ────────────────────────────────────────
-ENABLE_LSTM_AGENT = os.environ.get("ENABLE_LSTM_AGENT", "true").lower() in ("true", "1", "yes")
-LSTM_SEQUENCE_LENGTH = int(os.environ.get("LSTM_SEQUENCE_LENGTH", 30))
-LSTM_HIDDEN_SIZE = int(os.environ.get("LSTM_HIDDEN_SIZE", 64))
-LSTM_RETRAIN_INTERVAL = int(os.environ.get("LSTM_RETRAIN_INTERVAL", 21600))  # 6 hours
-LSTM_MODEL_DIR = os.environ.get("LSTM_MODEL_DIR", "models/lstm_direction")
-
-# ─── RL Position Sizer ──────────────────────────────────────
-ENABLE_RL_SIZER = os.environ.get("ENABLE_RL_SIZER", "true").lower() in ("true", "1", "yes")
-RL_SIZER_APPLY_TO_ORDERS = _safe_env_bool("RL_SIZER_APPLY_TO_ORDERS", False)
-RL_SIZER_RETRAIN_INTERVAL = int(os.environ.get("RL_SIZER_RETRAIN_INTERVAL", 43200))  # 12 hours
-RL_SIZER_TRAINING_EPISODES = int(os.environ.get("RL_SIZER_TRAINING_EPISODES", 500))
-RL_SIZER_MODEL_DIR = os.environ.get("RL_SIZER_MODEL_DIR", "models/rl_sizer")
-# Minimum closed-trade count required before the RL sizer trains. Lowered
-# from 100 to 50 so the model bootstraps faster; shadow trades are added to
-# the dataset (see RL_SIZER_USE_SHADOW_DATA) to widen the sample.
-RL_SIZER_MIN_TRAINING_TRADES = int(os.environ.get("RL_SIZER_MIN_TRAINING_TRADES", 50))
-# When true, shadow_tracker pnl_pct values are concatenated with Kelly's
-# realized returns at training time. This lets the sizer learn from signals
-# the firewall blocked, expanding the dataset without taking risk.
-RL_SIZER_USE_SHADOW_DATA = os.environ.get(
-    "RL_SIZER_USE_SHADOW_DATA", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-RL_SIZER_SHADOW_LOOKBACK_DAYS = int(
-    os.environ.get("RL_SIZER_SHADOW_LOOKBACK_DAYS", 90)
-)
-
 # ─── Kelly Sizing ─────────────────────────────────────────────
 # Multiplier: 1.0=full, 0.5=half, 0.25=quarter (recommended for crypto)
 KELLY_MULTIPLIER = float(os.environ.get("KELLY_MULTIPLIER", 0.25))
-KELLY_VOL_ADJUSTED = os.environ.get("KELLY_VOL_ADJUSTED", "true").lower() in ("true", "1", "yes")
 
 # ─── Funding Rate Risk ────────────────────────────────────────
 FUNDING_RISK_ENABLED = os.environ.get("FUNDING_RISK_ENABLED", "true").lower() in ("true", "1", "yes")
 FUNDING_NEGATIVE_THRESHOLD = float(os.environ.get("FUNDING_NEGATIVE_THRESHOLD", -0.001))
 FUNDING_POSITIVE_THRESHOLD = float(os.environ.get("FUNDING_POSITIVE_THRESHOLD", 0.003))
 
-# ─── Polymarket Integration ──────────────────────────────────
-POLYMARKET_ENABLED = os.environ.get("POLYMARKET_ENABLED", "true").lower() in ("true", "1", "yes")
-POLYMARKET_SCAN_INTERVAL = int(os.environ.get("POLYMARKET_SCAN_INTERVAL", 180))  # 3 minutes
-POLYMARKET_MIN_VOLUME = float(os.environ.get("POLYMARKET_MIN_VOLUME", 5000))    # $5k min volume
-POLYMARKET_MIN_LIQUIDITY = float(
-    os.environ.get("POLYMARKET_MIN_LIQUIDITY", 500)
-)  # $500 min liquidity
-POLYMARKET_MAX_MARKETS_PER_SCAN = int(
-    os.environ.get("POLYMARKET_MAX_MARKETS_PER_SCAN", 100)
-)
-POLYMARKET_TRADE_BACKFILL_SOURCE = str(
-    os.environ.get("POLYMARKET_TRADE_BACKFILL_SOURCE", "data_api") or "data_api"
-).strip().lower()
-if POLYMARKET_TRADE_BACKFILL_SOURCE not in {"data_api", "clob"}:
-    POLYMARKET_TRADE_BACKFILL_SOURCE = "data_api"
-POLYMARKET_TRADE_BACKFILL_TAKER_ONLY = os.environ.get(
-    "POLYMARKET_TRADE_BACKFILL_TAKER_ONLY", "false"
-).lower() in ("true", "1", "yes")
-POLYMARKET_TRADE_BACKFILL_LIMIT_PER_MARKET = int(
-    os.environ.get("POLYMARKET_TRADE_BACKFILL_LIMIT_PER_MARKET", 200)
-)
-
 # ─── Options Flow Integration ───────────────────────────────
 OPTIONS_FLOW_ENABLED = os.environ.get("OPTIONS_FLOW_ENABLED", "true").lower() in ("true", "1", "yes")
 OPTIONS_FLOW_SCAN_INTERVAL = int(os.environ.get("OPTIONS_FLOW_SCAN_INTERVAL", 120))  # 2 minutes
 
-# ─── Structured Event Scanner ──────────────────────────────
+# ─── News calendar (US figures, Fed decisions, exchange outages) ───
 EVENT_SCANNER_ENABLED = os.environ.get("EVENT_SCANNER_ENABLED", "true").lower() in ("true", "1", "yes")
-EVENT_SCANNER_LOOKAHEAD_DAYS = int(os.environ.get("EVENT_SCANNER_LOOKAHEAD_DAYS", 14))
-EVENT_SCANNER_RECENT_HOURS = int(os.environ.get("EVENT_SCANNER_RECENT_HOURS", 72))
-EVENT_SCANNER_REFRESH_SECONDS = int(os.environ.get("EVENT_SCANNER_REFRESH_SECONDS", 900))
-EVENT_SCANNER_MAX_UPCOMING = int(os.environ.get("EVENT_SCANNER_MAX_UPCOMING", 12))
-EVENT_SCANNER_MAX_RECENT = int(os.environ.get("EVENT_SCANNER_MAX_RECENT", 12))
-EVENT_SCANNER_INCLUDE_MEDIUM = os.environ.get(
-    "EVENT_SCANNER_INCLUDE_MEDIUM", "true"
-).lower() in ("true", "1", "yes")
 EVENT_SCANNER_ENABLE_CRYPTO_INCIDENTS = os.environ.get(
     "EVENT_SCANNER_ENABLE_CRYPTO_INCIDENTS", "true"
 ).lower() in ("true", "1", "yes")
@@ -2357,18 +1235,7 @@ EVENT_RISK_COOLDOWN_MINUTES = int(os.environ.get("EVENT_RISK_COOLDOWN_MINUTES", 
 EVENT_RISK_DEGRADE_LOOKAHEAD_MINUTES = int(
     os.environ.get("EVENT_RISK_DEGRADE_LOOKAHEAD_MINUTES", 60)
 )
-EVENT_RISK_CONFIDENCE_MULTIPLIER = float(
-    os.environ.get("EVENT_RISK_CONFIDENCE_MULTIPLIER", 0.65)
-)
 EVENT_RISK_SIZE_MULTIPLIER = float(os.environ.get("EVENT_RISK_SIZE_MULTIPLIER", 0.60))
-
-# ─── Forecaster External Data ───────────────────────────────
-# How long before external data (Polymarket, Options) is considered stale
-FORECASTER_EXTERNAL_DATA_TTL = int(os.environ.get("FORECASTER_EXTERNAL_DATA_TTL", 600))  # 10 min
-
-# ─── Monte-Carlo Stress Testing ──────────────────────────────
-MONTE_CARLO_PATHS = int(os.environ.get("MONTE_CARLO_PATHS", 5000))
-MONTE_CARLO_INCLUDE_CRASHES = True
 
 # ─── Logging ───────────────────────────────────────────────────
 LOG_DIR = os.path.join(os.path.dirname(__file__), "logs")
@@ -2423,17 +1290,15 @@ def _validate_config_bounds() -> None:
         ("STRATEGY_RECOVERY_TARGET_ACTIVE_VALID", 1, 500, 15),
         ("PAPER_TRADING_MAX_LEVERAGE", 1.0, 25.0, 5.0),
         ("PAPER_TRADING_STOP_LOSS_PCT", 0.001, 1.0, 0.15),
-        ("PAPER_TRADING_TAKE_PROFIT_PCT", 0.001, 5.0, 0.75),
+        ("PAPER_TRADING_TAKE_PROFIT_PCT", 0.001, 5.0, 0.375),
         ("LIVE_MIN_ORDER_USD", 10.0, 1_000_000.0, 11.0),
         ("LIVE_MAX_ORDER_USD", 10.0, 1_000_000.0, 150.0),
         ("LIVE_MAX_POSITION_SIZE_USD", 10.0, 10_000_000.0, 150.0),
         ("LIVE_MAX_DAILY_LOSS_USD", 1.0, 10_000_000.0, 100.0),
         ("LIVE_RECENT_LOSS_LOOKBACK_FILLS", 1, 100_000, 200),
         ("LIVE_RECENT_LOSS_SIDE_MIN_CLOSED", 1, 1_000, 5),
-        ("LIVE_RECENT_LOSS_SIDE_BLOCK_WIN_RATE", 0.0, 1.0, 0.40),
         ("LIVE_RECENT_LOSS_SIDE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -5.0),
         ("LIVE_RECENT_LOSS_COIN_SIDE_MIN_CLOSED", 1, 1_000, 2),
-        ("LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_WIN_RATE", 0.0, 1.0, 0.50),
         ("LIVE_RECENT_LOSS_COIN_SIDE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -2.0),
         ("PORTFOLIO_TARGET_POSITIONS", 1, 100, 8),
         ("PORTFOLIO_HARD_MAX_POSITIONS", 1, 200, 10),
@@ -2456,28 +1321,9 @@ def _validate_config_bounds() -> None:
         ("FIREWALL_MAX_AGGREGATE_EXPOSURE", 0.0, 20.0, 1.50),
         ("FIREWALL_MAX_AGGREGATE_MARGIN_PCT", 0.0, 5.0, 0.60),
         ("FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD", 0.0, 10_000_000.0, 5000.0),
-        ("SOURCE_POLICY_MIN_CLOSED_TRADES", 1, 1000, 3),
-        ("SOURCE_POLICY_KEEP_TOP_N", 1, 1000, 5),
-        ("SOURCE_POLICY_PAUSE_WEIGHT", 0.0, 1.0, 0.12),
-        ("SOURCE_POLICY_DEGRADE_WEIGHT", 0.0, 1.0, 0.32),
-        ("SOURCE_POLICY_WARMUP_MAX_SIGNALS_PER_DAY", 0, 100_000, 4),
-        ("SOURCE_POLICY_DEGRADED_MAX_SIGNALS_PER_DAY", 0, 100_000, 1),
-        ("SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER", 0.0, 1.0, 0.75),
-        ("SOURCE_POLICY_DEGRADED_SIZE_MULTIPLIER", 0.0, 1.0, 0.60),
-        ("SOURCE_POLICY_WARMUP_MIN_CONFIDENCE", 0.0, 1.0, 0.45),
-        ("SOURCE_POLICY_DEGRADED_MIN_CONFIDENCE", 0.0, 1.0, 0.55),
-        ("SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY", 0, 100_000, 3),
-        ("SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY", 0, 100_000, 8),
-        ("SOURCE_POLICY_STRONG_MIN_CLOSED_TRADES", 1, 100_000, 12),
-        ("SOURCE_POLICY_STRONG_WIN_RATE", 0.0, 1.0, 0.55),
-        ("SOURCE_POLICY_STRONG_RECENT_PNL_FLOOR", -1_000_000.0, 1_000_000.0, 0.0),
         ("TRADING_CYCLE_INTERVAL", 10, 86_400, 900),
         ("DISCOVERY_CYCLE_INTERVAL", 60, 2_592_000, 86400),
-        ("POLYMARKET_SCAN_INTERVAL", 10, 3600, 180),
-        ("POLYMARKET_MAX_MARKETS_PER_SCAN", 10, 10_000, 100),
-        ("POLYMARKET_TRADE_BACKFILL_LIMIT_PER_MARKET", 1, 10_000, 200),
         ("OPTIONS_FLOW_SCAN_INTERVAL", 10, 3600, 120),
-        ("FEATURE_STORE_BOOTSTRAP_TOP_COINS", 0, 100, 8),
         ("HL_BOT_BACKUP_MAX_WALLET_FILLS", 0, 1_000_000, 5000),
         ("HL_BOT_BACKUP_MAX_GOLDEN_WALLETS", 0, 100_000, 200),
         ("RISK_POLICY_DEFAULT_REWARD_MULTIPLE", 0.5, 20.0, 3.25),
@@ -2496,58 +1342,23 @@ def _validate_config_bounds() -> None:
         ("RISK_POLICY_DEFAULT_BREAKEVEN_BUFFER_ROE_PCT", 0.0, 1.0, 0.005),
         ("RISK_POLICY_DEFAULT_TRAIL_AFTER_R", 0.0, 20.0, 1.35),
         ("RISK_POLICY_DEFAULT_TRAILING_DISTANCE_RATIO", 0.0, 5.0, 0.65),
-        ("EVENT_SCANNER_LOOKAHEAD_DAYS", 1, 90, 14),
-        ("EVENT_SCANNER_RECENT_HOURS", 1, 720, 72),
-        ("EVENT_SCANNER_REFRESH_SECONDS", 60, 86_400, 900),
-        ("EVENT_SCANNER_MAX_UPCOMING", 1, 200, 12),
-        ("EVENT_SCANNER_MAX_RECENT", 1, 200, 12),
         ("EVENT_RISK_BLOCK_MINUTES", 0, 1_440, 10),
         ("EVENT_RISK_COOLDOWN_MINUTES", 0, 1_440, 30),
         ("EVENT_RISK_DEGRADE_LOOKAHEAD_MINUTES", 0, 2_880, 60),
-        ("EVENT_RISK_CONFIDENCE_MULTIPLIER", 0.0, 1.0, 0.65),
         ("EVENT_RISK_SIZE_MULTIPLIER", 0.0, 1.0, 0.60),
-        ("FORECASTER_EXTERNAL_DATA_TTL", 10, 86_400, 600),
-        ("ARENA_CHAMPION_MIN_FITNESS", 0.0, 1.0, 0.15),
-        ("ARENA_CHAMPION_MIN_TRADES", 1, 500, 5),
-        ("ARENA_CHAMPION_MIN_WIN_RATE", 0.0, 1.0, 0.45),
-        ("ARENA_MAX_COINS", 1, 100, 3),
-        ("ARENA_LOOKBACK_HOURS", 24, 8760, 720),
         ("OPTIONS_FLOW_MIN_CONVICTION_PCT", 0.0, 100.0, 30.0),
-        ("XGBOOST_MIN_CONFIDENCE", 0.0, 1.0, 0.52),
-        ("XGBOOST_RETRAIN_INTERVAL", 60, 2_592_000, 86400),
-        ("ALPHA_LOOKBACK_DAYS", 7, 3650, 120),
-        ("ALPHA_MIN_TRAINING_SAMPLES", 50, 100_000, 250),
-        ("ALPHA_RETRAIN_INTERVAL", 300, 2_592_000, 21600),
-        ("ALPHA_WALK_FORWARD_SPLITS", 2, 20, 5),
-        ("ALPHA_LABEL_MIN_ABS_RETURN", 0.0, 1.0, 0.0005),
-        ("ALPHA_SIGNAL_MIN_CONFIDENCE", 0.0, 1.0, 0.58),
-        ("ALPHA_MIN_SIGNIFICANT_TRADES", 1, 100_000, 60),
-        ("ALPHA_MIN_SIGNIFICANCE_PVALUE", 0.0, 1.0, 0.10),
-        ("ALPHA_MAX_PREDICTION_COINS", 1, 500, 12),
-        ("ALPHA_CACHE_TTL", 5, 86_400, 180),
         ("KELLY_MULTIPLIER", 0.0, 1.0, 0.25),
         ("MONTE_CARLO_PATHS", 100, 200_000, 5000),
         # Previously unvalidated float/int env vars:
-        ("PAPER_TRADING_MAKER_FEE_BPS", 0.0, 100.0, 0.2),
-        ("PAPER_TRADING_TAKER_FEE_BPS", 0.0, 100.0, 2.5),
-        ("BOT_MM_PNL_THRESHOLD", -1e6, 1e6, 0.0),
+        ("PAPER_TRADING_MAKER_FEE_BPS", 0.0, 100.0, 1.5),
+        ("PAPER_TRADING_TAKER_FEE_BPS", 0.0, 100.0, 4.5),
         ("BOT_HARD_CUTOFF_TRADES", 1, 100_000, 80),
         ("BOT_THRESHOLD", 1, 100, 3),
-        ("BOT_ELEVATED_FREQ", 1, 100_000, 30),
-        ("BOT_PERFECT_WINRATE", 0.50, 1.0, 0.98),
-        ("BOT_PERFECT_WINRATE_MIN_TRADES", 1, 100_000, 15),
         ("TRADER_MIN_CLOSED_TRADES", 0, 100_000, 10),
         ("PORTFOLIO_CHURN_PENALTY", 0.0, 1.0, 0.02),
         ("PORTFOLIO_MIN_HOLD_MINUTES", 0, 525_600, 60),
-        ("ROTATION_SHADOW_MODE_DAYS", 0, 365, 7),
-        ("FORECASTER_CRASH_THRESHOLD", -1.0, 0.0, -0.15),
-        ("XGBOOST_CRASH_THRESHOLD", -1.0, 0.0, -0.18),
-        ("XGB_SYNTHETIC_MAX_CONFIDENCE", 0.0, 0.60, 0.45),
         ("FUNDING_NEGATIVE_THRESHOLD", -1.0, 0.0, -0.001),
         ("FUNDING_POSITIVE_THRESHOLD", 0.0, 1.0, 0.003),
-        ("DB_AUDIT_NON_ACTIVE_REGIME_RETENTION_DAYS", 0.0, 3650.0, 7.0),
-        ("POLYMARKET_MIN_VOLUME", 0.0, 1e9, 5_000.0),
-        ("POLYMARKET_MIN_LIQUIDITY", 0.0, 1e9, 500.0),
         ("LIVE_CANARY_MAX_ORDER_USD", 10.0, 1_000_000.0, 25.0),
         ("LIVE_CANARY_MAX_SIGNALS_PER_DAY", 1, 100_000, 25),
         ("LIVE_MAX_ORDERS_PER_SOURCE_PER_DAY", 0, 100_000, 0),
@@ -2559,92 +1370,28 @@ def _validate_config_bounds() -> None:
         ("LIVE_MIN_ORDER_TOP_TIER_MAX_BUMP_MULTIPLIER", 1.0, 10.0, 1.35),
         ("LIVE_MIN_ORDER_SHORT_MIN_CONFIDENCE", 0.0, 1.0, 0.75),
         ("LIVE_MIN_ORDER_SAME_SIDE_MAX_BUMP_MULTIPLIER", 1.0, 10.0, 2.5),
-        ("LIVE_ANALYTICS_LOOKBACK_TRADES", 10, 5_000, 200),
         ("LIVE_MAKER_ENTRY_OFFSET_BPS", 0.0, 100.0, 1.0),
         ("LIVE_MAKER_ENTRY_TIMEOUT_S", 0.0, 30.0, 2.5),
-        ("LIVE_SCHEDULE_CANCEL_ENTRY_TIMEOUT_S", 5.0, 86_400.0, 60.0),
-        ("LIVE_SCHEDULE_CANCEL_WORKING_TIMEOUT_S", 5.0, 86_400.0, 300.0),
-        ("REGIME_REVERSAL_MIN_CONFIDENCE", 0.0, 1.0, 0.70),
-        ("REGIME_REVERSAL_REVERSE_CONFIDENCE", 0.0, 1.0, 0.82),
-        ("REGIME_REVERSAL_CONFIRM_CYCLES", 1, 100, 3),
-        ("REGIME_REVERSAL_MIN_POSITION_AGE_SECONDS", 0, 86_400, 180),
-        ("REGIME_REVERSAL_COOLDOWN_SECONDS", 0, 86_400, 900),
-        ("REGIME_REVERSAL_MAX_ACTIONS_PER_COIN_PER_DAY", 0, 100, 2),
-        ("REGIME_REVERSAL_TIGHTEN_STOP_R_MULTIPLE", 0.01, 2.0, 0.35),
-        ("REGIME_REVERSAL_REVERSE_POSITION_PCT", 0.001, 0.50, 0.03),
         ("COPY_TRADER_MAX_CONCURRENT_TRADES", 0, 100, 5),
         ("COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE", 0, 100, 1),
-        ("COPY_TRADER_AUTO_PAUSE_MIN_CLOSED_TRADES", 1, 5_000, 6),
-        ("COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE", 0.0, 1.0, 0.40),
-        ("COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE", 0.0, 1.0, 0.25),
-        ("COPY_TRADER_AUTO_PAUSE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -25.0),
-        ("COPY_TRADER_SOURCE_SIDE_MIN_CLOSED_TRADES", 1, 5_000, 3),
-        ("COPY_TRADER_SOURCE_SIDE_DEGRADE_WIN_RATE", 0.0, 1.0, 0.45),
-        ("COPY_TRADER_SOURCE_SIDE_BLOCK_WIN_RATE", 0.0, 1.0, 0.35),
-        ("COPY_TRADER_SOURCE_SIDE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -0.25),
-        ("COPY_TRADER_SOURCE_SIDE_CONFIDENCE_MULTIPLIER", 0.0, 1.0, 0.75),
-        ("COPY_TRADER_SOURCE_SIDE_SIZE_MULTIPLIER", 0.0, 1.0, 0.50),
-        ("COPY_TRADER_COUNTERTREND_BLOCK_MIN_CONFIDENCE", 0.0, 1.0, 0.58),
-        ("COPY_TRADER_SYNTHETIC_REGIME_CONFIDENCE_CAP", 0.0, 1.0, 0.50),
-        ("SHORT_HARDENING_LOOKBACK_TRADES", 10, 5_000, 120),
-        ("SHORT_HARDENING_MIN_CLOSED_TRADES", 1, 1_000, 12),
-        ("SHORT_HARDENING_DEGRADE_WIN_RATE", 0.0, 1.0, 0.48),
-        ("SHORT_HARDENING_BLOCK_WIN_RATE", 0.0, 1.0, 0.30),
-        ("SHORT_HARDENING_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -25.0),
-        ("SHORT_HARDENING_CONFIDENCE_MULTIPLIER", 0.0, 1.0, 0.80),
-        ("SHORT_HARDENING_SIZE_MULTIPLIER", 0.0, 1.0, 0.50),
-        ("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE", 0.0, 1.0, 0.70),
-        ("SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE", 0.0, 1.0, 0.60),
-        ("SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER", 0.0, 1.0, 0.35),
-        ("SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM", 0.0, 1.0, 0.003),
-        ("SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER", 0.0, 1.0, 0.25),
-        ("SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES", 1, 1_000, 3),
-        ("SHORT_HARDENING_SOURCE_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -0.25),
-        ("SHORT_HARDENING_COIN_MIN_CLOSED_TRADES", 1, 1_000, 4),
-        ("SHORT_HARDENING_COIN_BLOCK_NET_PNL", -1_000_000.0, 1_000_000.0, -0.25),
         ("FIREWALL_AVERAGING_MAX_LOSS_ROE_PCT", 0.0, 1.0, 0.015),
-        ("FIREWALL_ENTRY_MAX_ATR_EXTENSION", 0.0, 20.0, 1.8),
         ("FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.0, 1.0, 0.035),
-        ("FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES", 10, 5_000, 60),
-        ("FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES", 5, 5_000, 12),
-        ("FIREWALL_SIDE_IMBALANCE_MAX_SHARE", 0.50, 0.98, 0.80),
-        ("FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP", 0.0, 0.50, 0.15),
-        ("FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER", 0.05, 1.0, 0.50),
-        ("GLOBAL_MOMENTUM_MIN_AGREEING_COINS", 1, 20, 2),
-        ("GLOBAL_MOMENTUM_MIN_CONFIDENCE", 0.0, 1.0, 0.58),
-        ("GLOBAL_MOMENTUM_MIN_MOMENTUM", 0.0, 1.0, 0.006),
-        ("GLOBAL_MOMENTUM_MIN_VOLUME_RATIO", 0.0, 100.0, 0.75),
-        ("BTC_MARKET_LEADER_MIN_CONFIDENCE", 0.0, 1.0, 0.58),
-        ("BTC_MARKET_LEADER_MIN_MOMENTUM", 0.0, 1.0, 0.003),
-        ("BTC_MARKET_LEADER_MIN_VOLUME_RATIO", 0.0, 100.0, 0.75),
         ("FIREWALL_MARKET_SIDE_GUARD_MIN_CONFIDENCE", 0.0, 1.0, 0.60),
         ("FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION", 0.0, 1.0, 0.70),
-        ("FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF", 0.0, 1.0, 0.85),
-        ("FIREWALL_FORECASTER_SYNTHETIC_WEIGHT", 0.0, 1.0, 0.5),
         ("PAPER_EXECUTION_MAX_TRADES_PER_CYCLE", 0, 100, 3),
-        ("TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE", 0.0, 100.0, 1.5),
-        ("TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", 0.0, 1_000.0, PAPER_TRADING_SLIPPAGE_MAX_BPS),
-        ("TRADE_QUALITY_SHORT_MIN_CONFIDENCE", 0.0, 1.0, 0.55),
+        ("TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS", 0.0, 1_000.0, 5.0),
         ("RISK_POLICY_SHORT_CAUTION_CONFIDENCE_THRESHOLD", 0.0, 1.0, 0.60),
         ("RISK_POLICY_SHORT_CAUTION_MAX_REWARD_MULTIPLE", 1.0, 20.0, 3.0),
         ("RISK_POLICY_SHORT_CAUTION_TIME_LIMIT_MULTIPLIER", 0.1, 2.0, 0.75),
         ("RISK_POLICY_SHORT_CAUTION_BREAKEVEN_AT_R", 0.1, 5.0, 0.65),
-        ("ARENA_HIGH_CONFIDENCE_THRESHOLD", 0.0, 1.0, 0.80),
-        ("ARENA_UNVALIDATED_CONFIDENCE_CAP", 0.0, 1.0, 0.74),
-        ("ARENA_TOTAL_POOL_USD", 10.0, 10_000_000.0, 10_000.0),
         ("READINESS_STALE_SECONDS", 30, 86_400, 600),
         ("READINESS_DB_WRITE_TTL_S", 1, 3_600, 60),
         ("READINESS_ALERT_COOLDOWN_S", 30, 86_400, 900),
         ("RUNTIME_CONFIG_POLL_SECONDS", 1, 3_600, 10),
         ("VAULT_KV_VERSION", 1, 2, 2),
-        ("MACRO_REGIME_REFRESH_SECONDS", 60, 86_400, 900),
     ]
     for name, min_value, max_value, fallback in rules:
         _validate_numeric_bounds(name, min_value, max_value, fallback)
-
-    if ALPHA_TIMEFRAME not in {"1h"}:
-        _warn_config(f"Invalid ALPHA_TIMEFRAME={ALPHA_TIMEFRAME!r}; using '1h'.")
-        globals()["ALPHA_TIMEFRAME"] = "1h"
 
     if LIVE_ENTRY_EXECUTION_MODE not in {"market", "maker_only", "maker_then_market"}:
         _warn_config(
@@ -2673,32 +1420,6 @@ def _validate_config_bounds() -> None:
             "raising hard max to target."
         )
         globals()["PORTFOLIO_HARD_MAX_POSITIONS"] = int(PORTFOLIO_TARGET_POSITIONS)
-
-    if SOURCE_POLICY_PAUSE_WEIGHT > SOURCE_POLICY_DEGRADE_WEIGHT:
-        _warn_config(
-            "SOURCE_POLICY_PAUSE_WEIGHT is above SOURCE_POLICY_DEGRADE_WEIGHT; "
-            "clamping pause threshold down to the degrade threshold."
-        )
-        globals()["SOURCE_POLICY_PAUSE_WEIGHT"] = float(SOURCE_POLICY_DEGRADE_WEIGHT)
-
-    if SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY < SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY:
-        _warn_config(
-            "SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY is below "
-            "SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY; raising active max to active min."
-        )
-        globals()["SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY"] = int(
-            SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY
-        )
-
-    if COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE > COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE:
-        _warn_config(
-            "COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE is above "
-            "COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE; clamping block threshold "
-            "down to the degrade threshold."
-        )
-        globals()["COPY_TRADER_AUTO_PAUSE_BLOCK_WIN_RATE"] = float(
-            COPY_TRADER_AUTO_PAUSE_DEGRADE_WIN_RATE
-        )
 
 
 _validate_config_bounds()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decide whether a strategy or arena agent has an edge worth trading.
+"""Decide whether a strategy has an edge worth trading.
 
 Download history once (complete months, about 0.4 MB per coin and month):
 
@@ -11,8 +11,8 @@ at while choosing the strategy; once you have used it to choose, it is spent.
     python -m scripts.strategy_check run --strategies volume_breakout --timeframe 4h \\
         --stop 0.04 --target 0.08 --trail 0.03 --holdout 2025-12-24
 
-Names are the candle strategies ("all" for every one) and arena agents as
-"agent:breakout" ("agents" for every one).  Agents use their own sizing and exits, and
+Names are the candle strategies ("all" for every one) and the rules of the former Arena as
+"agent:breakout" ("agents" for every one).  These use their own sizing and exits, and
 so does "crash_buyer" (docs/crash-buyer.md), which needs BTC and as many coins as you can get.
 
 Sources that cannot be rebuilt from prices are judged from what the bot recorded, as
@@ -41,13 +41,13 @@ from src.backtest import recorded  # noqa: E402
 from src.backtest.candle_backtester import (  # noqa: E402
     STRATEGY_MAP, TIMEFRAME_MS, CandleBacktestConfig, signal_orders, strategy_signals,
 )
-from src.backtest.research_suite import DEFAULT_10_COIN_UNIVERSE  # noqa: E402
 from src.backtest.simulator import HOUR_MS, Costs, Exits, Limits  # noqa: E402
 from src.backtest.strategy_check import MIN_TRADES, check, runs_needed  # noqa: E402
 from src.data import signal_log  # noqa: E402
 from src.signals import crash_dips  # noqa: E402
 
 DEFAULT_FOLDER = ROOT / "data" / "history"
+COINS = ("BTC", "ETH", "SOL", "HYPE", "XRP", "DOGE", "BNB", "ADA", "AVAX", "LINK")
 
 
 def _day(value: str) -> int:
@@ -59,9 +59,9 @@ def _date(ms: int) -> str:
 
 
 def expand(names: str) -> list[str]:
-    from src.signals.alpha_arena import AlphaArena
+    from src.signals.alpha_arena import RULES
 
-    agents = [f"agent:{name}" for name in AlphaArena.SEED_STRATEGY_TYPES]
+    agents = [f"agent:{name}" for name in RULES]
     out: list[str] = []
     for name in filter(None, (n.strip() for n in names.split(","))):
         group = {"all": list(STRATEGY_MAP), "agents": agents}.get(name, [name])
@@ -87,11 +87,11 @@ def candle_orders(name: str, histories: dict, interval: int, args) -> list:
 
 
 def agent_orders(name: str, histories: dict, interval: int) -> list:
-    from src.signals.alpha_arena import ArenaAgent, Backtester, candle_market, seed_params
+    from src.signals.alpha_arena import ArenaAgent, Backtester, candle_market
     from src.signals.risk_policy import RiskPolicyEngine
 
-    agent = ArenaAgent(agent_id=name, name=name, strategy_type=name, params=seed_params(name))
-    backtester, orders = Backtester(risk_policy_engine=RiskPolicyEngine()), []
+    agent = ArenaAgent(name, name, name)
+    backtester, orders = Backtester(RiskPolicyEngine()), []
     for coin, history in histories.items():
         bars = history.bars(interval)
         keys = ("time", "open", "high", "low", "close", "volume")
@@ -163,7 +163,7 @@ def show(reports: list[dict], coins: list[str], window: tuple[int, int, int], ar
 
 
 def download(args) -> int:
-    for coin in args.coins or DEFAULT_10_COIN_UNIVERSE:
+    for coin in args.coins or COINS:
         h = archive.download(coin, args.first, args.last, args.folder, base_url=args.archive_url)
         gaps = int((h.time[-1] - h.time[0]) // archive.BAR_MS + 1 - len(h.time))
         print(f"{coin}: {len(h.time):,} bars, {_date(h.time[0])} to {_date(h.time[-1])}, "

@@ -5,12 +5,12 @@ paper trading results, and self-improvement metrics.
 """
 import logging
 import os
-import json
 from datetime import datetime, timezone
 
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
+from src.core.price_text import price_text
 from src.data import database as db
 
 logger = logging.getLogger(__name__)
@@ -99,10 +99,10 @@ class Reporter:
                 coin = _text(t.get("coin"), "?")
                 side = _text(t.get("side"), "?").upper()
                 report.append(
-                    f"| {coin} | {side} | ${_num(t.get('entry_price')):,.2f} | "
+                    f"| {coin} | {side} | ${price_text(_num(t.get('entry_price')))} | "
                     f"{_num(t.get('size')):.4f} | {_num(t.get('leverage'), 1):g}x | "
-                    f"${_num(t.get('stop_loss')):,.2f} | "
-                    f"${_num(t.get('take_profit')):,.2f} |"
+                    f"${price_text(_num(t.get('stop_loss')))} | "
+                    f"${price_text(_num(t.get('take_profit')))} |"
                 )
             report.append("")
 
@@ -118,8 +118,8 @@ class Reporter:
                 pnl = _num(t.get("pnl"))
                 pnl_str = f"${pnl:+,.2f}" if pnl else "$0"
                 report.append(
-                    f"| {coin} | {side} | ${_num(t.get('entry_price')):,.2f} | "
-                    f"${_num(t.get('exit_price')):,.2f} | {pnl_str} | "
+                    f"| {coin} | {side} | ${price_text(_num(t.get('entry_price')))} | "
+                    f"${price_text(_num(t.get('exit_price')))} | {pnl_str} | "
                     f"{_num(t.get('leverage'), 1):g}x |"
                 )
             report.append("")
@@ -148,7 +148,6 @@ class Reporter:
             "perform well get higher scores, while underperformers are automatically "
             "deactivated."
         )
-        report.append(f"- **Score decay rate:** {config.SCORE_DECAY_RATE} per day")
         report.append(f"- **Minimum active score:** {config.MIN_STRATEGY_SCORE}")
         report.append("")
 
@@ -157,54 +156,11 @@ class Reporter:
         # Save to file
         filename = f"report_{now.strftime('%Y%m%d_%H%M')}.md"
         filepath = os.path.join(config.REPORTS_DIR, filename)
-        with open(filepath, "w") as f:
+        with open(filepath, "w", encoding="utf-8") as f:
             f.write(report_text)
 
         logger.info(f"Daily report saved to {filepath}")
         return report_text
-
-    def generate_strategy_detail_report(self, strategy_id: int) -> str:
-        """Generate detailed report for a single strategy."""
-        strategy = db.get_strategy(strategy_id)
-        if not strategy:
-            return "Strategy not found."
-
-        scores = db.get_strategy_score_history(strategy_id, limit=30)
-        report = []
-        report.append(f"# Strategy Detail: {strategy['name']}")
-        report.append(f"**Type:** {strategy['strategy_type']}")
-        report.append(f"**Discovered:** {strategy['discovered_at']}")
-        report.append(f"**Current Score:** {strategy['current_score']:.4f}")
-        report.append(f"**Active:** {'Yes' if strategy['active'] else 'No'}")
-        report.append("")
-        report.append(f"**Total PnL:** ${strategy['total_pnl']:,.2f}")
-        report.append(f"**Win Rate:** {strategy['win_rate']*100:.1f}%")
-        report.append(f"**Trade Count:** {strategy['trade_count']}")
-        report.append("")
-
-        if strategy['parameters']:
-            try:
-                params = json.loads(strategy['parameters']) if isinstance(strategy['parameters'], str) else strategy['parameters']
-                report.append("## Parameters")
-                for k, v in params.items():
-                    report.append(f"- **{k}:** {v}")
-                report.append("")
-            except (json.JSONDecodeError, TypeError):
-                pass
-
-        if scores:
-            report.append("## Score History (last 30 entries)")
-            report.append("| Date | Score | PnL | Win Rate | Sharpe | Consistency | Risk Adj |")
-            report.append("|------|-------|-----|----------|--------|-------------|----------|")
-            for s in scores[:30]:
-                report.append(
-                    f"| {s['timestamp'][:16]} | {s['score']:.4f} | {s['pnl_score']:.3f} | "
-                    f"{s['win_rate_score']:.3f} | {s['sharpe_score']:.3f} | "
-                    f"{s['consistency_score']:.3f} | {s['risk_adj_score']:.3f} |"
-                )
-        report.append("")
-
-        return "\n".join(report)
 
     def print_live_status(self) -> str:
         """Print a compact live status summary for terminal output."""

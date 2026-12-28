@@ -113,7 +113,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
         run_id=args.run_id,
         keep_replay_db=not args.discard_replay_db,
         strict_api=not args.lax_api,
-        frozen_xgb_model=args.frozen_xgb_model,
         fills_db=args.fills_db,
     ) as h:
         seed_into(str(h.replay_db.db_path), snapshot)
@@ -353,12 +352,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--halt-on-error", action="store_true",
                         help="Stop replay on the first tick that raises")
 
-    # ML opt-in
-    parser.add_argument("--frozen-xgb-model",
-                        help="Path to a frozen XGBoost regime model "
-                             "(produced by scripts/freeze_replay_models.py --train-xgboost). "
-                             "When set, the predictive_forecaster stub is bypassed and the "
-                             "frozen model serves regime forecasts at decision time.")
     parser.add_argument("--fills-db",
                         help="Path to a DB with a wallet_fills table (e.g. the live "
                              "bot.db). When set, the replay reconstructs each tracked "

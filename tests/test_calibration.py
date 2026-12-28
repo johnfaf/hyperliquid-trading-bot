@@ -3,29 +3,7 @@ from src.signals.calibration import (
     bucket_regime,
     compose_calibration_key,
     decompose_calibration_key,
-    _pool_adjacent_violators,
-    _interpolate_curve,
 )
-
-
-def test_reliability_multiplier_derisks_poor_global_ece_without_source_bins(tmp_path):
-    cal = CalibrationTracker(db_path=str(tmp_path / "calibration.db"))
-    # 0.8-confidence bin that actually loses every time gives a high global ECE.
-    for _ in range(12):
-        cal.record("global", 0.8, False)
-
-    assert cal.get_ece("global") >= 0.35
-    assert cal.get_reliability_multiplier("strategy:thin_source") == 0.65
-
-
-def test_reliability_multiplier_leaves_good_calibration_unchanged(tmp_path):
-    cal = CalibrationTracker(db_path=str(tmp_path / "calibration.db"))
-    for _ in range(10):
-        cal.record("global", 0.8, True)
-    for _ in range(2):
-        cal.record("global", 0.8, False)
-
-    assert cal.get_reliability_multiplier("global") == 1.0
 
 
 def test_compose_decompose_calibration_key():
@@ -48,16 +26,6 @@ def test_bucket_regime_buckets():
     assert bucket_regime("panic_sell") == "crash"
     assert bucket_regime("") == "any"
     assert bucket_regime("unknown") == "any"
-
-
-def test_coldstart_caps_thin_source_confidence(tmp_path):
-    cal = CalibrationTracker(db_path=str(tmp_path / "calibration.db"))
-    # No history at all -- the source is fully cold.
-    adjusted = cal.get_adjustment_factor(
-        "strategy:fresh_source", 0.90, side="long", regime="trend"
-    )
-    assert adjusted <= cal.coldstart_prior + 1e-6
-    assert adjusted >= 0.05
 
 
 def test_record_keys_on_side_and_regime(tmp_path):
@@ -87,20 +55,6 @@ def test_brier_score_returns_a_value(tmp_path):
     assert 0.20 <= brier <= 0.32
 
 
-def test_quarantine_triggers_on_persistent_miscalibration(tmp_path):
-    cal = CalibrationTracker(
-        db_path=str(tmp_path / "calibration.db"),
-        quarantine_min_samples=20,
-        quarantine_ece=0.20,
-    )
-    # 50 trades at 0.85 confidence that all lose -- ECE pegs near 0.85.
-    for _ in range(50):
-        cal.record("strategy:bad", 0.85, False, side="long", regime="trend")
-    quarantined = cal.get_quarantined_sources()
-    assert any(q["source"] == "strategy:bad" for q in quarantined)
-    assert cal.is_quarantined("strategy:bad", side="long", regime="trend")
-
-
 def test_live_pause_kicks_in_above_threshold(tmp_path):
     cal = CalibrationTracker(
         db_path=str(tmp_path / "calibration.db"),
@@ -121,42 +75,26 @@ def test_live_pause_kicks_in_above_threshold(tmp_path):
     assert isinstance(cal.is_live_paused(), bool)
 
 
-def test_pool_adjacent_violators_is_monotone():
-    out = _pool_adjacent_violators([0.1, 0.5, 0.3, 0.2, 0.8], [1, 1, 1, 1, 1])
-    for i in range(1, len(out)):
-        assert out[i] >= out[i - 1] - 1e-9
+def test_the_curve_counts_how_often_ideas_of_each_step_won(tmp_path):
+    cal = CalibrationTracker(db_path=str(tmp_path / "calibration.db"))
+    for won in (True, False, False, False):
+        cal.record("strategy:m", 0.72, won, side="long")
+    row = cal.get_calibration_curve()[7]
+    assert row == {"bin_center": 0.75, "actual_win_rate": 0.25, "count": 4.0}
+    assert sum(row["count"] for row in cal.get_calibration_curve()) == 4
 
 
-def test_interpolate_curve_clamps_outside_range():
-    curve = [0.10, 0.30, 0.50, 0.50, 0.50, 0.60, 0.70, 0.80, 0.85, 0.90]
-    assert _interpolate_curve(curve, 0.0) == curve[0]
-    assert _interpolate_curve(curve, 1.0) == curve[-1]
-    mid = _interpolate_curve(curve, 0.45)
-    assert 0.30 <= mid <= 0.60
-
-
-def test_operator_clear_quarantine_lifts_ban_and_purges_records(tmp_path):
-    cal = CalibrationTracker(
-        db_path=str(tmp_path / "cal.db"),
-        quarantine_min_samples=20,
-        quarantine_ece=0.20,
-    )
-    for _ in range(50):
-        cal.record("strategy:bad", 0.85, False, side="long", regime="trend")
-    composed = compose_calibration_key("strategy:bad", "long", "trend")
-    assert cal.is_quarantined(composed) is True
-
-    result = cal.operator_clear_quarantine(
-        "strategy:bad", side="long", regime="trend",
-        audit_reason="post-incident audit",
-    )
-    assert result["cleared"] is True
-    assert result["key"] == composed
-    assert result["samples_removed"] >= 50
-    # Bins are reset to cold-start so the source is no longer quarantined.
-    assert cal.is_quarantined(composed) is False
-    # Persisted rows should be gone too.
-    assert cal._source_total(composed) == 0
+def test_the_evidence_of_a_source_pools_its_market_phases(tmp_path):
+    """The gate for real copies of paper trades asks for it (LIVE_MIRROR_REQUIRE_PROVEN_ENABLED)."""
+    cal = CalibrationTracker(db_path=str(tmp_path / "calibration.db"))
+    for name, wins in (("good", 9), ("bad", 2)):
+        for phase in ("trend", "range", "crash"):
+            for number in range(12):
+                cal.record(name, 0.7, number < wins, side="long", regime=phase)
+    good, trades = cal.proven_evidence("good", "long", "trend")
+    assert trades == 36 and good > 0.6
+    assert cal.proven_evidence("bad", "long", "trend")[0] < 0.4
+    assert cal.proven_evidence("new", "long", "trend")[1] == 0
 
 
 def test_time_decay_prefers_recent_outcomes(tmp_path):

@@ -72,8 +72,8 @@ TAINT_REASON_KEY = "reconciler_kill_pre_fix"
 
 
 def _connect_postgres(url: str):
-    import psycopg2  # type: ignore
-    return psycopg2.connect(url)
+    import psycopg
+    return psycopg.connect(url)
 
 
 def _connect_sqlite(path: str):

@@ -15,8 +15,8 @@ This is the strongest sanity check we can run on the harness: the live
 bot saw real market state and made decisions that landed in the
 audit_trail. If the replay sees the same prices and stubs everything
 else neutrally, the decisions it makes should overlap meaningfully
-with the live ones -- though not 100% because the stubs flatten polymarket
-/ options / macro signals the live bot consulted.
+with the live ones -- though not 100% because the stubs flatten the options
+signals the live bot consulted.
 
 Usage:
     python scripts/replay_audit_diff.py \\
@@ -48,15 +48,11 @@ logger = logging.getLogger("audit-diff")
 DEFAULT_TRUST_MATCH_RATE = 0.70
 
 _SUBSYSTEM_REASON_HINTS = (
-    ("polymarket", "polymarket"),
-    ("poly", "polymarket"),
     ("options", "options_flow"),
     ("deribit", "options_flow"),
-    ("macro", "macro_regime"),
     ("event", "event_scanner"),
     ("calendar", "event_scanner"),
-    ("regime", "regime_forecaster"),
-    ("xgboost", "regime_forecaster"),
+    ("regime", "regime_detector"),
     ("copy", "copy_trader"),
     ("source allocator", "agent_scorer"),
     ("source", "agent_scorer"),

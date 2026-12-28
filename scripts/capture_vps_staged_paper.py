@@ -1,4 +1,4 @@
-"""Snapshot a naturally flat paper book on the backup volume; save only ciphertext off-host."""
+"""Snapshot the paper bot's databases on the backup volume; save only ciphertext off-host."""
 from argparse import ArgumentParser
 from contextlib import closing
 from datetime import datetime, timezone
@@ -21,16 +21,16 @@ from scripts.recovery_bundle import GIB, REQUIRED, REVISION, add_ledger_limit, f
 ROLLBACKS = Path("/srv/hyperliquid-bot/rollbacks")
 
 
-def snapshot_one(source, destination, *, check, flat_book=False):
+def snapshot_one(source, destination, *, check, paper=False):
     with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)) as origin:
         # Anchor the copy to one SQLite read transaction even while trading continues.
         origin.execute("BEGIN")
         origin.execute("SELECT 1 FROM sqlite_master").fetchone()
-        if flat_book and ((before := paper_book(origin)) is None or before["open_trades"] != 0):
-            raise ValueError("authoritative paper book is not naturally flat")
+        if paper and (before := paper_book(origin)) is None:
+            raise ValueError("the paper trades cannot be read")
         with closing(sqlite3.connect(destination)) as replica:
             origin.backup(replica, pages=4096, progress=lambda *_: check(), sleep=0.05)
-            if flat_book and paper_book(replica) != before:
+            if paper and paper_book(replica) != before:
                 raise ValueError("staged paper book differs from its pinned source snapshot")
         destination.chmod(0o600)
 
@@ -77,7 +77,7 @@ def send(revision, stream, *, byte_limit, preflight=False):
     if preflight:
         with closing(sqlite3.connect(sources["bot.db"].as_uri()+"?mode=ro", uri=True, timeout=3)) as conn:
             book = paper_book(conn)
-        result = {"source_bytes_with_wal": total, "paper_book_flat": bool(book and book["open_trades"] == 0),
+        result = {"source_bytes_with_wal": total, "open_paper_trades": book and book["open_trades"],
                   "backup_volume_free_bytes": shutil.disk_usage(ROLLBACKS).free}
         stream.write(json.dumps(result).encode() + b"\n")
         return
@@ -94,7 +94,7 @@ def send(revision, stream, *, byte_limit, preflight=False):
             check_space()
             next_check = now + 2
 
-    with TemporaryDirectory(dir=ROLLBACKS, prefix="offhost-flat-") as temporary:
+    with TemporaryDirectory(dir=ROLLBACKS, prefix="offhost-") as temporary:
         root = Path(temporary)
         # The trading ledger is copied last. Its own read transaction is consistent;
         # there is no claim of one transaction spanning different SQLite files.
@@ -103,7 +103,7 @@ def send(revision, stream, *, byte_limit, preflight=False):
             if name == "bot.db":
                 captured = datetime.now(timezone.utc)
             snapshot_one(sources[name], root / f"{name[:-3]}-pre-{revision}.db",
-                         check=check, flat_book=name == "bot.db")
+                         check=check, paper=name == "bot.db")
         pack(root, revision, stream, captured_after=captured, byte_limit=byte_limit)
 
 
@@ -119,13 +119,13 @@ def receive(args):
     local_free = shutil.disk_usage(path).free
     # Budget the configured maximum even if the measured source grows before capture.
     local_min = args.byte_limit + ARCHIVE_OVERHEAD + MIN_LOCAL_FREE
-    ready = planned["paper_book_flat"] and local_free >= local_min
+    ready = planned["open_paper_trades"] is not None and local_free >= local_min
     if args.preflight:
         print(json.dumps({**planned, "ready": ready, "local_free_bytes": local_free,
                           "local_capture_floor_bytes": local_min, "transferred": False}))
         return 0 if ready else 1
     if not ready or args.age is None:
-        raise ValueError("a flat book, off-host capacity and local age binary are required")
+        raise ValueError("readable paper trades, off-host capacity and local age binary are required")
     age = args.age.resolve(strict=True)
     recipient = (path/"recipient.txt").read_text(encoding="ascii").strip()
     if not re.fullmatch(r"age1[a-z0-9]{58}", recipient):

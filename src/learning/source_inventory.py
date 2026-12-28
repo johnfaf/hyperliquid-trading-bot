@@ -23,7 +23,6 @@ _STATE_SEVERITY = {
 
 
 def _default_source_inventory() -> List[Dict[str, Any]]:
-    feature_store_required = bool(getattr(config, "POSTGRES_DSN", ""))
     return [
         {
             "source_name": "hyperliquid_candles",
@@ -94,20 +93,8 @@ def _default_source_inventory() -> List[Dict[str, Any]]:
             "point_in_time_safe": True,
             "min_history_days": 180,
             "expected_freshness_seconds": 900,
-            "notes": "IV rank, skew and directional flow features.",
-            "metadata": {"health_aliases": ["options_flow", "deribit"]},
-        },
-        {
-            "source_name": "polymarket",
-            "category": "prediction_market",
-            "required": False,
-            "supports_live": True,
-            "supports_historical": True,
-            "point_in_time_safe": True,
-            "min_history_days": 180,
-            "expected_freshness_seconds": 300,
-            "notes": "Event probability and event-flow feature source.",
-            "metadata": {"health_aliases": ["polymarket"]},
+            "notes": "Which way large option trades lean.",
+            "metadata": {"health_aliases": ["options_flow"]},
         },
         {
             "source_name": "golden_wallets",
@@ -120,18 +107,6 @@ def _default_source_inventory() -> List[Dict[str, Any]]:
             "expected_freshness_seconds": 3600,
             "notes": "Wallet discovery/scoring and copy-trader priors.",
             "metadata": {"health_probe": "golden_wallets"},
-        },
-        {
-            "source_name": "feature_store",
-            "category": "derived_features",
-            "required": feature_store_required,
-            "supports_live": True,
-            "supports_historical": True,
-            "point_in_time_safe": True,
-            "min_history_days": 180,
-            "expected_freshness_seconds": 300,
-            "notes": "Canonical model input table.",
-            "metadata": {"health_probe": "feature_store"},
         },
         {
             "source_name": "decision_journal",
@@ -148,9 +123,6 @@ def _default_source_inventory() -> List[Dict[str, Any]]:
     ]
 
 
-DEFAULT_SOURCE_INVENTORY: List[Dict[str, Any]] = _default_source_inventory()
-
-
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -159,28 +131,9 @@ def _json(value: Dict[str, Any]) -> str:
     return json.dumps(value or {}, sort_keys=True, separators=(",", ":"))
 
 
-def _read_json(value: Any, default: Optional[dict] = None) -> dict:
-    if isinstance(value, dict):
-        return dict(value)
-    if value in (None, ""):
-        return dict(default or {})
-    try:
-        loaded = json.loads(value)
-        return loaded if isinstance(loaded, dict) else dict(default or {})
-    except Exception:
-        return dict(default or {})
-
-
 def _normalize_state(value: Any) -> str:
     state = str(value or "UNKNOWN").strip().upper() or "UNKNOWN"
     return state if state in _STATE_SEVERITY else "UNKNOWN"
-
-
-def _best_state(*states: str) -> str:
-    normalized = [_normalize_state(state) for state in states if str(state or "").strip()]
-    if not normalized:
-        return "UNKNOWN"
-    return max(normalized, key=lambda item: _STATE_SEVERITY.get(item, 0))
 
 
 def _snapshot_row(
@@ -342,65 +295,23 @@ def _derive_golden_wallet_health() -> Dict[str, Any]:
 
     try:
         with db.get_connection(for_read=True) as conn:
-            wallet_rows = conn.execute(
-                "SELECT address, is_golden, connected_to_live FROM golden_wallets"
-            ).fetchall()
-            latest_fill = conn.execute("SELECT MAX(time_ms) AS latest_ts FROM wallet_fills").fetchone()
-        wallets = [dict(row) for row in wallet_rows]
-        count = len(wallets)
-        valid_golden = [
-            row for row in wallets
-            if row.get("is_golden") and db.is_valid_trader_address(row.get("address"))
-        ]
-        invalid_golden = [
-            row for row in wallets
-            if row.get("is_golden") and not db.is_valid_trader_address(row.get("address"))
-        ]
-        valid_live = [
-            row for row in valid_golden
-            if row.get("connected_to_live")
-        ]
-        latest_ts = latest_fill["latest_ts"] if hasattr(latest_fill, "keys") else latest_fill[0]
-        if count <= 0 or not valid_golden:
-            return _snapshot_row(
-                "golden_wallets",
-                "DEGRADED",
-                freshness_seconds=None,
-                reason="golden_wallets has no valid golden wallet rows",
-                metadata={
-                    "wallet_count": count,
-                    "valid_golden_wallet_count": len(valid_golden),
-                    "invalid_golden_wallet_count": len(invalid_golden),
-                },
-            )
-        latest_fill_age_seconds = None
-        if latest_ts not in (None, "", 0):
-            latest_fill_age_seconds = time.time() - (float(latest_ts) / 1000.0)
-        status = "DEGRADED" if invalid_golden else "UP"
-        reason = (
-            f"{len(valid_golden)} valid golden wallets tracked"
-            if not invalid_golden
-            else f"{len(invalid_golden)} invalid golden wallet rows need quarantine"
-        )
+            tested = [bool(row["is_golden"]) for row in conn.execute("SELECT is_golden FROM golden_wallets")]
+            latest = conn.execute("SELECT MAX(time_ms) AS latest_ts FROM wallet_fills").fetchone()["latest_ts"]
+        paid = sum(tested)
         return _snapshot_row(
             "golden_wallets",
-            status,
-            freshness_seconds=0.0,
-            reason=reason,
-            metadata={
-                "wallet_count": count,
-                "valid_golden_wallet_count": len(valid_golden),
-                "invalid_golden_wallet_count": len(invalid_golden),
-                "valid_live_connected_count": len(valid_live),
-                "latest_fill_age_seconds": latest_fill_age_seconds,
-            },
+            "UP" if paid else "DEGRADED",
+            freshness_seconds=0.0 if paid else None,
+            reason=f"Copying would have paid for {paid} of {len(tested)} wallets",
+            metadata={"wallet_count": len(tested), "copies_paid": paid,
+                      "latest_fill_age_seconds": time.time() - latest / 1000 if latest else None},
         )
     except Exception as exc:
         return _snapshot_row(
             "golden_wallets",
             "DEGRADED",
             freshness_seconds=None,
-            reason=f"golden wallet probe failed: {exc}",
+            reason=f"The tested wallets cannot be read: {exc}",
             metadata={},
         )
 
@@ -445,61 +356,6 @@ def _derive_decision_journal_health() -> Dict[str, Any]:
             freshness_seconds=None,
             reason=f"decision journal probe failed: {exc}",
             metadata={},
-        )
-
-
-def _derive_feature_store_health() -> Dict[str, Any]:
-    try:
-        from src.data import feature_store as fs
-    except Exception as exc:
-        return _snapshot_row(
-            "feature_store",
-            "DEGRADED",
-            freshness_seconds=None,
-            reason=f"feature store import failed: {exc}",
-            metadata={},
-        )
-
-    if not getattr(config, "POSTGRES_DSN", ""):
-        return _snapshot_row(
-            "feature_store",
-            "DEGRADED",
-            freshness_seconds=None,
-            reason="feature store disabled (POSTGRES_DSN not configured)",
-            metadata={"postgres_enabled": False},
-        )
-    try:
-        available = bool(fs._pg_available())
-        if not available:
-            return _snapshot_row(
-                "feature_store",
-                "DOWN",
-                freshness_seconds=None,
-                reason="feature store Postgres backend unavailable",
-                metadata={"postgres_enabled": True},
-            )
-        candle_count = int(fs.get_candle_count() or 0)
-        feature_count = int(fs.get_feature_count() or 0)
-        status = "UP" if (candle_count > 0 or feature_count > 0) else "DEGRADED"
-        reason = (
-            f"feature store ready ({candle_count} candles, {feature_count} features)"
-            if status == "UP"
-            else "feature store reachable but empty"
-        )
-        return _snapshot_row(
-            "feature_store",
-            status,
-            freshness_seconds=0.0,
-            reason=reason,
-            metadata={"candle_count": candle_count, "feature_count": feature_count},
-        )
-    except Exception as exc:
-        return _snapshot_row(
-            "feature_store",
-            "DEGRADED",
-            freshness_seconds=None,
-            reason=f"feature store probe failed: {exc}",
-            metadata={"postgres_enabled": True},
         )
 
 
@@ -574,21 +430,9 @@ def collect_source_health_snapshot_rows(registry=None) -> List[Dict[str, Any]]:
         "binance_open_interest", "open_interest_history", "timestamp_ms"
     )
     rows_by_source["deribit_options"] = _alias_registry_row(
-        "deribit_options", registry_snapshot, ["options_flow", "deribit"]
+        "deribit_options", registry_snapshot, ["options_flow"]
     )
-    if "polymarket" not in rows_by_source:
-        rows_by_source["polymarket"] = _derive_timestamp_table_health(
-            "polymarket", "polymarket_market_snapshots", "observed_at_ms"
-        )
-    elif rows_by_source["polymarket"].get("status") == "UNKNOWN":
-        # During startup safe-repair there may be a DB snapshot but the live
-        # scanner has not marked the registry yet. Prefer persisted freshness
-        # over recording an unhelpful UNKNOWN/no-snapshot row.
-        rows_by_source["polymarket"] = _derive_timestamp_table_health(
-            "polymarket", "polymarket_market_snapshots", "observed_at_ms"
-        )
     rows_by_source["golden_wallets"] = _derive_golden_wallet_health()
-    rows_by_source["feature_store"] = _derive_feature_store_health()
     rows_by_source["decision_journal"] = _derive_decision_journal_health()
 
     return [
@@ -598,17 +442,13 @@ def collect_source_health_snapshot_rows(registry=None) -> List[Dict[str, Any]]:
     ]
 
 
-def seed_source_inventory(
-    rows: Optional[Iterable[Dict[str, Any]]] = None,
-    *,
-    mirror_to_postgres: bool = True,
-) -> int:
+def seed_source_inventory(*, mirror_to_postgres: bool = True) -> int:
     """Upsert the static inventory of learning data sources."""
     from src.data import database as db
 
     now = _now()
     count = 0
-    inventory_rows = list(rows or _default_source_inventory())
+    inventory_rows = _default_source_inventory()
     with db.get_connection(for_read=not mirror_to_postgres) as conn:
         for row in inventory_rows:
             conn.execute(
@@ -648,6 +488,14 @@ def seed_source_inventory(
                 ),
             )
             count += 1
+    # A source that the bot no longer has would be reported as missing for ever.
+    names = [row["source_name"] for row in inventory_rows]
+    gone = f"DELETE FROM source_inventory WHERE source_name NOT IN ({', '.join('?' * len(names))})"
+    if mirror_to_postgres:
+        db.delete_on_each(gone, names)
+    else:
+        with db.get_connection(for_read=True) as conn:  # SQLite alone
+            conn.execute(gone, names)
     return count
 
 

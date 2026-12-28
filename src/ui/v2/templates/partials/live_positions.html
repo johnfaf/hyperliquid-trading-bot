@@ -1,0 +1,46 @@
+{# Only with real orders: the kill switch, the exchange's own positions, and the latest trades. #}
+{% from "partials/desk_macros.html" import badge, money %}
+{% if d.kill_switch.operator_bypass %}
+<section class="desk-panel" id="kill-switch">
+  <div class="desk-panel-heading"><div><h2>The kill switch is off</h2><p>LIVE_KILL_SWITCH_DISABLED=true: the bot writes down every reason to stop, such as the daily loss, and trades on. Only the limits of single orders still hold. Take the setting out and restart the bot to get the kill switch back</p></div>
+    {{ badge("Nothing stops the bot", "bad") }}</div>
+</section>
+{% elif d.kill_switch.active %}
+<section class="desk-panel" id="kill-switch">
+  <div class="desk-panel-heading"><div><h2>The kill switch has stopped real trading</h2><p>{{ d.kill_switch.reason or d.kill_switch.status_reason or "No reason was given" }}</p></div>
+    {{ badge("Stopped", "bad") }}</div>
+  <p class="desk-decision-empty">No new real trade opens. Look for the reason first: if it is still there, the next check stops trading again. <button type="button" class="desk-link-button" data-open="clear-kill-switch">Let it trade again</button></p>
+</section>
+<dialog id="clear-kill-switch" class="desk-dialog" data-send="/api/operator/clear_kill_switch"><form method="dialog">
+  <h2>Let the bot trade real money again?</h2>
+  <p class="desk-muted">Your reason goes into the log. If the cause is still there, the next check stops trading again.</p>
+  <label>What was wrong, and why is it fine now? <input name="audit_reason" required minlength="4" maxlength="200" autocomplete="off"></label>
+  <p class="tone-text-bad" role="alert"></p>
+  <div class="desk-actions"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="desk-danger">Let it trade</button></div>
+</form></dialog>
+{% endif %}
+
+<section class="desk-panel" id="real-positions">
+  <div class="desk-panel-heading"><div><h2>Real positions</h2><p>As the exchange reports them</p></div></div>
+  {% if d.positions %}
+  <div class="desk-table-scroll" tabindex="0" aria-label="Real positions">
+    <table class="desk-table review-table"><thead><tr><th scope="col">Coin</th><th scope="col">Side</th><th scope="col">Size</th><th scope="col">Leverage</th><th scope="col">Bought or sold at</th><th scope="col">Now</th><th scope="col">Stop loss</th><th scope="col">Take profit</th><th scope="col">Result so far</th><th scope="col">By hand</th></tr></thead>
+      <tbody>{% for p in d.positions %}
+        <tr><th scope="row">{{ p.coin }}</th><td>{{ badge(p.side|capitalize, "good" if p.side == "long" else "bad") }}</td><td>{{ money(p.notional) }}</td><td>{{ "{:.0f}x".format(p.leverage) }}</td>
+          <td>{{ p.entry_price|price }}</td><td>{{ p.mark_price|price if p.mark_price else "No price" }}</td>
+          <td>{% if p.sl_price %}{{ p.sl_price|price }}{% elif d.stops_known %}{{ badge("No stop", "bad") }}{% else %}Unknown{% endif %}</td><td>{{ p.tp_price|price if p.tp_price else "None" if d.stops_known else "Unknown" }}</td>
+          <td class="{{ 'tone-text-bad' if p.unrealized_pnl < 0 else 'tone-text-good' if p.unrealized_pnl else '' }}">{{ money(p.unrealized_pnl, true) }}</td>
+          <td><button type="button" class="desk-link-button" data-open="close-position" data-coin="{{ p.coin }}">Close it</button></td></tr>
+      {% endfor %}</tbody></table>
+  </div>
+  {% else %}<p class="desk-decision-empty">{{ "No real position is open." if d.positions_known else "The exchange did not answer, so nobody knows here what is open. Look on the exchange itself." }}</p>{% endif %}
+</section>
+<dialog id="close-position" class="desk-dialog" data-send="/api/operator/close_position"><form method="dialog">
+  <h2>Close <span data-text="coin"></span> now?</h2>
+  <p class="desk-muted">This sends a real order at the price of the moment. It closes the whole position and cannot open a new one.</p>
+  <input type="hidden" name="coin">
+  <label>Why? <input name="audit_reason" required minlength="4" maxlength="200" autocomplete="off"></label>
+  <p class="tone-text-bad" role="alert"></p>
+  <div class="desk-actions"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="desk-danger">Close the position</button></div>
+</form></dialog>
+{% include "partials/real_trades.html" %}

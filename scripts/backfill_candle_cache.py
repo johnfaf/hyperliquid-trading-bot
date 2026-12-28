@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Backfill the candle cache with extra coins for multi-coin backtests/replay.
 
-The replay harness (scripts/run_replay.py) and the bg-auto-backtest learning
-loop can only evaluate coins that exist in the candle cache -- historically
-just BTC/ETH, so every strategy/copy signal on SOL/HYPE/ZEC/etc. skipped with
-"no valid mid price."  This fetches 1h (or any timeframe) candles for a coin
-list over a window into the cache, so strategy AND copy-trade backtests cover
-the coins the bot actually trades.
+The replay harness (scripts/run_replay.py) can only evaluate coins that exist
+in the candle cache; signals on any other coin are skipped with "no valid mid
+price."  This fetches 1h (or any timeframe) candles for a coin list over a
+window into the cache, so strategy AND copy-trade backtests cover the coins
+the bot actually trades.
 
 Examples
 --------

@@ -6,27 +6,17 @@ live trading is actually enabled and deployable.
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+from src.analysis.trade_analytics import trade_metadata
 from src.data import database as db
 from src.data.hyperliquid_client import get_all_mids
 from src.signals.signal_schema import signal_from_execution_dict
 
 logger = logging.getLogger(__name__)
-
-
-def _trade_metadata(trade: Dict) -> Dict:
-    try:
-        existing_meta = trade.get("metadata", {})
-        if isinstance(existing_meta, str):
-            existing_meta = json.loads(existing_meta or "{}")
-        return dict(existing_meta or {})
-    except Exception:
-        return {}
 
 
 def _is_insufficient_margin_rejection(result) -> bool:
@@ -233,9 +223,6 @@ def _paper_trade_id_from_live_mirror(execution, live_signal=None) -> Optional[in
     return None
 
 
-
-
-
 def is_confirmed_live_execution_result(live_result: Dict) -> bool:
     """Return True only when the live entry is durable enough to shadow."""
     if not isinstance(live_result, dict):
@@ -255,11 +242,6 @@ def is_confirmed_live_execution_result(live_result: Dict) -> bool:
         if leg_status != "submitted":
             return False
     return True
-
-
-def _is_confirmed_live_mirror_result(live_result: Dict) -> bool:
-    """Backward-compatible alias for older tests/imports."""
-    return is_confirmed_live_execution_result(live_result)
 
 
 def _record_unconfirmed_live_mirror(trade_id, live_signal, venue: str, live_result) -> None:
@@ -327,12 +309,6 @@ def get_live_trader(container):
     return getattr(container, "live_trader", None) if venue == "hyperliquid" else None
 
 
-def is_live_trading_requested(container) -> bool:
-    """True when the operator explicitly enabled live trading."""
-    trader = get_live_trader(container)
-    return bool(trader and trader.is_live_enabled())
-
-
 def is_live_trading_active(container) -> bool:
     """True when the operator enabled live trading and the trader is deployable."""
     trader = get_live_trader(container)
@@ -351,27 +327,6 @@ def get_execution_open_positions(container) -> List[Dict]:
             raise RuntimeError("live positions snapshot unavailable")
         return positions
     return db.get_open_paper_trades()
-
-
-def get_execution_account_balance(container) -> Optional[float]:
-    """Use the active wallet; a missing live value is never paper capital."""
-    trader = get_live_trader(container)
-    if trader and is_live_trading_active(container):
-        get_value = getattr(trader, "get_account_value", None)
-        if callable(get_value):
-            value = get_value()
-            if value is not None:
-                parsed = float(value)
-                return parsed if 0 < parsed < float("inf") else None
-        return None
-
-    account = db.get_paper_account()
-    if not account:
-        return None
-    try:
-        return float(account.get("balance", 0))
-    except (TypeError, ValueError):
-        return None
 
 
 def sync_shadow_book_to_live(container) -> List[Dict]:
@@ -397,7 +352,7 @@ def sync_shadow_book_to_live(container) -> List[Dict]:
     }
     mirrored = {}
     for trade in db.get_open_paper_trades():
-        meta = _trade_metadata(trade)
+        meta = trade_metadata(trade)
         if meta.get("live_mirror") and not meta.get("synthetic_reconciliation"):
             mirror_venue = meta.get("live_mirror_venue", "hyperliquid")
             if mirror_venue == venue:

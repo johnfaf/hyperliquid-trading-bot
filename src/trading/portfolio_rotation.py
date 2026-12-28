@@ -8,13 +8,14 @@ only rotates when a materially better idea appears.
 """
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import config
+from src.analysis.regime_detector import own_trend
+from src.analysis.trade_analytics import trade_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -175,9 +176,7 @@ class PortfolioRotationManager:
         source_accuracy = self._clamp(float(getattr(signal, "source_accuracy", 0.0)), 0.0, 1.0)
         score += source_accuracy * self._source_accuracy_weight
         score += self._alignment_bonus(
-            side=self._side_value(getattr(signal, "side", "")),
-            regime_data=regime_data,
-        )
+            getattr(signal, "coin", ""), getattr(signal, "side", ""), regime_data)
         # CRIT-FIX HIGH-3: clamp to [0.0, 1.0] — source_accuracy_weight (+0.22)
         # and alignment_bonus (+0.08) can push score above 1.0, breaking threshold
         # comparisons and is_high_conviction() checks.
@@ -190,10 +189,10 @@ class PortfolioRotationManager:
         regime_data: Optional[Dict] = None,
     ) -> float:
         """Score an incumbent position on a normalized scale (0..1)."""
-        metadata = self._metadata(trade)
+        metadata = trade_metadata(trade)
         confidence = self._clamp(float(metadata.get("confidence", 0.35) or 0.35), 0.0, 1.0)
         source_quality = self._clamp(float(metadata.get("source_accuracy", 0.0) or 0.0), 0.0, 1.0)
-        alignment_bonus = self._alignment_bonus(trade.get("side", ""), regime_data)
+        alignment_bonus = self._alignment_bonus(trade.get("coin", ""), trade.get("side", ""), regime_data)
         alignment_score = self._clamp(0.5 + alignment_bonus, 0.0, 1.0)
 
         unrealized_pct = self._return_pct(trade)
@@ -212,8 +211,8 @@ class PortfolioRotationManager:
         crowding_score = self._clamp(1.0 - crowding_penalty, 0.0, 1.0)
 
         regime_drift_penalty = self._regime_drift_penalty(
-            trade_side=trade.get("side", ""),
             entry_regime=str(metadata.get("regime", "") or ""),
+            alignment_bonus=alignment_bonus,
             regime_data=regime_data,
         )
         regime_stability = self._clamp(1.0 - regime_drift_penalty, 0.0, 1.0)
@@ -247,59 +246,32 @@ class PortfolioRotationManager:
         open_count = len(open_positions)
         normal_slot_limit = max(self.target_positions - self.reserved_high_conviction_slots, 0)
 
-        blocked, block_reason = self._guardrail_block_reason(signal, now)
-        if blocked:
-            decision = RotationDecision(
-                action="reject",
-                reason=block_reason,
-                candidate_score=candidate_score,
-            )
+        def decided(action, reason, **more):
+            decision = RotationDecision(action=action, reason=reason, candidate_score=candidate_score, **more)
             self._record_decision(decision)
             return decision
 
+        def reject(reason, **more):
+            return decided("reject", reason, **more)
+
+        too_soon = self._too_soon_after_exit(signal, now)
+        if too_soon:
+            return reject(too_soon)
         if open_count < normal_slot_limit:
-            decision = RotationDecision(
-                action="open",
-                reason=f"normal capacity available ({open_count}/{normal_slot_limit})",
-                candidate_score=candidate_score,
-            )
-            self._record_decision(decision)
-            return decision
-
+            return decided("open", f"{open_count} of {normal_slot_limit} places taken")
         if open_count < self.target_positions:
             if self.is_high_conviction(candidate_score):
-                decision = RotationDecision(
-                    action="open",
-                    reason=(
-                        f"reserved high-conviction slot used "
-                        f"({open_count}/{self.target_positions})"
-                    ),
-                    candidate_score=candidate_score,
-                )
-                self._record_decision(decision)
-                return decision
-            decision = RotationDecision(
-                action="reject",
-                reason=(
-                    "reserved slots held for stronger arrivals "
-                    f"(score {candidate_score:.2f} < {self.high_conviction_threshold:.2f})"
-                ),
-                candidate_score=candidate_score,
-            )
-            self._record_decision(decision)
-            return decision
+                return decided("open", f"reserved high-conviction slot used ({open_count}/{self.target_positions})")
+            return reject("reserved slots held for stronger arrivals "
+                          f"(score {candidate_score:.2f} < {self.high_conviction_threshold:.2f})")
 
+        # All places are taken: from here on an open trade would have to go.
         if replacements_used >= self.max_replacements_per_cycle:
-            decision = RotationDecision(
-                action="reject",
-                reason=(
-                    f"replacement budget exhausted "
-                    f"({replacements_used}/{self.max_replacements_per_cycle})"
-                ),
-                candidate_score=candidate_score,
-            )
-            self._record_decision(decision)
-            return decision
+            return reject(f"replacement budget exhausted ({replacements_used}/{self.max_replacements_per_cycle})")
+        for hours, most, when in ((1, self.max_replacements_per_hour, "hour"), (24, self.max_replacements_per_day, "day")):
+            done = self._count_recent_replacements(hours)
+            if 0 < most <= done:
+                return reject(f"replacement cap hit: {done}/{most} in last {when}")
 
         eligible = []
         for trade in open_positions:
@@ -308,15 +280,8 @@ class PortfolioRotationManager:
                 continue
             score = self.position_score(trade, open_positions, regime_data=regime_data)
             eligible.append((score, trade))
-
         if not eligible:
-            decision = RotationDecision(
-                action="reject",
-                reason=f"all incumbents are inside the {self.min_hold_minutes}m hold window",
-                candidate_score=candidate_score,
-            )
-            self._record_decision(decision)
-            return decision
+            return reject(f"all incumbents are inside the {self.min_hold_minutes}m hold window")
 
         for incumbent_score, incumbent_trade in sorted(eligible, key=lambda item: item[0]):
             exposure_blocked, exposure_reason = self._would_worsen_concentration(
@@ -333,45 +298,22 @@ class PortfolioRotationManager:
             if improvement <= required_improvement:
                 continue
 
-            decision = RotationDecision(
-                action="replace",
-                reason=(
-                    f"candidate {candidate_score:.2f} beats incumbent {incumbent_score:.2f} "
-                    f"by {improvement:.2f} > required {required_improvement:.2f}"
-                ),
-                candidate_score=candidate_score,
-                incumbent_score=incumbent_score,
-                replacement_trade_id=incumbent_trade.get("id"),
+            return decided(
+                "replace",
+                f"candidate {candidate_score:.2f} beats incumbent {incumbent_score:.2f} "
+                f"by {improvement:.2f} > required {required_improvement:.2f}",
+                incumbent_score=incumbent_score, replacement_trade_id=incumbent_trade.get("id"),
             )
-            self._record_decision(decision)
-            return decision
 
         weakest_score, weakest_trade = min(eligible, key=lambda item: item[0])
-        blocked_concentration, reason = self._would_worsen_concentration(signal, open_positions, weakest_trade)
+        weakest = {"incumbent_score": weakest_score, "replacement_trade_id": weakest_trade.get("id")}
+        blocked_concentration, concentration = self._would_worsen_concentration(signal, open_positions, weakest_trade)
         if blocked_concentration:
-            decision = RotationDecision(
-                action="reject",
-                reason=reason,
-                candidate_score=candidate_score,
-                incumbent_score=weakest_score,
-                replacement_trade_id=weakest_trade.get("id"),
-            )
-            self._record_decision(decision)
-            return decision
+            return reject(concentration, **weakest)
         required = self._replacement_threshold_with_costs(weakest_trade, signal)
         improvement = candidate_score - weakest_score
-        decision = RotationDecision(
-            action="reject",
-            reason=(
-                f"improvement {improvement:.2f} <= required threshold {required:.2f} "
-                "(includes fees/slippage/churn)"
-            ),
-            candidate_score=candidate_score,
-            incumbent_score=weakest_score,
-            replacement_trade_id=weakest_trade.get("id"),
-        )
-        self._record_decision(decision)
-        return decision
+        return reject(f"improvement {improvement:.2f} <= required threshold {required:.2f} "
+                      "(includes fees/slippage/churn)", **weakest)
 
     def register_replacement(
         self,
@@ -533,18 +475,6 @@ class PortfolioRotationManager:
             return str(side.value).lower()
         return str(side).lower()
 
-    @staticmethod
-    def _metadata(trade: Dict) -> Dict:
-        metadata = trade.get("metadata", {})
-        if isinstance(metadata, dict):
-            return metadata
-        if isinstance(metadata, str):
-            try:
-                return json.loads(metadata or "{}")
-            except Exception:
-                return {}
-        return {}
-
     def _return_pct(self, trade: Dict) -> float:
         entry = float(trade.get("entry_price", 0) or 0)
         size = float(trade.get("size", 0) or 0)
@@ -568,26 +498,22 @@ class PortfolioRotationManager:
         # the same price move; no leverage bias in rotation decisions.
         return pnl / notional
 
-    def _alignment_bonus(self, side: str, regime_data: Optional[Dict]) -> float:
-        regime = str((regime_data or {}).get("overall_regime", "")).lower()
-        side = self._side_value(side)
-        if regime in {"bull", "bullish"}:
-            return self._regime_alignment_bonus if side == "long" else -self._regime_alignment_bonus
-        if regime in {"bear", "bearish", "crash"}:
-            return self._regime_alignment_bonus if side == "short" else -self._regime_alignment_bonus
-        return 0.0
+    def _alignment_bonus(self, coin: str, side: str, regime_data: Optional[Dict]) -> float:
+        """More for a trade that goes with the coin's own trend, less for one that goes against it."""
+        trend = own_trend(coin, regime_data)
+        if not trend:
+            return 0.0
+        return self._regime_alignment_bonus if self._side_value(side) == trend else -self._regime_alignment_bonus
 
-    def _regime_drift_penalty(self, trade_side: str, entry_regime: str, regime_data: Optional[Dict]) -> float:
+    @staticmethod
+    def _regime_drift_penalty(entry_regime: str, alignment_bonus: float, regime_data: Optional[Dict]) -> float:
         current_regime = str((regime_data or {}).get("overall_regime", "")).lower()
         entry_regime = str(entry_regime or "").lower()
         if not current_regime:
             return 0.0
         if entry_regime and entry_regime != current_regime:
             return 0.10
-        align_now = self._alignment_bonus(trade_side, regime_data)
-        if align_now < 0:
-            return 0.12
-        return 0.0
+        return 0.12 if alignment_bonus < 0 else 0.0
 
     def _age_decay(self, age_minutes: float) -> float:
         if age_minutes <= self._age_decay_start_minutes:
@@ -623,7 +549,7 @@ class PortfolioRotationManager:
         return max(self.replacement_threshold + self.churn_penalty + cost_penalty, self.replacement_threshold)
 
     def _funding_cost_rate(self, victim_trade: Dict, candidate_signal) -> float:
-        metadata = self._metadata(victim_trade)
+        metadata = trade_metadata(victim_trade)
         funding_rate = self._first_float(
             getattr(candidate_signal, "funding_rate", None),
             getattr(candidate_signal, "coin_funding_rate", None),
@@ -750,24 +676,14 @@ class PortfolioRotationManager:
                 continue
         self._last_forced_exit = cleaned
 
-    def _guardrail_block_reason(self, signal, now: datetime) -> Tuple[bool, str]:
-        from datetime import timedelta
-        if self.max_replacements_per_hour > 0:
-            hour_cut = now - timedelta(hours=1)
-            count_1h = sum(1 for ts in self._replacement_timestamps if ts >= hour_cut)
-            if count_1h >= self.max_replacements_per_hour:
-                return True, f"replacement cap hit: {count_1h}/{self.max_replacements_per_hour} in last hour"
-        if self.max_replacements_per_day > 0:
-            count_1d = len(self._replacement_timestamps)
-            if count_1d >= self.max_replacements_per_day:
-                return True, f"replacement cap hit: {count_1d}/{self.max_replacements_per_day} in last day"
-
+    def _too_soon_after_exit(self, signal, now: datetime) -> str:
+        """Why this coin may not come back yet after its trade had to make room, or nothing."""
         coin = str(getattr(signal, "coin", "")).upper()
         side = self._side_value(getattr(signal, "side", ""))
         cooldown_until = self._symbol_cooldown_until.get(coin)
         if cooldown_until and cooldown_until > now:
             remaining_m = int((cooldown_until - now).total_seconds() // 60) + 1
-            return True, f"{coin} in forced-exit cooldown ({remaining_m}m remaining)"
+            return f"{coin} in forced-exit cooldown ({remaining_m}m remaining)"
 
         last_exit = self._last_forced_exit.get(coin)
         if last_exit:
@@ -778,18 +694,18 @@ class PortfolioRotationManager:
                 if (now - exit_ts).total_seconds() <= self.round_trip_block_minutes * 60:
                     prev_side = str(last_exit.get("side", "")).lower()
                     if prev_side and prev_side != side:
-                        return True, f"blocked immediate round-trip re-entry on {coin} ({prev_side}->{side})"
-                    return True, f"blocked immediate re-entry on {coin} after forced exit"
+                        return f"blocked immediate round-trip re-entry on {coin} ({prev_side}->{side})"
+                    return f"blocked immediate re-entry on {coin} after forced exit"
             except Exception as e:
                 # MED-FIX MED-5: log warning instead of silently swallowing —
                 # a parse failure here disables the round-trip guardrail entirely
                 # for this coin, which is a safety bypass that must be visible.
                 logger.warning(
-                    "_guardrail_block_reason: could not parse forced-exit timestamp "
+                    "_too_soon_after_exit: could not parse forced-exit timestamp "
                     "for %s (%r): %s -- round-trip block bypassed for this signal",
                     coin, last_exit.get("at"), e,
                 )
-        return False, ""
+        return ""
 
     def _record_decision(self, decision: RotationDecision) -> None:
         self._telemetry["decisions"] += 1

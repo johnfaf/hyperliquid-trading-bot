@@ -8,13 +8,25 @@ from pathlib import Path
 import sqlite3
 
 import config
-from src.trading.trade_decision_memory import COPY_CONCENTRATION_STUDY, is_copy_metadata, number
+from src.trading.trade_decision_memory import COPY_CONCENTRATION_STUDY, COPY_REASONS, is_copy_metadata, number
 from src.ui.v2.desk import host_status, read_sqlite
 from src.trading.paper_reporting import completed_week, metrics, valuation
+from src.ui.v2.words import outcome, phase, plain, step
 
 COLUMNS = "id, coin, side, status, opened_at, closed_at, entry_price, exit_price, size, leverage, pnl, stop_loss, take_profit, metadata"
 STOP_REASONS = {"stop_loss", "trailing_stop"}
 MAX_ROWS = 5000
+ENDS = {"take_profit": "Target reached", "stop_loss": "Stop-loss", "trailing_stop": "Stop-loss moved closer", "time_limit": "Time was up",
+        "source_exit": "The wallet closed", "source_reduce": "The wallet closed a part", "manual_dashboard_close": "Closed by hand",
+        "live_reconciled_closed": "Closed at the exchange"}
+COPIED = {"copy_open": "The wallet went into this coin, or already held it when the bot first looked.",
+          "copy_scale_in": "The wallet made its position much larger.", "copy_flip": "The wallet turned its position around.",
+          "golden_copy": "The wallet held this position."}
+WHY = {COPY_REASONS[event]: text for event, text in COPIED.items()}      # Trades keep the text, not the event.
+STOPS = {"equity_history_unavailable": "the value of the account has not been recorded yet",
+         "equity_snapshot_stale": "the last value of the account is too old", "equity_quotes_incomplete": "a price is missing",
+         "daily_equity_loss_limit": "the loss limit of the day is reached",
+         "peak_equity_drawdown_limit": "the account has fallen too far below its best value"}
 
 
 def as_dict(value):
@@ -43,6 +55,14 @@ def source_label(key):
     if key.startswith("0x") and len(key) >= 16:
         return f"Wallet {key[:8]}...{key[-6:]}"
     return key or "Unattributed copy source"
+
+
+def how_it_ended(reason, stop_type=None):
+    """In plain words.  A trade that made room for another names the coin: "rotation_out:ETH"."""
+    name, _, coin = (reason or "").partition(":")
+    if name == "rotation_out" and coin:
+        return f"Made room for {coin}"
+    return ENDS["trailing_stop"] if stop_type == "Tightened stop" else ENDS.get(name) or name.replace("_", " ").capitalize()
 
 
 def normalize(row):
@@ -76,7 +96,7 @@ def normalize(row):
     trade.update(
         symbol=str(trade["coin"] or "Unknown").strip().upper(), side=side, meta=meta, entry=entry, exit=exit,
         funding=as_dict(meta.get("funding_coverage")),
-        copy=is_copy, wallet=wallet.lower(), reason=reason, stop_type=stop_type, stop_gap_bps=gap,
+        copy=is_copy, wallet=wallet.lower(), reason=reason, stop_type=stop_type, stop_gap_bps=gap, ended=how_it_ended(reason, stop_type),
         source=source_label(wallet.lower()) if is_copy else str(meta.get("strategy_type") or meta.get("source") or "Unattributed"),
         route=str(entry.get("route") or meta.get("source") or "Unrecorded"),
         trigger=trigger, initial_stop=initial_stop, pnl=number(trade["pnl"]),
@@ -164,13 +184,11 @@ def review(days=7, group="source", scope="copy", *, path=None, now=None, period=
     path = Path(path or config.DB_PATH)
     base = {"days": days, "group": group, "scope": scope, "available": False, "limited": False,
             "summary": {}, "groups": [], "recent": [], "excluded": 0, "peak": None,
-            "period": period, "start": start.isoformat(), "end": end.isoformat(), "valuation": valuation(path, now)}
-    from src.trading.equity_risk import EquityRiskLedger, PAPER_ACCOUNT
-    base["equity_risk"] = EquityRiskLedger(path.with_suffix(".risk.sqlite3")).status(
-        PAPER_ACCOUNT, now=now, daily_loss_pct=config.PAPER_DAILY_EQUITY_LOSS_PCT,
-        max_drawdown_pct=config.PAPER_MAX_EQUITY_DRAWDOWN_PCT,
-    )
-    base["guard_enabled"] = config.PAPER_PORTFOLIO_GUARD_ENABLED
+            "period": period, "start": start.isoformat(), "end": end.isoformat()}
+    from src.trading.equity_risk import EquityRiskLedger, paper_status
+    base["equity_risk"] = paper_status(now=now, ledger=EquityRiskLedger(path.with_suffix(".risk.sqlite3")))
+    reason = base["equity_risk"]["reason"]
+    base.update(guard_enabled=config.PAPER_PORTFOLIO_GUARD_ENABLED, stopped=STOPS.get(reason, reason.replace("_", " ")))
     if scope == "copy":
         status = host_status(path.with_name("dashboard_ops.json"), now)
         base.update(copy_daily=status.get("copy_daily"), copy_alerts=status.get("copy_alerts") or [])
@@ -221,6 +239,29 @@ def review(days=7, group="source", scope="copy", *, path=None, now=None, period=
     return base
 
 
+def open_book(*, path=None, now=None):
+    """The open paper trades at current prices.  A missing price leaves only its own trade without a result."""
+    now, path = now or datetime.now(timezone.utc), Path(path or config.DB_PATH)
+    book = {**valuation(path, now), "available": False, "trades": [], "exposure": 0.0, "priced": None}
+    try:
+        with closing(read_sqlite(path)) as conn:
+            rows = conn.execute(f"SELECT {COLUMNS} FROM paper_trades WHERE status='open' ORDER BY julianday(opened_at) DESC, id DESC").fetchall()
+            saved = conn.execute("SELECT value FROM bot_state WHERE key='paper_mark_prices'").fetchone()
+    except sqlite3.Error:
+        return book
+    saved = as_dict(saved and saved[0])
+    seen = stamp(saved.get("observed_at"))
+    prices = as_dict(saved.get("mids")) if seen and 0 <= (now - seen).total_seconds() <= 900 else {}
+    for trade in map(normalize, rows):
+        entry, size, leverage = (number(trade[name]) or 0.0 for name in ("entry_price", "size", "leverage"))
+        price, amount = number(prices.get(trade["coin"])), size * leverage
+        result = (price - entry) * amount * (1 if trade["side"] == "long" else -1) if price else None
+        book["trades"].append({**trade, "price": price, "exposure": (price or entry) * amount, "result": result,
+                               "share": result / (entry * size) if price and entry * size else None})
+        book["exposure"] += (price or entry) * amount
+    return {**book, "available": True, "priced": seen.strftime("%H:%M") if prices else None}
+
+
 def detail(trade_id, *, path=None, immutable=False):
     with closing(read_sqlite(Path(path or config.DB_PATH), immutable=immutable)) as conn:
         row = conn.execute(f"SELECT {COLUMNS} FROM paper_trades WHERE id=?", (trade_id,)).fetchone()
@@ -243,20 +284,21 @@ def detail(trade_id, *, path=None, immutable=False):
                         SELECT created_at, stage, status, reason FROM decision_stage_events
                         WHERE decision_id=? ORDER BY created_at,event_id LIMIT 50
                         """, (linked["decision_id"],))]
-                    for event in events:
-                        event["created_at"] = utc_text(event["created_at"])
+                    events = [{"at": utc_text(event["created_at"]), "step": step(event["stage"]), "result": outcome(event["status"]),
+                               "reason": plain(event["reason"])} for event in events]
         evidence = as_dict(linked.get("metadata"))
         why = as_dict(evidence.get("why_entered"))
         regime = as_dict(evidence.get("market_read"))
         entry = trade["entry"]
+        reason = entry.get("reason") or why.get("signal_reason")
         trade.update(
             linked=linked, events=events,
             decision_id=linked.get("decision_id") or decision_id,
-            entry_reason=entry.get("reason") or why.get("signal_reason"),
+            entry_reason=WHY.get(reason, reason),
             selected_at=utc_text(entry.get("selected_at")),
             signal_at=utc_text(entry.get("signal_at") or linked.get("signal_timestamp")),
             journal_at=utc_text(linked.get("created_at")),
-            regime=entry.get("regime") or regime.get("overall_regime") or trade["meta"].get("regime"),
+            phase=phase(entry.get("regime") or regime.get("overall_regime") or trade["meta"].get("regime")),
             firewall=entry.get("firewall") or linked.get("firewall_decision"),
             confidence=number(entry.get("confidence", trade["meta"].get("confidence"))),
         )

@@ -112,17 +112,17 @@ def test_dashboard_requires_session_and_pinned_data(tmp_path, monkeypatch, opera
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     from src.ui.v2.app import create_app
-    from src.ui.v2.routers import backtest
+    from src.ui.v2.routers import tested
 
     path = tmp_path / "investment.json"
     path.write_bytes(b'{"source":"snapshot"}')
-    monkeypatch.setattr(backtest, "INVESTMENT_REPORT", path)
+    monkeypatch.setattr(tested, "INVESTMENT_REPORT", path)
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "private-test-session")
     client = TestClient(create_app(), base_url="https://testserver", headers={"Origin": "https://testserver"})
     assert client.get("/investment", follow_redirects=False).status_code == 303
     client = operator_session(client)
     assert "evidence unavailable" in client.get("/investment").text
-    monkeypatch.setattr(backtest, "INVESTMENT_DIGEST", sha256(path.read_bytes()).hexdigest())
+    monkeypatch.setattr(tested, "INVESTMENT_DIGEST", sha256(path.read_bytes()).hexdigest())
     assert "Readiness checks" in client.get("/investment").text
     path.write_bytes(b'{"source":"changed"}')
-    assert backtest.investment_report() is None
+    assert tested.investment_report() is None

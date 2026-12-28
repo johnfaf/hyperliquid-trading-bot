@@ -51,7 +51,6 @@ def test_build_replay_command_threads_diff_gate(tmp_path):
         "min_live_match_rate": 0.7,
         "min_replay_match_rate": 0.65,
         "strategy_snapshot": None,
-        "frozen_xgb_model": None,
         "lax_api": True,
         "allow_network": False,
         "halt_on_error": True,

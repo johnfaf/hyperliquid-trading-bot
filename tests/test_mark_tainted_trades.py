@@ -1,8 +1,6 @@
 """Tests for scripts/mark_tainted_trades.py (SQLite path).
 
-The Postgres path uses ``psycopg2`` JSONB upserts which we exercise
-directly in CI's Postgres job; here we just lock in the SQLite logic
-because that's what most operators iterate against locally.
+The Postgres part is not tested here.
 """
 from __future__ import annotations
 

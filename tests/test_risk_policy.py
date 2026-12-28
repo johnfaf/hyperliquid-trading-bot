@@ -3,11 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import pytest
 
-from src.backtest.risk_policy_walkforward import validate_risk_policy_walkforward
 from src.signals.risk_policy import RiskPolicyEngine
 from src.signals.signal_schema import SignalSide, SignalSource, TradeSignal
 from src.trading.live_trader import LiveTrader
-from src.trading.regime_reversal_manager import RegimeReversalDecision
 
 
 def _fake_live_credentials(self):
@@ -33,7 +31,7 @@ def test_risk_policy_engine_adjusts_reward_and_time_limit_by_context():
         reason="trend",
         leverage=3,
         source_accuracy=0.72,
-        context={"atr_pct": 0.015, "expected_return": 0.30},
+        context={"atr_pct": 0.015},
     )
     range_signal = TradeSignal(
         coin="BTC",
@@ -43,18 +41,16 @@ def test_risk_policy_engine_adjusts_reward_and_time_limit_by_context():
         reason="range fade",
         leverage=3,
         source_accuracy=0.35,
-        context={"atr_pct": 0.01, "expected_return": 0.03},
+        context={"atr_pct": 0.01},
     )
 
     trend_policy = engine.resolve(
         trend_signal,
         regime_data={"regime": "trending_up", "confidence": 0.82},
-        source_policy={"quality": 0.7, "status": "healthy"},
     )
     range_policy = engine.resolve(
         range_signal,
         regime_data={"regime": "ranging", "confidence": 0.74},
-        source_policy={"quality": 0.35, "status": "degraded"},
     )
 
     assert trend_policy.reward_multiple > range_policy.reward_multiple
@@ -78,7 +74,7 @@ def _make_policy_signal(**kwargs):
         reason="rr-mode test",
         leverage=kwargs.get("leverage", 3),
         source_accuracy=kwargs.get("source_accuracy", 0.6),
-        context=kwargs.get("context", {"atr_pct": 0.008, "expected_return": 0.12}),
+        context=kwargs.get("context", {"atr_pct": 0.008}),
     )
     if "stop_loss_pct" in kwargs:
         sig.risk.stop_loss_pct = kwargs["stop_loss_pct"]
@@ -103,22 +99,21 @@ def test_risk_policy_engine_default_mode_is_dynamic_bounded():
 
 def test_risk_policy_engine_fixed_5r_targets_exactly_5r():
     """H11: fixed_5r mode must produce reward_multiple ≈ 5.0 regardless
-    of regime/confidence/source-quality modifiers.  This is the canary-tier
+    of regime/confidence modifiers.  This is the canary-tier
     predictability guarantee: a TP placed at fixed 5R of the stop no matter
     what the dynamic adjustments would have preferred."""
     engine = RiskPolicyEngine({"rr_mode": "fixed_5r", "fixed_r_target": 5.0})
     # Use a signal that would *normally* earn a low reward_multiple
-    # (range regime, weak source, low confidence): under fixed_5r, all
+    # (range regime, low confidence): under fixed_5r, all
     # those dynamic knobs should be ignored.
     signal = _make_policy_signal(
         confidence=0.30,
         source_accuracy=0.30,
-        context={"atr_pct": 0.008, "expected_return": 0.02},
+        context={"atr_pct": 0.008},
     )
     policy = engine.resolve(
         signal,
         regime_data={"regime": "ranging", "confidence": 0.70},
-        source_policy={"quality": 0.30, "status": "degraded"},
     )
     assert policy.rr_mode == "fixed_5r"
     assert policy.reward_multiple == pytest.approx(5.0, abs=1e-3), (
@@ -141,13 +136,12 @@ def test_risk_policy_engine_hybrid_min_5r_floors_weak_signals():
     weak_signal = _make_policy_signal(
         confidence=0.30,
         source_accuracy=0.30,
-        context={"atr_pct": 0.008, "expected_return": 0.02},
+        context={"atr_pct": 0.008},
     )
     regime_data = {"regime": "ranging", "confidence": 0.70}
-    source_policy = {"quality": 0.30, "status": "degraded"}
 
-    dyn_policy = dyn_engine.resolve(weak_signal, regime_data=regime_data, source_policy=source_policy)
-    hyb_policy = hyb_engine.resolve(weak_signal, regime_data=regime_data, source_policy=source_policy)
+    dyn_policy = dyn_engine.resolve(weak_signal, regime_data=regime_data)
+    hyb_policy = hyb_engine.resolve(weak_signal, regime_data=regime_data)
 
     # dynamic_bounded should have produced low R (far below 5.0)
     assert dyn_policy.reward_multiple < 5.0
@@ -173,12 +167,11 @@ def test_risk_policy_engine_hybrid_min_5r_keeps_dynamic_upside_when_above_floor(
     strong_signal = _make_policy_signal(
         confidence=0.90,
         source_accuracy=0.85,
-        context={"atr_pct": 0.004, "expected_return": 0.30},
+        context={"atr_pct": 0.004},
     )
     policy = hyb_engine.resolve(
         strong_signal,
         regime_data={"regime": "trending_up", "confidence": 0.85},
-        source_policy={"quality": 0.80, "status": "healthy"},
     )
     # Dynamic path earns > 3.0 with these inputs, hybrid should preserve it
     assert policy.reward_multiple >= 3.0
@@ -203,13 +196,12 @@ def test_risk_policy_engine_cautious_short_caps_target_and_moves_breakeven_earli
         reason="weak short in uptrend",
         leverage=5,
         source_accuracy=0.55,
-        context={"atr_pct": 0.006, "expected_return": 0.10},
+        context={"atr_pct": 0.006},
     )
 
     policy = engine.resolve(
         signal,
         regime_data={"regime": "trending_up", "confidence": 0.80},
-        source_policy={"quality": 0.55, "status": "healthy"},
     )
 
     assert policy.reward_multiple <= 3.0
@@ -217,60 +209,28 @@ def test_risk_policy_engine_cautious_short_caps_target_and_moves_breakeven_earli
     assert "short_caution:shorter_time_stop" in policy.rationale
 
 
-def test_risk_policy_uses_data_quality_funding_memory_and_calibration():
-    engine = RiskPolicyEngine({"max_reward_multiple": 6.0})
-    healthy = TradeSignal(
-        coin="BTC",
-        side=SignalSide.LONG,
-        confidence=0.80,
-        source=SignalSource.STRATEGY,
-        reason="aligned high quality",
-        leverage=4,
-        source_accuracy=0.70,
-        context={
-            "atr_pct": 0.006,
-            "expected_return": 0.15,
-            "calibration_ece": 0.04,
-            "funding_rate": 0.0008,
-            "order_flow_imbalance": 0.35,
-        },
-    )
-    degraded = TradeSignal(
-        coin="BTC",
-        side=SignalSide.LONG,
-        confidence=0.80,
-        source=SignalSource.STRATEGY,
-        reason="same signal but degraded data",
-        leverage=4,
-        source_accuracy=0.70,
-        context={
-            "atr_pct": 0.006,
-            "expected_return": 0.15,
-            "calibration_ece": 0.26,
-            "funding_rate": -0.0012,
-            "spread_pct": 0.004,
-            "trade_memory": {"recommendation": "caution"},
-            "data_sources": {"polymarket": {"status": "degraded"}},
-            "order_flow_imbalance": -0.35,
-        },
-    )
+@pytest.mark.parametrize("side, paid", [(SignalSide.LONG, 0.0012), (SignalSide.SHORT, -0.0012)])
+def test_funding_that_must_be_paid_shortens_the_trade_and_its_target(side, paid):
+    engine = RiskPolicyEngine({"max_reward_multiple": 6.0, "short_caution_enabled": False})
 
-    healthy_policy = engine.resolve(
-        healthy,
-        regime_data={"regime": "trending_up", "confidence": 0.80},
-        source_policy={"quality": 0.70, "status": "healthy", "calibration": {"ece": 0.04}},
-    )
-    degraded_policy = engine.resolve(
-        degraded,
-        regime_data={"regime": "trending_up", "confidence": 0.80},
-        source_policy={"quality": 0.70, "status": "degraded", "calibration": {"ece": 0.26}},
-    )
+    def policy(rate):
+        signal = TradeSignal(coin="BTC", side=side, confidence=0.80, source=SignalSource.STRATEGY, reason="funding",
+                             leverage=4, context={"atr_pct": 0.012, "features": {"funding_rate": rate}})
+        return engine.resolve(signal, regime_data={"regime": "unknown"})
 
-    assert degraded_policy.reward_multiple < healthy_policy.reward_multiple
-    assert degraded_policy.time_limit_hours < healthy_policy.time_limit_hours
-    assert degraded_policy.calibration_ece == pytest.approx(0.26)
-    assert degraded_policy.memory_recommendation == "caution"
-    assert any("data_degraded" in r for r in degraded_policy.rationale)
+    against, received = policy(paid), policy(-paid)
+    assert against.reward_multiple < received.reward_multiple
+    assert against.time_limit_hours < received.time_limit_hours
+    assert any(note.startswith("funding_against") for note in against.rationale)
+
+
+def test_the_trust_in_a_source_does_not_move_its_stop_or_target():
+    """Past results say little about the next trade; they pause a source, they do not bend its exits."""
+    policies = []
+    for trust in (0.3, 0.7):
+        signal = _make_policy_signal(source_accuracy=trust, context={"atr_pct": 0.008})
+        policies.append(RiskPolicyEngine().resolve(signal, regime_data={"regime": "ranging"}))
+    assert policies[0] == policies[1]
 
 
 def test_risk_policy_engine_caps_extreme_price_distance_even_with_low_leverage():
@@ -283,7 +243,7 @@ def test_risk_policy_engine_caps_extreme_price_distance_even_with_low_leverage()
         reason="wide swing",
         leverage=1,
         source_accuracy=0.65,
-        context={"atr_pct": 0.006, "expected_return": 0.12},
+        context={"atr_pct": 0.006},
     )
     signal.risk.stop_loss_pct = 0.12
     signal.risk.take_profit_pct = 0.60
@@ -293,7 +253,6 @@ def test_risk_policy_engine_caps_extreme_price_distance_even_with_low_leverage()
     policy = engine.resolve(
         signal,
         regime_data={"regime": "trending_up", "confidence": 0.72},
-        source_policy={"quality": 0.62, "status": "healthy"},
     )
 
     assert policy.stop_roe_pct <= 0.025
@@ -396,103 +355,6 @@ def test_live_manage_open_positions_trails_stop_using_shadow_policy(monkeypatch)
     assert updates[0]["metadata_updates"]["risk_event"] == "trailing"
 
 
-def test_live_manage_open_positions_tightens_on_regime_reversal(monkeypatch):
-    updates = []
-    placed = []
-
-    class _FakeReversalManager:
-        def evaluate(self, **kwargs):
-            return RegimeReversalDecision(
-                action="tighten_stop",
-                reason="opposite_regime_confirmed_tighten_stop",
-                coin="ETH",
-                side="long",
-                reverse_side="short",
-                regime="crash",
-                confidence=0.82,
-                signal=-0.7,
-                confirmed_cycles=3,
-                stop_price=99.7,
-                metadata={"test": True},
-            )
-
-    monkeypatch.setattr(LiveTrader, "_load_credentials", _fake_live_credentials)
-    monkeypatch.setattr(LiveTrader, "_load_asset_index_map", lambda self: None)
-    monkeypatch.setattr(LiveTrader, "reconcile_positions", lambda self: None)
-
-    trader = LiveTrader(firewall=_AllowAllFirewall(), dry_run=False, max_order_usd=1_000_000)
-    trader.regime_reversal_manager = _FakeReversalManager()
-
-    monkeypatch.setattr(
-        "src.trading.live_trader.db.get_open_paper_trades",
-        lambda: [
-            {
-                "id": 10,
-                "coin": "ETH",
-                "side": "long",
-                "entry_price": 100.0,
-                "size": 1.0,
-                "leverage": 5.0,
-                "opened_at": datetime.now(timezone.utc).isoformat(),
-                "metadata": {
-                    "risk_policy": {
-                        "stop_roe_pct": 0.05,
-                        "take_profit_roe_pct": 0.25,
-                        "reward_multiple": 5.0,
-                        "time_limit_hours": 24.0,
-                        "breakeven_at_r": 1.0,
-                        "breakeven_buffer_roe_pct": 0.005,
-                        "trail_after_r": 2.0,
-                        "trailing_enabled": True,
-                        "trailing_distance_roe_pct": 0.0375,
-                    }
-                },
-            }
-        ],
-    )
-    monkeypatch.setattr(
-        trader,
-        "get_positions",
-        lambda **kw: [
-            {
-                "coin": "ETH",
-                "side": "long",
-                "size": 1.0,
-                "szi": 1.0,
-                "entry_price": 100.0,
-                "entryPx": 100.0,
-                "leverage": 5.0,
-            }
-        ],
-    )
-    monkeypatch.setattr(trader, "_get_mid_price", lambda coin: 100.0)
-    monkeypatch.setattr(trader, "get_open_orders", lambda **kw: [])
-    monkeypatch.setattr(trader, "_protective_order_oids", lambda coin: set())
-    monkeypatch.setattr(
-        trader,
-        "_place_protective_orders_with_retries",
-        lambda coin, close_side, size, sl_price, tp_price: (
-            placed.append((coin, close_side, size, sl_price, tp_price)) or {"status": "success"},
-            {"status": "success"},
-            1,
-        ),
-    )
-    monkeypatch.setattr(
-        trader,
-        "_update_shadow_trade_risk_levels",
-        lambda trades, **kwargs: updates.append(kwargs),
-    )
-    monkeypatch.setattr(trader, "_publish_regime_reversal_event", lambda *args, **kwargs: None)
-
-    summary = trader.manage_open_positions()
-
-    assert summary["updated"] == 1
-    assert summary["regime_reversal_tightened"] == 1
-    assert placed[0][3] == pytest.approx(99.7)
-    assert updates[0]["metadata_updates"]["risk_event"] == "regime_reversal_tighten"
-    assert updates[0]["metadata_updates"]["regime_reversal"]["reverse_side"] == "short"
-
-
 def test_live_manage_open_positions_closes_on_time_limit(monkeypatch):
     close_calls = []
     updates = []
@@ -563,52 +425,3 @@ def test_live_manage_open_positions_closes_on_time_limit(monkeypatch):
     assert summary["closed"] == 1
     assert close_calls == ["BTC"]
     assert updates[0]["metadata_updates"]["risk_event"] == "time_limit"
-
-
-def test_validate_risk_policy_walkforward_scores_sources_and_windows():
-    base_time = datetime(2026, 4, 1, tzinfo=timezone.utc)
-    closed = []
-
-    for idx in range(24):
-        closed.append(
-            {
-                "status": "closed",
-                "coin": "ETH",
-                "side": "long",
-                "entry_price": 100.0,
-                "size": 1.0,
-                "leverage": 2.0,
-                "pnl": 3.0 if idx % 4 else 1.0,
-                "opened_at": (base_time + timedelta(hours=idx)).isoformat(),
-                "closed_at": (base_time + timedelta(hours=idx, minutes=30)).isoformat(),
-                "metadata": {"source": "strategy"},
-            }
-        )
-
-    for idx in range(18):
-        closed.append(
-            {
-                "status": "closed",
-                "coin": "BTC",
-                "side": "short",
-                "entry_price": 100.0,
-                "size": 1.0,
-                "leverage": 2.0,
-                "pnl": -1.0 if idx % 2 else 0.2,
-                "opened_at": (base_time + timedelta(days=2, hours=idx)).isoformat(),
-                "closed_at": (base_time + timedelta(days=2, hours=idx, minutes=20)).isoformat(),
-                "metadata": {"source": "copy_trade"},
-            }
-        )
-
-    result = validate_risk_policy_walkforward(
-        closed,
-        min_train_trades=8,
-        min_test_trades=4,
-        max_windows=3,
-    )
-
-    assert result["summary"]["sources"] == 2
-    strategy_row = next(row for row in result["by_source"] if row["source"] == "strategy")
-    assert strategy_row["windows"]
-    assert strategy_row["total"]["count"] == 24

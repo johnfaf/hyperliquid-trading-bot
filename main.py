@@ -9,7 +9,7 @@ Slim orchestrator.  All heavy logic lives in domain modules:
   src/core/health_registry.py    — per-subsystem health states
   src/core/task_runner.py        — supervised background threads
   src/core/cycles/               — research, trading, fast, reporting cycles
-  cli.py                         — CLI entrypoints (backtest, bootstrap, etc.)
+  cli.py                         — the command-line options
 
 Usage:
     python main.py              # Run the full bot loop
@@ -17,7 +17,6 @@ Usage:
     python main.py --core-only  # Run with fundable-core profile only
     python main.py --report     # Generate a report and exit
     python main.py --status     # Print current status and exit
-    python main.py --bootstrap  # Cold-start DB seeding
 """
 import os
 import signal
@@ -25,7 +24,7 @@ import sys
 import threading
 import time
 
-# Force unbuffered stdout/stderr for Docker/Railway log visibility
+# Force unbuffered stdout/stderr so that the container's log shows each line at once
 # Belt-and-suspenders: also set via PYTHONUNBUFFERED=1 in Dockerfile
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(line_buffering=True, encoding="utf-8", errors="backslashreplace")
@@ -35,7 +34,7 @@ if hasattr(sys.stderr, 'reconfigure'):
 sys.path.insert(0, os.path.dirname(__file__))
 
 # Load .env BEFORE importing config so os.environ.get() calls pick up values.
-# On Railway/Docker the vars come from the platform; load_dotenv() is a no-op
+# In a container the vars come from outside; load_dotenv() is a no-op
 # when variables are already set, so this is always safe to call.
 try:
     from dotenv import load_dotenv
@@ -74,14 +73,11 @@ from src.core.cycles.fast_cycle import (
     DEFAULT_KILL_SWITCH_FILE,
 )
 from src.core.cycles.reporting_cycle import run_reporting
-from src.core.cycles.feature_cycle import run_feature_cycle, backfill_all as backfill_features, feature_store_is_empty
 from src.data import database as db
 from src.data.database import backup_to_json
 
 from cli import (
     build_parser,
-    bootstrap_seed_data,
-    run_cli_backtest,
     run_candle_backtest,
     run_cache_list,
     run_diagnose_cli,
@@ -230,7 +226,6 @@ class HyperliquidResearchBot:
         self.runtime_config = RuntimeConfigManager()
         self.runtime_config.poll(self.container, force=True)
         self.runtime_monitor = RuntimeIncidentMonitor()
-        self.auto_backtest_loop = None
 
         # Wire Telegram critical alert for any subsystem that transitions
         # to FAILED — operator is notified within seconds, not on next log read.
@@ -239,17 +234,6 @@ class HyperliquidResearchBot:
             health_registry.set_failure_callback(send_subsystem_failure_alert)
         except Exception as exc:
             self.logger.warning("Could not wire failure alert callback: %s", exc)
-
-        # ── Feature store initial backfill (Postgres-only, non-blocking) ──
-        if getattr(config, "POSTGRES_DSN", ""):
-            try:
-                from src.data.db.router import init_postgres_schema
-                init_postgres_schema()
-                if feature_store_is_empty():
-                    self.logger.info("Feature store empty — running initial backfill…")
-                    backfill_features(self.container)
-            except Exception as exc:
-                self.logger.warning("Feature store init skipped: %s", exc)
 
         # ── Supervised background tasks ──
         self.task_runner = SupervisedTaskRunner(health_registry=health_registry)
@@ -288,10 +272,6 @@ class HyperliquidResearchBot:
             0.0,
             float(os.environ.get("BG_HEARTBEAT_STARTUP_DELAY_S", "5")),
         )
-        polymarket_startup_delay = max(
-            0.0,
-            float(os.environ.get("BG_POLYMARKET_STARTUP_DELAY_S", "20")),
-        )
         options_startup_delay = max(
             0.0,
             float(os.environ.get("BG_OPTIONS_FLOW_STARTUP_DELAY_S", "40")),
@@ -304,20 +284,6 @@ class HyperliquidResearchBot:
             max_retries=3,
         )
         health_registry.register("bg-heartbeat", affects_trading=False)
-
-        if self.container.polymarket:
-            self.task_runner.register(
-                "bg-polymarket",
-                self._polymarket_scan,
-                interval_seconds=config.POLYMARKET_SCAN_INTERVAL,
-                initial_delay_seconds=polymarket_startup_delay,
-                max_retries=10,
-            )
-            health_registry.register("bg-polymarket", affects_trading=False)
-            if defer_scanner_startup:
-                self._deferred_background_task_names.append("bg-polymarket")
-            else:
-                self._startup_background_task_names.append("bg-polymarket")
 
         if self.container.options_scanner:
             self.task_runner.register(
@@ -332,41 +298,6 @@ class HyperliquidResearchBot:
                 self._deferred_background_task_names.append("bg-options-flow")
             else:
                 self._startup_background_task_names.append("bg-options-flow")
-
-        if _bool_config(os.environ.get("AUTO_BACKTEST_LOOP_ENABLED", "false")):
-            try:
-                from src.learning.auto_backtest_loop import (
-                    AutoBacktestConfig,
-                    AutoBacktestLoop,
-                )
-
-                auto_bt_config = AutoBacktestConfig.from_env()
-                self.auto_backtest_loop = AutoBacktestLoop(auto_bt_config)
-                self.task_runner.register(
-                    "bg-auto-backtest",
-                    self._auto_backtest_cycle,
-                    interval_seconds=auto_bt_config.interval_seconds,
-                    initial_delay_seconds=auto_bt_config.startup_delay_seconds,
-                    max_retries=2,
-                    auto_recover_cooldown_s=max(300.0, auto_bt_config.interval_seconds / 2.0),
-                )
-                # Long-cadence worker: only heartbeats AFTER each cycle completes,
-                # so the global 5–10 min stale threshold would warn every interval.
-                # Tell the registry the expected cadence so stale-check uses 1.5×
-                # the cycle interval (e.g. 6h cycle → 9h stale threshold).
-                health_registry.register(
-                    "bg-auto-backtest",
-                    affects_trading=False,
-                    expected_interval_s=float(auto_bt_config.interval_seconds),
-                )
-                self._startup_background_task_names.append("bg-auto-backtest")
-                self.logger.info(
-                    "Auto-backtest loop enabled: interval=%ss startup_delay=%ss",
-                    auto_bt_config.interval_seconds,
-                    auto_bt_config.startup_delay_seconds,
-                )
-            except Exception as exc:
-                self.logger.warning("Auto-backtest loop not registered: %s", exc)
 
         if config.CRASH_BUYER_ENABLED:
             try:
@@ -399,13 +330,36 @@ class HyperliquidResearchBot:
             except Exception as exc:
                 self.logger.warning("Polymarket reward offers not started: %s", exc)
 
+        from src.analysis import refused_signals
+
+        self.task_runner.register("bg-refused-signals", refused_signals.update,
+                                  interval_seconds=refused_signals.EVERY_S, initial_delay_seconds=300)
+        health_registry.register("bg-refused-signals", affects_trading=False,
+                                 expected_interval_s=float(refused_signals.EVERY_S))
+        self._startup_background_task_names.append("bg-refused-signals")
+
+        from src.data import housekeeping
+
+        self.task_runner.register("bg-housekeeping", housekeeping.tidy,
+                                  interval_seconds=housekeeping.EVERY_S, initial_delay_seconds=600)
+        health_registry.register("bg-housekeeping", affects_trading=False)
+        self._startup_background_task_names.append("bg-housekeeping")
+
+        from src.data import historical_market_data
+
+        self.task_runner.register("bg-market-history", historical_market_data.store_market_snapshot,
+                                  interval_seconds=historical_market_data.EVERY_S, initial_delay_seconds=120)
+        health_registry.register("bg-market-history", affects_trading=False,
+                                 expected_interval_s=float(historical_market_data.EVERY_S))
+        self._startup_background_task_names.append("bg-market-history")
+
         if not self._deferred_background_task_names:
             self._deferred_background_tasks_started = True
 
     def _start_boot_background_tasks(self) -> None:
         """Start only the startup-safe background tasks.
 
-        The trading cycle already runs options/polymarket scans inline on boot.
+        The trading cycle already runs an options scan inline on boot.
         Deferring those non-critical background scanners until the first trading
         cycle completes avoids duplicate market scans and SQLite write
         contention during startup.
@@ -453,19 +407,8 @@ class HyperliquidResearchBot:
                 ", ".join(started),
             )
 
-    def _polymarket_scan(self):
-        self.container.polymarket.scan_markets()
-        self.container.polymarket.get_market_sentiment()
-
     def _options_scan(self):
         self.container.options_scanner.scan_flow()
-
-    def _auto_backtest_cycle(self):
-        if self.auto_backtest_loop is None:
-            return
-        result = self.auto_backtest_loop.run_cycle()
-        if result.status == "failed":
-            raise RuntimeError("; ".join(result.errors) or "auto-backtest cycle failed")
 
     def _background_heartbeat(self):
         heartbeat_active(self.container, health_registry)
@@ -479,41 +422,15 @@ class HyperliquidResearchBot:
     # ── Discovery timer persistence ───────────────────────────
 
     def _save_last_discovery_time(self):
-        try:
-            with db.get_connection() as conn:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS bot_state "
-                    "(key TEXT PRIMARY KEY, value TEXT)"
-                )
-                conn.execute(
-                    "INSERT INTO bot_state (key, value) VALUES (?, ?) "
-                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                    ("last_discovery_ts", str(self._last_discovery)),
-                )
-        except Exception:
-            pass
+        db.set_bot_state("last_wallet_search", self._last_discovery)
 
     def _restore_last_discovery_time(self) -> float:
-        try:
-            with db.get_connection() as conn:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS bot_state "
-                    "(key TEXT PRIMARY KEY, value TEXT)"
-                )
-                row = conn.execute(
-                    "SELECT value FROM bot_state WHERE key = ?",
-                    ("last_discovery_ts",),
-                ).fetchone()
-            return float(row["value"]) if row else 0.0
-        except Exception as exc:
-            self.logger.warning("Could not restore last discovery timestamp: %s", exc)
-            return 0.0
+        return db.get_bot_state("last_wallet_search", 0.0)
 
     # ── Scheduling loops ──────────────────────────────────────
 
     def _run_discovery(self):
         self.runtime_config.poll(self.container)
-        run_feature_cycle(self.container, tier="daily")
         run_discovery(self.container)
         heartbeat_active(self.container, health_registry)
         self.runtime_monitor.evaluate_and_alert(
@@ -603,7 +520,6 @@ class HyperliquidResearchBot:
         except Exception as exc:
             self.logger.warning("Kill-switch check failed before trading cycle: %s", exc)
         self._cycle_count += 1
-        run_feature_cycle(self.container, tier="trading")
         run_trading_cycle(self.container, self._cycle_count)
         run_reporting(self.container, self._cycle_count, health_registry)
         heartbeat_active(self.container, health_registry)
@@ -934,22 +850,11 @@ class HyperliquidResearchBot:
                         strategy_status,
                     )
                     self._start_discovery_async("startup_empty_strategy_pool")
-                restored_ts = self._restore_last_discovery_time()
-                if (
-                    not strategy_refresh_needed
-                    and restored_ts
-                    and (time.time() - restored_ts) < config.DISCOVERY_CYCLE_INTERVAL
-                ):
-                    self._last_discovery = restored_ts
-                    remaining_h = (config.DISCOVERY_CYCLE_INTERVAL - (time.time() - restored_ts)) / 3600
-                    self.logger.info("Restored discovery timer, next in %.1fh", remaining_h)
-                else:
-                    self._last_discovery = time.time()
-                    self.logger.info(
-                        "DB has %d traders; strategy_status=%s -- next scheduled "
-                        "discovery in %.0fh",
-                        trader_count, strategy_status, config.DISCOVERY_CYCLE_INTERVAL / 3600,
-                    )
+                # An overdue search runs at once.  Waiting a day after every restart could put it off for good.
+                self._last_discovery = self._restore_last_discovery_time()
+                due_in = max(0.0, self._last_discovery + config.DISCOVERY_CYCLE_INTERVAL - time.time())
+                self.logger.info("DB has %d traders; strategy_status=%s -- next discovery in %.1fh",
+                                 trader_count, strategy_status, due_in / 3600)
 
             # Independent kill-switch watchdog (P0-1)
             # Polls /data/KILL_SWITCH on a 1s cadence regardless of what the
@@ -1036,12 +941,6 @@ class HyperliquidResearchBot:
             stop_websocket()
         except Exception as exc:
             self.logger.warning("Market websocket stop failed: %s", exc)
-        try:
-            if getattr(self.container, "dashboard", None):
-                self.container.dashboard.shutdown()
-                self.container.dashboard.server_close()
-        except Exception as exc:
-            self.logger.warning("Dashboard shutdown failed: %s", exc)
         self.logger.info("Bot stopped.")
         if self.container.reporter:
             self.container.reporter.generate_daily_report()
@@ -1054,36 +953,8 @@ def main():
     args = parser.parse_args()
 
     # Commands that don't need the full bot
-    if getattr(args, "command", None) == "investor_report":
-        import json as _json
-
-        from scripts.investor_report import generate_investor_report
-
-        result = generate_investor_report(
-            window=args.window,
-            out=args.out,
-            capital=args.capital,
-            num_trials=args.num_trials,
-            candle_cache_db=args.candle_cache_db,
-            dataset_dir=args.dataset_dir,
-            require_parquet=args.require_parquet,
-        )
-        print(_json.dumps({
-            "out": result["out"],
-            "dataset_sha256": result["dataset_sha256"],
-            "trade_csv": result["trade_csv"],
-            "checksum_path": result["checksum_path"],
-            "evidence_class": result["evidence_class"],
-        }, indent=2))
-        return
-
-    if args.bootstrap:
-        logger = setup_logging()
-        bootstrap_seed_data(logger, days=args.bootstrap_days)
-        return
-
     if args.reset_paper:
-        init_database(setup_logging())
+        init_database(setup_logging(), repair=False)
         balance = args.reset_balance or config.PAPER_TRADING_INITIAL_BALANCE
         if _refuse_destructive_cli_if_live("--reset-paper", args):
             raise SystemExit(2)
@@ -1132,10 +1003,6 @@ def main():
 
     if args.candle_backtest:
         run_candle_backtest(setup_logging(), args)
-        return
-
-    if args.backtest:
-        run_cli_backtest(setup_logging(), args)
         return
 
     # Commands that need the bot

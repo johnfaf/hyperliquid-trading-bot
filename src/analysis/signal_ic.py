@@ -126,15 +126,18 @@ def source_ic_weight(source_key: str, db_path: str, *, min_n: float = 20.0,
 
 
 def load_records(db_path: str) -> List[Tuple[str, float, float]]:
-    """Load (source_key, predicted_confidence, pnl) from calibration_records."""
+    """Load (source_key, predicted_confidence, pnl) from calibration_records.
+
+    Their keys also name the side and the market phase; this check is about the source alone."""
     import sqlite3
+    from src.signals.calibration import decompose_calibration_key
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         cur = conn.execute(
             "SELECT source_key, predicted_confidence, pnl FROM calibration_records "
             "WHERE pnl IS NOT NULL AND predicted_confidence IS NOT NULL"
         )
-        return [(r[0], r[1], r[2]) for r in cur.fetchall()]
+        return [(decompose_calibration_key(r[0])[0], r[1], r[2]) for r in cur.fetchall()]
     except Exception:
         return []
     finally:

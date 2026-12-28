@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "partials/desk_macros.html" import icon, badge, money, job %}
+{% from "partials/desk_macros.html" import icon, badge, money, job, no_host_status %}
 {% block content %}
 {% set pilot = desk.host.get("stock_pilot") or {} %}
 {% set rows = pilot.get("decisions", []) %}
@@ -14,6 +14,8 @@
       <a href="/stock-pilot" class="desk-icon-btn" title="Refresh stock pilot" aria-label="Refresh stock pilot">{{ icon("refresh") }}</a>
     </div>
   </header>
+
+  {% if not desk.host %}<section class="desk-panel">{{ no_host_status() }}</section>{% endif %}
 
   {% set signal = pilot.get("daily_signal") %}
   {% if signal %}

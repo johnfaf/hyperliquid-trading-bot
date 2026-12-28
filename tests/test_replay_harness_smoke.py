@@ -158,15 +158,15 @@ def test_harness_report_records_api_and_stub_activity():
         for _ in h.iter_ticks(step_ms=step):
             h.api.post({"type": "allMids"})
             h.api.post({"type": "metaAndAssetCtxs"})
-            h.stubs["polymarket"].get_market_sentiment()
-            h.stubs["macro_regime"].get_risk_posture()
+            h.stubs["options_scanner"].scan_flow()
+            h.stubs["event_scanner"].get_risk_state()
             tick_count += 1
         report = h.build_report(tick_count=tick_count, step_ms=step)
     assert report.tick_count == tick_count
     assert report.api_calls_by_type["allMids"] == tick_count
     assert report.api_calls_by_type["metaAndAssetCtxs"] == tick_count
-    assert report.stub_calls["polymarket"]["get_market_sentiment"] == tick_count
-    assert report.stub_calls["macro_regime"]["get_risk_posture"] == tick_count
+    assert report.stub_calls["options_scanner"]["scan_flow"] == tick_count
+    assert report.stub_calls["event_scanner"]["get_risk_state"] == tick_count
 
 
 def test_harness_strict_mode_raises_on_unknown_req_type():

@@ -1,30 +1,21 @@
 import logging
 import json
-import os
-import sqlite3
 import sys
-import tempfile
 import threading
 import types
-from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
 
 import config
 import main
-from src.core import boot
 from src.core.api_manager import Priority
 from src.core.cycles.fast_cycle import check_file_kill_switch, run_fast_cycle
 from src.core.cycles.reporting_cycle import run_reporting
 from src.core.cycles.trading_cycle import (
     _execute_signal_live,
-    _execute_lcrs_signals,
     _execute_options_flow_trades,
-    _get_dynamic_sizing,
     _live_safety_stop_reason,
-    _process_closed_trades,
-    _run_alpha_arena,
 )
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
 from src.core.live_execution import (
@@ -41,7 +32,6 @@ from src.signals.signal_schema import (
     TradeSignal,
     signal_from_execution_dict,
 )
-from src.signals.agent_scoring import AgentScorer, SourceScore
 from src.trading.portfolio_rotation import PortfolioRotationManager, RotationDecision
 from src.trading.live_trader import (
     HyperliquidSigner,
@@ -92,100 +82,6 @@ def test_live_trader_extracts_resting_order_ids_from_hyperliquid_statuses():
     }
 
     assert LiveTrader._extract_resting_order_ids(result) == [123, 456, 789]
-
-
-def test_trading_cycle_keeps_rl_sizer_shadow_only_by_default(monkeypatch):
-    class _Sizing:
-        position_pct = 0.03
-        position_usd = 300.0
-
-    class _Kelly:
-        def __init__(self):
-            self.called = False
-
-        def get_sizing(self, **kwargs):
-            self.called = True
-            return _Sizing()
-
-    class _RL:
-        def get_sizing(self, **kwargs):
-            raise AssertionError("RL sizing must not control orders while shadow-only")
-
-    container = types.SimpleNamespace(kelly_sizer=_Kelly(), rl_sizer=_RL())
-    monkeypatch.setattr(config, "RL_SIZER_APPLY_TO_ORDERS", False, raising=False)
-
-    sizing = _get_dynamic_sizing(container, "momentum", 10_000.0, 0.7)
-
-    assert sizing.position_pct == pytest.approx(0.03)
-    assert container.kelly_sizer.called is True
-
-
-def test_shadow_mode_allows_missing_rotation_threshold_envs(monkeypatch):
-    logger = logging.getLogger("test-shadow")
-    monkeypatch.setattr(config, "ROTATION_ENGINE_ENABLED", True)
-    monkeypatch.setattr(config, "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", True)
-    monkeypatch.setattr(config, "ROTATION_DRY_RUN_TELEMETRY", True)
-    monkeypatch.setattr(config, "ROTATION_SHADOW_MODE_DAYS", 7)
-
-    required = [
-        "PORTFOLIO_REPLACEMENT_THRESHOLD",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_CYCLE",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_HOUR",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_DAY",
-        "PORTFOLIO_FORCED_EXIT_COOLDOWN_MINUTES",
-        "PORTFOLIO_ROUND_TRIP_BLOCK_MINUTES",
-        "PORTFOLIO_MAX_COIN_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_SIDE_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_CLUSTER_EXPOSURE_PCT",
-        "PORTFOLIO_TRANSACTION_COST_WEIGHT",
-        "PORTFOLIO_CHURN_PENALTY",
-        "PORTFOLIO_EXPECTED_SLIPPAGE_BPS",
-    ]
-    for env_name in required:
-        monkeypatch.delenv(env_name, raising=False)
-
-    boot.validate_operational_controls(logger)
-
-
-def test_default_rotation_controls_allow_built_in_thresholds(monkeypatch):
-    logger = logging.getLogger("test-live-default-thresholds")
-    monkeypatch.setattr(config, "ROTATION_ENGINE_ENABLED", True)
-    monkeypatch.setattr(config, "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", False)
-    monkeypatch.setattr(config, "ROTATION_DRY_RUN_TELEMETRY", False)
-
-    required = [
-        "PORTFOLIO_REPLACEMENT_THRESHOLD",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_CYCLE",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_HOUR",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_DAY",
-        "PORTFOLIO_FORCED_EXIT_COOLDOWN_MINUTES",
-        "PORTFOLIO_ROUND_TRIP_BLOCK_MINUTES",
-        "PORTFOLIO_MAX_COIN_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_SIDE_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_CLUSTER_EXPOSURE_PCT",
-        "PORTFOLIO_TRANSACTION_COST_WEIGHT",
-        "PORTFOLIO_CHURN_PENALTY",
-        "PORTFOLIO_EXPECTED_SLIPPAGE_BPS",
-    ]
-    for env_name in required:
-        monkeypatch.delenv(env_name, raising=False)
-
-    boot.validate_operational_controls(logger)
-
-
-def test_live_mode_still_requires_explicit_rotation_threshold_envs(monkeypatch):
-    logger = logging.getLogger("test-live-thresholds")
-    monkeypatch.setattr(config, "ROTATION_ENGINE_ENABLED", True)
-    monkeypatch.setattr(config, "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", True)
-    monkeypatch.setattr(config, "ROTATION_DRY_RUN_TELEMETRY", False)
-
-    monkeypatch.delenv("PORTFOLIO_REPLACEMENT_THRESHOLD", raising=False)
-
-    try:
-        boot.validate_operational_controls(logger)
-        assert False, "Expected RuntimeError when live mode lacks explicit thresholds"
-    except RuntimeError as exc:
-        assert "PORTFOLIO_REPLACEMENT_THRESHOLD" in str(exc)
 
 
 def test_signal_from_execution_dict_preserves_trade_metadata():
@@ -351,52 +247,6 @@ def test_live_dual_control_derives_missing_rolling_drawdown_cap(monkeypatch):
     assert trader._max_drawdown_usd == pytest.approx(12.5)
 
 
-def test_dynamic_source_policy_caps_active_sources():
-    scorer = AgentScorer(
-        {
-            "policy_enabled": True,
-            "policy_min_closed_trades": 3,
-            "policy_keep_top_n": 5,
-            "policy_pause_weight": 0.12,
-            "policy_degrade_weight": 0.32,
-            "policy_dynamic_caps_enabled": True,
-            "policy_active_min_signals_per_day": 2,
-            "policy_active_max_signals_per_day": 6,
-            "policy_strong_min_closed_trades": 12,
-            "policy_strong_win_rate": 0.55,
-            "policy_strong_recent_pnl_floor": 0.0,
-        }
-    )
-    source = "strategy:edge"
-    scorer.scores = {}
-    scorer._trade_history = {}
-    scorer.scores[source] = SourceScore(
-        source_key=source,
-        total_signals=12,
-        correct_signals=9,
-        total_pnl=12.0,
-        accuracy=0.75,
-        weighted_accuracy=0.75,
-        dynamic_weight=0.80,
-    )
-    scorer._trade_history[source] = [
-        {
-            "signal_id": f"s{i}",
-            "pnl": 1.0,
-            "correct": i < 9,
-            "return_pct": 0.01,
-            "timestamp": "2026-01-01T00:00:00+00:00",
-        }
-        for i in range(12)
-    ]
-
-    policy = scorer.get_source_policy(source)
-
-    assert policy["status"] == "active"
-    assert 2 < policy["max_signals_per_day"] <= 6
-    assert policy["dynamic_cap_reason"].startswith("active_dynamic_edge=")
-
-
 def test_live_source_cap_honors_static_ceiling_unless_expansion_enabled():
     trader = LiveTrader.__new__(LiveTrader)
     trader.max_orders_per_source_per_day = 3
@@ -459,7 +309,6 @@ def test_fast_cycle_runs_live_order_hygiene_on_cadence(monkeypatch):
     monkeypatch.setattr("src.core.cycles.fast_cycle.check_file_kill_switch", lambda _container: False)
     monkeypatch.setattr("src.core.cycles.fast_cycle.is_live_trading_active", lambda _container: True)
     monkeypatch.setattr("src.core.cycles.fast_cycle.sync_shadow_book_to_live", lambda _container: [])
-    monkeypatch.setattr("src.core.cycles.fast_cycle._scan_whale_trades", lambda _container: None)
     monkeypatch.setenv("LIVE_ORDER_HYGIENE_AUDIT_INTERVAL_CYCLES", "5")
 
     run_fast_cycle(container, cycle_count=4)
@@ -476,8 +325,6 @@ def test_run_reporting_skips_false_positive_stale_warning(monkeypatch):
         {
             "reporter": None,
             "paper_trader": None,
-            "shadow_tracker": None,
-            "cross_venue_hedger": None,
             "scorer": None,
         },
     )()
@@ -751,7 +598,7 @@ def test_execute_signal_keeps_existing_protection_before_new_fill_bracket(monkey
         },
     )
     monkeypatch.setattr(LiveTrader, "_get_mid_price", lambda self, coin: 2000.0)
-    monkeypatch.setattr(LiveTrader, "_cancel_protective_orders", lambda self, coin: events.append(("cancel", coin)) or 2)
+    monkeypatch.setattr(LiveTrader, "cancel_order", lambda self, coin, oid: events.append(("cancel", coin)) or True)
     monkeypatch.setattr(
         LiveTrader,
         "place_trigger_order",
@@ -819,7 +666,6 @@ def test_execute_signal_protects_only_new_fill_when_existing_protection_not_visi
         },
     )
     monkeypatch.setattr(LiveTrader, "_get_mid_price", lambda self, coin: 2000.0)
-    monkeypatch.setattr(LiveTrader, "_cancel_protective_orders", lambda self, coin: 0)
     monkeypatch.setattr(
         LiveTrader,
         "place_trigger_order",
@@ -1233,127 +1079,6 @@ def test_free_margin_prefers_account_value_minus_used_margin_over_withdrawable()
     assert LiveTrader._extract_free_margin_from_state(state) == 850.0
 
 
-def test_execute_lcrs_signals_live_path_executes_signal(monkeypatch):
-    executed = []
-
-    class FakeLiveTrader:
-        def get_account_value(self):
-            return 1000.
-
-        def execute_signal(self, signal, bypass_firewall=False):
-            executed.append((signal.coin, signal.side.value, bypass_firewall))
-            return {"status": "success", "coin": signal.coin}
-
-    class FakeFirewall:
-        def validate(self, signal, **kwargs):
-            return True, "ok"
-
-    container = type(
-        "Container",
-        (),
-        {
-            "live_trader": FakeLiveTrader(),
-            "firewall": FakeFirewall(),
-            "kelly_sizer": None,
-            "trade_memory": None,
-            "llm_filter": None,
-        },
-    )()
-
-    monkeypatch.setattr("src.core.cycles.trading_cycle.is_live_trading_active", lambda container: True)
-    monkeypatch.setattr("src.core.cycles.trading_cycle.get_execution_open_positions", lambda container: [])
-    monkeypatch.setattr("src.notifications.telegram_bot.is_configured", lambda: False)
-
-    _execute_lcrs_signals(
-        container,
-        [
-            {
-                "coin": "ETH",
-                "side": "long",
-                "confidence": 0.7,
-                "price": 2000.0,
-                "leverage": 2,
-                "stop_loss": 1950.0,
-                "take_profit": 2100.0,
-                "features": {"setup_type": "reversal"},
-            }
-        ],
-        {"overall_regime": "neutral"},
-    )
-
-    assert executed == [("ETH", "long", True)]
-
-
-def test_execute_lcrs_live_sizing_uses_live_account_balance(monkeypatch):
-    seen = {}
-    executed = []
-
-    class FakeLiveTrader:
-        def is_live_enabled(self):
-            return True
-
-        def is_deployable(self):
-            return True
-
-        def get_account_value(self):
-            return 42.0
-
-        def execute_signal(self, signal, bypass_firewall=False):
-            executed.append((signal.coin, signal.position_pct))
-            return {"status": "success", "coin": signal.coin}
-
-    class FakeFirewall:
-        def validate(self, signal, **kwargs):
-            return True, "ok"
-
-    class FakeKellySizer:
-        def get_sizing(self, strategy_key, account_balance, signal_confidence):
-            seen["strategy_key"] = strategy_key
-            seen["account_balance"] = account_balance
-            seen["signal_confidence"] = signal_confidence
-            return types.SimpleNamespace(position_pct=0.123)
-
-    container = type(
-        "Container",
-        (),
-        {
-            "live_trader": FakeLiveTrader(),
-            "firewall": FakeFirewall(),
-            "kelly_sizer": FakeKellySizer(),
-            "rl_sizer": None,
-            "trade_memory": None,
-            "llm_filter": None,
-        },
-    )()
-
-    monkeypatch.setattr("src.core.cycles.trading_cycle.is_live_trading_active", lambda container: True)
-    monkeypatch.setattr("src.core.cycles.trading_cycle.get_execution_open_positions", lambda container: [])
-    monkeypatch.setattr("src.core.cycles.trading_cycle.db.get_paper_account", lambda: {"balance": 10_000.0})
-    monkeypatch.setattr("src.notifications.telegram_bot.is_configured", lambda: False)
-
-    _execute_lcrs_signals(
-        container,
-        [
-            {
-                "coin": "ETH",
-                "side": "long",
-                "confidence": 0.7,
-                "price": 2000.0,
-                "leverage": 2,
-                "stop_loss": 1950.0,
-                "take_profit": 2100.0,
-                "features": {"setup_type": "reversal", "volatility": 0.02},
-            }
-        ],
-        {"overall_regime": "neutral"},
-    )
-
-    assert seen["strategy_key"] == "liquidation_reversal"
-    assert seen["account_balance"] == 42.0
-    assert seen["signal_confidence"] == 0.7
-    assert executed == [("ETH", 0.06)]  # sizing cannot enlarge the risk-policy allocation
-
-
 def test_execute_options_flow_live_path_executes_signal(monkeypatch):
     executed = []
 
@@ -1480,6 +1205,11 @@ def test_execute_options_flow_live_precomputes_size_for_firewall(monkeypatch):
             seen["account_balance"] = kwargs.get("account_balance")
             return False, "risk_blocked"
 
+    class FakeKellySizer:
+        def get_sizing(self, strategy_key, account_balance, signal_confidence):
+            seen["sizing_balance"] = account_balance
+            return types.SimpleNamespace(position_pct=0.123)
+
     container = type(
         "Container",
         (),
@@ -1487,6 +1217,7 @@ def test_execute_options_flow_live_precomputes_size_for_firewall(monkeypatch):
             "live_trader": FakeLiveTrader(),
             "firewall": FakeFirewall(),
             "agent_scorer": None,
+            "kelly_sizer": FakeKellySizer(),
             "options_scanner": type(
                 "Scanner",
                 (),
@@ -1497,7 +1228,7 @@ def test_execute_options_flow_live_precomputes_size_for_firewall(monkeypatch):
                             "direction": "BULLISH",
                             "conviction_pct": 75,
                             "net_flow": 100000.0,
-                            "total_prints": 3,
+                            "total_prints": 50,
                         }
                     ]
                 },
@@ -1513,8 +1244,8 @@ def test_execute_options_flow_live_precomputes_size_for_firewall(monkeypatch):
     _execute_options_flow_trades(container, {"overall_regime": "neutral"})
 
     assert executed == []
-    assert seen["account_balance"] == 20.0
-    assert abs(seen["size"] - 0.0004) < 1e-12  # 4% of the $20 wallet, not a $1000 ceiling
+    assert seen["account_balance"] == seen["sizing_balance"] == 20.0
+    assert abs(seen["size"] - 0.0004) < 1e-12  # 4% of the $20 wallet: neither a $1000 ceiling nor the sizer's 12.3%
 
 
 def test_execute_signal_live_logs_warning_for_insufficient_margin(monkeypatch, caplog):
@@ -1860,200 +1591,6 @@ def test_execute_options_flow_paper_trade_preserves_precise_stops(monkeypatch):
     assert abs(opened["take_profit"] - (price * 1.0625)) < 1e-12
 
 
-def test_run_alpha_arena_live_path_executes_signal(monkeypatch):
-    executed = []
-
-    class FakeResponse:
-        status_code = 200
-
-        def json(self):
-            return [
-                {"o": "1.0", "h": "1.1", "l": "0.9", "c": "1.0", "v": "10"}
-                for _ in range(60)
-            ]
-
-    class FakeLiveTrader:
-        def get_free_margin(self):
-            return 1000.
-
-        def execute_signal(self, signal, bypass_firewall=False):
-            executed.append((signal.coin, signal.side.value, bypass_firewall, signal.position_pct))
-            return {"status": "success", "coin": signal.coin}
-
-    class FakeArena:
-        def run_cycle(self, historical_candles=None):
-            return None
-
-        def get_stats(self):
-            return {"active_agents": 1, "champions": 1, "total_arena_pnl": 0.0}
-
-        def get_champion_signals(self, **kwargs):
-            return [
-                {
-                    "coin": "FART",
-                    "side": "long",
-                    "confidence": 0.6,
-                    "price": 0.01234567,
-                    "agent_id": "a1",
-                    "agent_name": "alpha",
-                    "strategy_type": "arena_breakout",
-                    "agent_fitness": 1.2,
-                    "agent_elo": 1100,
-                }
-            ]
-
-    container = type(
-        "Container",
-        (),
-        {
-            "arena": FakeArena(),
-            "live_trader": FakeLiveTrader(),
-        },
-    )()
-
-    monkeypatch.setattr("src.core.cycles.trading_cycle.is_live_trading_active", lambda container: True)
-    container.firewall = types.SimpleNamespace(validate=lambda *a, **k: (True, ""))
-    monkeypatch.setattr("src.core.cycles.trading_cycle.get_execution_open_positions", lambda _: [])
-
-    # Mock the API manager to return candle data (arena now uses get_manager().post)
-    fake_candles = [
-        {"o": "1.0", "h": "1.1", "l": "0.9", "c": "1.0", "v": "10"}
-        for _ in range(60)
-    ]
-
-    class FakeManager:
-        def post(self, **kwargs):
-            return fake_candles
-
-    monkeypatch.setattr("src.core.api_manager.get_manager", lambda: FakeManager())
-
-    _run_alpha_arena(container, {"overall_regime": "neutral"})
-
-    assert executed == [("FART", "long", True, 0.03)]
-
-
-def test_run_alpha_arena_paper_trade_preserves_precise_stops(monkeypatch):
-    opened = {}
-    price = 0.01234567
-
-    class FakeResponse:
-        status_code = 200
-
-        def json(self):
-            return [
-                {"o": "1.0", "h": "1.1", "l": "0.9", "c": "1.0", "v": "10"}
-                for _ in range(60)
-            ]
-
-    class FakeArena:
-        def run_cycle(self, historical_candles=None):
-            return None
-
-        def get_stats(self):
-            return {"active_agents": 1, "champions": 1, "total_arena_pnl": 0.0}
-
-        def get_champion_signals(self, **kwargs):
-            return [
-                {
-                    "coin": "FART",
-                    "side": "short",
-                    "confidence": 0.6,
-                    "price": price,
-                    "agent_id": "a1",
-                    "agent_name": "alpha",
-                    "strategy_type": "arena_breakout",
-                    "agent_fitness": 1.2,
-                    "agent_elo": 1100,
-                }
-            ]
-
-    container = type(
-        "Container",
-        (),
-        {
-            "arena": FakeArena(),
-            "live_trader": None,
-        },
-    )()
-
-    monkeypatch.setattr("src.core.cycles.trading_cycle.is_live_trading_active", lambda container: False)
-    container.firewall = types.SimpleNamespace(validate=lambda *a, **k: (True, ""), _source_key=lambda _: "arena_champion:arena_breakout")
-    monkeypatch.setattr("src.core.cycles.trading_cycle.get_execution_open_positions", lambda _: [])
-    monkeypatch.setattr("src.core.cycles.trading_cycle.db.get_paper_account", lambda: {"balance": 10000.0})
-    monkeypatch.setattr(
-        "src.core.cycles.trading_cycle.db.open_paper_trade",
-        lambda **kwargs: opened.update(kwargs) or 1,
-    )
-
-    # Mock API manager (arena now uses get_manager().post instead of requests.post)
-    fake_candles = [
-        {"o": str(price), "h": str(price * 1.1), "l": str(price * 0.9),
-         "c": str(price), "v": "10"} for _ in range(60)
-    ]
-
-    class FakeManager:
-        def post(self, **kwargs):
-            return fake_candles
-
-    monkeypatch.setattr("src.core.api_manager.get_manager", lambda: FakeManager())
-
-    _run_alpha_arena(container, {"overall_regime": "neutral"})
-
-    # Short side: stop +2.5% / TP -6.25% (2.5:1, halved from 5:1 in May 2026 audit)
-    assert abs(opened["stop_loss"] - (price * 1.025)) < 1e-12
-    assert abs(opened["take_profit"] - (price * 0.9375)) < 1e-12
-
-
-def test_run_alpha_arena_passes_multi_coin_candle_map(monkeypatch):
-    seen = {}
-
-    class FakeArena:
-        def run_cycle(self, historical_candles=None):
-            seen["historical"] = historical_candles
-
-        def get_stats(self):
-            return {"active_agents": 1, "champions": 1, "total_arena_pnl": 0.0}
-
-        def get_champion_signals(self, **kwargs):
-            seen["current"] = kwargs.get("current_candles")
-            return []
-
-    container = type(
-        "Container",
-        (),
-        {
-            "arena": FakeArena(),
-            "live_trader": None,
-        },
-    )()
-
-    monkeypatch.setattr("src.core.cycles.trading_cycle._ARENA_COIN_UNIVERSE", ["BTC", "ETH"])
-    monkeypatch.setattr("src.core.cycles.trading_cycle._ARENA_MAX_COINS", 2)
-    monkeypatch.setattr("src.core.cycles.trading_cycle.is_live_trading_active", lambda container: False)
-
-    class FakeManager:
-        def post(self, payload=None, **kwargs):
-            coin = payload["req"]["coin"]
-            return [
-                {
-                    "o": "100.0",
-                    "h": "101.0",
-                    "l": "99.0",
-                    "c": "100.0",
-                    "v": "10",
-                    "t": 1_000 + idx,
-                }
-                for idx in range(60)
-            ] if coin in {"BTC", "ETH"} else []
-
-    monkeypatch.setattr("src.core.api_manager.get_manager", lambda: FakeManager())
-
-    _run_alpha_arena(container, {"overall_regime": "neutral"})
-
-    assert set(seen["historical"]) == {"BTC", "ETH"}
-    assert set(seen["current"]) == {"BTC", "ETH"}
-
-
 def test_execution_open_positions_prefer_live_state_when_deployable():
     class FakeLiveTrader:
         def __init__(self):
@@ -2141,122 +1678,6 @@ def test_failed_live_mirror_does_not_close_paper_trade():
     assert row["pnl"] is None
 
 
-def test_process_closed_trades_skips_synthetic_reconciliation():
-    class FakeArena:
-        def __init__(self):
-            self.calls = []
-
-        def record_trade_for_strategy(self, *args, **kwargs):
-            self.calls.append((args, kwargs))
-
-    class FakeKelly:
-        def __init__(self):
-            self.calls = []
-
-        def record_outcome(self, **kwargs):
-            self.calls.append(kwargs)
-
-    class FakeAgentScorer:
-        def __init__(self):
-            self.calls = []
-
-        def record_outcome(self, *args):
-            self.calls.append(args)
-
-    container = type(
-        "Container",
-        (),
-        {
-            "arena": FakeArena(),
-            "kelly_sizer": FakeKelly(),
-            "agent_scorer": FakeAgentScorer(),
-            "shadow_tracker": None,
-        },
-    )()
-
-    _process_closed_trades(
-        container,
-        [
-            {
-                "trade_id": 7,
-                "coin": "ETH",
-                "side": "long",
-                "entry_price": 2000.0,
-                "exit_price": 2100.0,
-                "size": 0.1,
-                "leverage": 2,
-                "pnl": 0.0,
-                "strategy_type": "momentum_long",
-                "reason": "live_reconciled_closed",
-                "metadata": {"synthetic_reconciliation": True},
-            }
-        ],
-    )
-
-    assert container.arena.calls == []
-    assert container.kelly_sizer.calls == []
-    assert container.agent_scorer.calls == []
-
-
-def test_process_closed_trades_uses_copy_source_key_for_agent_scorer():
-    class FakeAgentScorer:
-        def __init__(self):
-            self.calls = []
-
-        def record_outcome(self, *args):
-            self.calls.append(args)
-
-    class FakeKelly:
-        def __init__(self):
-            self.calls = []
-
-        def record_outcome(self, **kwargs):
-            self.calls.append(kwargs)
-
-    container = type(
-        "Container",
-        (),
-        {
-            "arena": None,
-            "kelly_sizer": FakeKelly(),
-            "agent_scorer": FakeAgentScorer(),
-            "shadow_tracker": None,
-        },
-    )()
-
-    # Use a full 42-char ETH address. Pre-fix this test used a truncated
-    # "0xabc123" form that the SourceKey validator now correctly rejects
-    # (coercing to the safe "copy_trade" untagged key). A real production
-    # address shape passes through to the canonical key.
-    full_addr = "0xabc123" + "0" * 34  # 42 chars total
-    _process_closed_trades(
-        container,
-        [
-            {
-                "trade_id": 8,
-                "coin": "BTC",
-                "side": "long",
-                "entry_price": 80000.0,
-                "exit_price": 80100.0,
-                "size": 0.001,
-                "leverage": 5,
-                "pnl": 0.5,
-                "strategy_type": "unknown",
-                "trader_address": full_addr,
-                "metadata": {
-                    "source": "copy_trade",
-                    "source_trader": full_addr,
-                    "signal_id": "sig-1",
-                },
-            }
-        ],
-    )
-
-    expected_key = f"copy_trade:{full_addr.lower()}"
-    assert container.agent_scorer.calls[0][0] == expected_key
-    assert container.kelly_sizer.calls[0]["strategy_key"] == expected_key
-
-
 def test_firewall_uses_explicit_live_positions_without_falling_back(monkeypatch):
     monkeypatch.setattr(
         "src.signals.decision_firewall.db.get_open_paper_trades",
@@ -2271,7 +1692,6 @@ def test_firewall_uses_explicit_live_positions_without_falling_back(monkeypatch)
         {
             "max_positions": 1,
             "funding_risk_enabled": False,
-            "enable_predictive_derisk": False,
         }
     )
     signal = signal_from_execution_dict(
@@ -2302,7 +1722,6 @@ def test_firewall_daily_drawdown_uses_provided_account_balance(monkeypatch):
         {
             "daily_loss_limit_pct": 0.03,
             "funding_risk_enabled": False,
-            "enable_predictive_derisk": False,
         }
     )
     firewall._daily_reset_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -2333,7 +1752,6 @@ def test_positive_daily_pnl_does_not_trigger_kill_switch(monkeypatch):
         firewall=DecisionFirewall(
             {
                 "funding_risk_enabled": False,
-                "enable_predictive_derisk": False,
             }
         ),
         dry_run=True,
@@ -2575,10 +1993,6 @@ def test_rescale_size_for_live_blocks_when_paper_balance_missing(monkeypatch):
         def get_account_value(self):
             return 2500.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account", lambda: {"balance": 0})
     monkeypatch.setattr("src.core.live_execution.db.get_open_paper_trades", lambda: [])
 
@@ -2598,10 +2012,6 @@ def test_rescale_size_for_live_enforces_max_order_usd_cap(monkeypatch):
         def get_account_value(self):
             return 10_000.0  # equal to paper — scale = 1.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account", lambda: {"balance": 10_000.0})
     monkeypatch.setattr("src.core.live_execution.db.get_open_paper_trades", lambda: [])
     monkeypatch.setattr("src.core.live_execution.get_all_mids", lambda: {"ETH": 2000.0})
@@ -2633,10 +2043,6 @@ def test_rescale_size_for_live_uses_free_margin_for_scale(monkeypatch):
         def get_free_margin(self):
             return 50.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account", lambda: {"balance": 1_000.0})
     monkeypatch.setattr("src.core.live_execution.db.get_open_paper_trades", lambda: [])
     monkeypatch.setattr("src.core.live_execution.get_all_mids", lambda: {"ETH": 100.0})
@@ -2677,10 +2083,6 @@ def test_rescale_size_for_live_deducts_paper_open_margin(monkeypatch):
         def get_free_margin(self):
             return 9_000.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account",
                         lambda: {"balance": 10_000.0})
     monkeypatch.setattr(
@@ -2728,10 +2130,6 @@ def test_rescale_size_for_live_skips_when_paper_fully_levered(monkeypatch):
         def get_free_margin(self):
             return 1_000.0
 
-    monkeypatch.setattr(
-        "src.learning.promotion_gate.is_live_promotable",
-        lambda trade: (True, "test_bypass"),
-    )
     monkeypatch.setattr("src.core.live_execution.db.get_paper_account",
                         lambda: {"balance": 1_000.0})
     # Single paper trade locks up the entire balance as margin:
@@ -3470,51 +2868,21 @@ def test_copy_trade_preserves_precise_stops_for_low_priced_assets(monkeypatch):
     # sync_reward_to_risk() to stop * reward_to_risk_ratio.
     # As of the May 2026 audit, reward_to_risk_ratio=2.5 (down from 5.0)
     # so TP becomes 0.04 * 2.5 = 0.10 (not 0.20).
+    # They count from the middle of the market; the copy itself is filled a little above it.
+    assert trade is not None
+    filled = trade["entry_price"]
+    assert price < filled <= price * 1.0005 and trade["metadata"]["intended_entry_price"] == price
     expected_stop_loss = price * (1 - 0.04 / leverage)
     expected_take_profit = price * (1 + 0.10 / leverage)
 
-    assert trade is not None
     assert abs(opened["stop_loss"] - expected_stop_loss) < 1e-12
     assert abs(opened["take_profit"] - expected_take_profit) < 1e-12
     assert abs(trade["stop_loss"] - expected_stop_loss) < 1e-12
     assert abs(trade["take_profit"] - expected_take_profit) < 1e-12
 
     signal = signal_from_execution_dict(trade)
-    assert abs(signal.risk.stop_loss_pct - (0.04 / leverage)) < 1e-12
-    assert abs(signal.risk.take_profit_pct - (0.10 / leverage)) < 1e-12
-
-
-def test_discovery_time_persistence_round_trips_through_db_context(monkeypatch):
-    fd, raw_path = tempfile.mkstemp(prefix="bot_state_", suffix=".db", dir=os.getcwd())
-    os.close(fd)
-    db_path = os.path.abspath(raw_path)
-
-    @contextmanager
-    def fake_get_connection():
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
-    monkeypatch.setattr(main.db, "get_connection", fake_get_connection)
-
-    try:
-        bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
-        bot._last_discovery = 12345.67
-
-        bot._save_last_discovery_time()
-        restored = bot._restore_last_discovery_time()
-
-        assert restored == 12345.67
-    finally:
-        if os.path.exists(db_path):
-            os.remove(db_path)
+    assert abs(signal.risk.stop_loss_pct - (1 - expected_stop_loss / filled)) < 1e-12
+    assert abs(signal.risk.take_profit_pct - (expected_take_profit / filled - 1)) < 1e-12
 
 
 def test_check_file_kill_switch_cancels_live_orders_and_stops(tmp_path, monkeypatch):
@@ -3791,16 +3159,13 @@ def test_place_market_order_uses_wire_format_price_and_size(monkeypatch):
     assert "." not in order["s"] or not order["s"].endswith("0")
 
 
-def test_legacy_cancel_timer_never_arms_from_market_order(monkeypatch):
+def test_a_market_order_sends_only_the_leverage_and_the_order(monkeypatch):
     captured_actions = []
 
     class FakeFirewall:
         def validate(self, signal, **kwargs):
             return True, "ok"
 
-    monkeypatch.setattr(config, "LIVE_SCHEDULE_CANCEL_ENABLED", True, raising=False)
-    monkeypatch.setattr(config, "LIVE_SCHEDULE_CANCEL_ENTRY_TIMEOUT_S", 60.0, raising=False)
-    monkeypatch.setattr(config, "LIVE_SCHEDULE_CANCEL_WORKING_TIMEOUT_S", 300.0, raising=False)
     monkeypatch.setattr(LiveTrader, "_load_credentials", _fake_live_credentials)
     monkeypatch.setattr(LiveTrader, "_load_asset_index_map", lambda self: None)
     monkeypatch.setattr(LiveTrader, "reconcile_positions", lambda self: None)
@@ -3819,7 +3184,6 @@ def test_legacy_cancel_timer_never_arms_from_market_order(monkeypatch):
     result = trader.place_market_order("BTC", "buy", 0.01)
 
     assert result.get("status") == "ok"
-    assert trader.schedule_dead_man_cancel()["status"] == "rejected"
     assert [a["type"] for a in captured_actions] == ["updateLeverage", "order"]
 
 
@@ -4003,7 +3367,7 @@ def test_coerce_float_handles_string_int_dict_and_none():
 def test_normalize_position_handles_leverage_dict():
     """_normalize_position must not crash when leverage is returned as a
     dict (the clearinghouseState wire format).  Regression test for the
-    Railway crash chain:
+    crash chain:
       get_positions() crashed -> verify_fill returned None -> SL/TP
       placement skipped -> real positions left unprotected.
     """
@@ -4035,7 +3399,7 @@ def test_protect_orphaned_positions_places_sl_tp_for_unprotected(monkeypatch):
     """Positions with no reduce-only orders must get default SL/TP
     placed automatically on the next cycle.  This is the orphan
     recovery path for the crash that left ETH/BTC/HYPE/XRP/RESOLV
-    unprotected in the latest Railway log."""
+    unprotected."""
     placed_triggers: list = []
 
     class FakeFirewall:
@@ -4370,6 +3734,7 @@ def test_execute_signal_rejects_only_quarantined_churn_coin(monkeypatch):
     monkeypatch.setattr(trader, "_refresh_external_kill_switch", lambda: False)
     monkeypatch.setattr(trader, "check_daily_loss", lambda refresh_from_fills=True: False)
     monkeypatch.setattr(trader, "_get_source_policy", lambda signal: {})
+    monkeypatch.setattr(trader, "get_firewall_positions", lambda: [])       # Else it asks the real exchange.
     monkeypatch.setattr("src.trading.live_trader.db.set_bot_state", lambda *args, **kwargs: True)
     trader._quarantine_protective_churn_coin("TRUMP", "test")
 
@@ -5175,7 +4540,6 @@ def test_execute_signal_blocks_firewall_bypass_after_recent_live_side_net_loss(m
     monkeypatch.setattr(config, "LIVE_RECENT_LOSS_GUARD_ENABLED", True, raising=False)
     monkeypatch.setattr(config, "LIVE_RECENT_LOSS_SIDE_MIN_CLOSED", 5, raising=False)
     monkeypatch.setattr(config, "LIVE_RECENT_LOSS_SIDE_BLOCK_NET_PNL", -5.0, raising=False)
-    monkeypatch.setattr(config, "LIVE_RECENT_LOSS_SIDE_BLOCK_WIN_RATE", 0.40, raising=False)
     monkeypatch.setattr(config, "LIVE_RECENT_LOSS_COIN_SIDE_MIN_CLOSED", 99, raising=False)
     monkeypatch.setattr(LiveTrader, "_load_credentials", _fake_live_credentials)
     monkeypatch.setattr(LiveTrader, "_load_asset_index_map", lambda self: None)

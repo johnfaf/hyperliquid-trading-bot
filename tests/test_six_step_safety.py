@@ -1,4 +1,4 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import os
@@ -13,10 +13,9 @@ import pytest
 import config
 from src.core.cycles import trading_cycle as cycle
 from src.data import database as db
-from src.learning import promotion_gate
 from src.signals.decision_firewall import DecisionFirewall
 from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource
-from src.trading.equity_risk import EquityRiskLedger, PAPER_ACCOUNT, paper_ledger
+from src.trading.equity_risk import EquityRiskLedger, PAPER_ACCOUNT, observe_paper, paper_ledger
 from src.trading.hyperliquid_order_recovery import recover_submissions
 from src.trading.order_journal import OrderJournal
 
@@ -34,7 +33,7 @@ def test_funding_blocks_the_paying_side(monkeypatch, side, rate, blocked):
     mock.get_paper_trade_history.return_value = []
     mock.get_paper_account.return_value = {"balance": 1000.}
     monkeypatch.setattr("src.signals.decision_firewall.db", mock)
-    firewall = DecisionFirewall({"event_risk_enabled": False, "enable_predictive_derisk": False,
+    firewall = DecisionFirewall({"event_risk_enabled": False,
                                  "short_hardening_enabled": False, "long_hardening_enabled": False})
     monkeypatch.setattr(firewall, "_get_funding_rate", lambda _: rate)
     signal = TradeSignal(coin="BTC", side=SignalSide(side), confidence=.8, source=SignalSource.STRATEGY,
@@ -51,61 +50,27 @@ def test_funding_context_is_normalized_to_eight_hours(monkeypatch):
     assert DecisionFirewall()._get_funding_rate("BTC") == .004
 
 
-@pytest.mark.parametrize("namespace", ["arena_champion", "options_flow", "strategy"])
-def test_promotion_never_borrows_another_source_cohort(monkeypatch, namespace):
-    seen = []
-    def score(key, **kwargs):
-        seen.append(key)
-        return key == "strategy:scalping", "test_cohort"
-    monkeypatch.setattr(promotion_gate, "_agent_score_promotion_ok", score)
-    monkeypatch.setattr(promotion_gate, "_maybe_bootstrap_tier", lambda *a, **k: (False, "insufficient_evidence"))
-    passed, _ = promotion_gate.is_live_promotable({"metadata": {
-        "source": namespace, "strategy_type": "scalping", "source_key": f"{namespace}:scalping",
-    }})
-    assert seen == [f"{namespace}:scalping"]
-    assert passed is (namespace == "strategy")
-
-
-def test_promotion_rejects_conflicting_identity_before_database_lookup(monkeypatch):
-    monkeypatch.setattr(db, "get_strategy", lambda _: pytest.fail("wrong strategy must not be queried"))
-    assert promotion_gate.is_live_promotable({"strategy_id": 5, "metadata": {
-        "source": "arena_champion", "strategy_type": "scalping", "source_key": "strategy:scalping",
-    }}) == (False, "source_key_mismatch")
-
-
-@pytest.mark.parametrize("route", ["liquidation", "options_flow", "arena"])
 @pytest.mark.parametrize("policy", ["missing", "reject", "derisk"])
-def test_every_direct_route_has_final_admission_and_stop_budget(monkeypatch, route, policy):
+def test_the_direct_route_has_final_admission_and_stop_budget(monkeypatch, policy):
     opened, validations = [], []
-    signal = {"coin": "BTC", "side": "long", "price": 100., "confidence": .8, "leverage": 2,
-              "stop_loss": 97., "take_profit": 110., "features": {"setup_type": "reversal"},
-              "agent_id": "a", "agent_name": "alpha", "agent_fitness": 1., "agent_elo": 1100, "strategy_type": "scalping"}
     def validate(candidate, **kwargs):
         validations.append(kwargs)
         candidate.position_pct *= .25
         candidate.size *= .25
         candidate.leverage = 1
         return policy != "reject", "test_rejection"
-    arena = SimpleNamespace(run_cycle=lambda **k: None, get_champion_signals=lambda **k: [signal],
-                            get_stats=lambda: {"active_agents": 1, "champions": 1, "total_arena_pnl": 0})
     container = SimpleNamespace(live_trader=None, firewall=None if policy == "missing" else SimpleNamespace(validate=validate),
-                                arena=arena, agent_scorer=None, kelly_sizer=None, rl_sizer=None, trade_memory=None, llm_filter=None,
+                                agent_scorer=None, kelly_sizer=None, trade_memory=None, llm_filter=None,
                                 options_scanner=SimpleNamespace(top_convictions=[{
                                     "ticker": "BTC", "direction": "BULLISH", "conviction_pct": 80, "net_flow": 50000., "total_prints": 2}]))
     monkeypatch.setattr(cycle, "is_live_trading_active", lambda _: False)
     monkeypatch.setattr(cycle, "get_execution_open_positions", lambda _: [])
-    monkeypatch.setattr(cycle, "_fetch_arena_candle_universe", lambda: {"BTC": [{}]*40})
     monkeypatch.setattr(db, "get_paper_account", lambda: {"balance": 1000.})
     monkeypatch.setattr(db, "open_paper_trade", lambda **k: opened.append(k) or 1)
     monkeypatch.setattr(cycle.decision_journal, "record_paper_opened", lambda *a, **k: None)
     monkeypatch.setattr("src.data.hyperliquid_client.get_all_mids", lambda: {"BTC": 100.})
     monkeypatch.setattr("src.notifications.telegram_bot.is_configured", lambda: False)
-    if route == "arena":
-        cycle._run_alpha_arena(container, {})
-    elif route == "liquidation":
-        cycle._execute_lcrs_signals(container, [signal], {})
-    else:
-        cycle._execute_options_flow_trades(container, {})
+    cycle._execute_options_flow_trades(container, {})
     if policy != "derisk":
         assert not opened
     else:
@@ -142,6 +107,21 @@ def test_missing_quotes_are_not_zero_returns_or_a_reset_of_peak(tmp_path):
         ledger.observe("main", now=NOW, equity=2000.)
 
 
+def test_a_drawdown_stop_can_end_once_the_loss_is_old_enough(tmp_path):
+    """Measured from the best value ever it was final: an account that may not trade cannot win its loss back."""
+    ledger = EquityRiskLedger(tmp_path / "risk.db")
+    ledger.observe("main", now=NOW, equity=1000.)
+    for day in range(1, 16):
+        ledger.observe("main", now=NOW+timedelta(days=day), equity=880.)
+    def state(day, **kw):
+        return ledger.status("main", now=NOW+timedelta(days=day), **kw)
+    assert state(13, peak_days=14)["reason"] == "peak_equity_drawdown_limit"
+    assert state(13, peak_days=14)["resumes_at"] == (NOW+timedelta(days=14)).isoformat()
+    after = state(15, peak_days=14)
+    assert not after["blocked"] and after["drawdown"] == 0 and after["peak"] == 1000
+    assert state(15)["reason"] == "peak_equity_drawdown_limit" and "resumes_at" not in state(15)
+
+
 def test_missing_risk_storage_is_read_only_and_blocks_entries(tmp_path):
     path = tmp_path / "missing.db"
     assert EquityRiskLedger(path).status("main", now=NOW)["blocked"]
@@ -175,8 +155,8 @@ def guarded_book(tmp_path, monkeypatch):
     return path
 
 
-def candidate(coin="BTC", key=None):
-    return db.open_paper_trade(None, coin, "long", 100., .9, stop_loss=98., take_profit=105.,
+def candidate(coin="BTC", key=None, size=.9):
+    return db.open_paper_trade(None, coin, "long", 100., size, stop_loss=98., take_profit=105.,
                                idempotency_key=key, metadata={"entry_decision": {"firewall": "approved"}})
 
 
@@ -193,7 +173,7 @@ def test_equity_stop_does_not_break_idempotent_replay(guarded_book):
     assert candidate(key="once") == trade
     with pytest.raises(ValueError, match="daily_equity_loss"):
         candidate("ETH")
-    db.close_paper_trade(trade, 99., -.9)  # risk pause never prevents exits
+    assert db.close_paper_trade_and_credit_account(trade, 99., -.9)  # risk pause never prevents exits
     assert not db.get_open_paper_trades()
 
 
@@ -235,6 +215,40 @@ except ValueError as exc:
             if worker.poll() is None:
                 worker.kill()
                 worker.communicate()
+
+
+@pytest.mark.parametrize("seconds, complete", [(-1, True), (15, True), (16, False)])
+def test_a_new_trade_without_a_look_is_worth_what_it_paid(guarded_book, seconds, complete):
+    """Minus one second: it opened after the look had taken the time and before that read the trades."""
+    candidate(size=.2)
+    paper_ledger().forget(PAPER_ACCOUNT)
+    observe_paper({}, now=NOW+timedelta(seconds=seconds))
+    state = paper_ledger().status(PAPER_ACCOUNT, now=NOW+timedelta(seconds=20))
+    assert (state["reason"], state["equity"]) == (("active", 1000.) if complete else ("equity_quotes_incomplete", None))
+
+
+@pytest.mark.parametrize("meanwhile", ["another trade", "a new look at the prices"])
+def test_what_is_stored_while_a_trade_waits_for_the_lock_is_not_from_the_future(guarded_book, monkeypatch, meanwhile):
+    """The time was once taken before the lock.  What came in between looked newer than now, and the trade was refused."""
+    candidate("ETH", size=.2)
+    clock, connect = [NOW], db.get_connection
+    monkeypatch.setattr("src.core.clock_provider.utc_now", lambda: clock[0])
+
+    @contextmanager
+    def after_the_other(*args, **kwargs):
+        monkeypatch.setattr(db, "get_connection", connect)
+        clock[0] += timedelta(seconds=1)
+        if meanwhile == "another trade":
+            candidate("SOL", size=.2)
+        else:
+            db.set_bot_state("paper_mark_prices", {"observed_at": clock[0].isoformat(), "mids": {"ETH": 100.}})
+        with connect(*args, **kwargs) as conn:
+            yield conn
+
+    monkeypatch.setattr(db, "get_connection", after_the_other)
+    trade = candidate("BTC", size=.2)
+    opened = {row["id"]: row["opened_at"] for row in db.get_open_paper_trades()}
+    assert opened[trade] == max(opened.values()) == clock[0].isoformat()
 
 
 def test_recovery_after_partial_fill_does_not_resubmit_or_invent_remaining_size(tmp_path):
@@ -285,12 +299,10 @@ def test_execution_mode_probe_is_fast_and_reports_actual_binding(monkeypatch):
         set_components(live_trader=previous)
 
 
-def test_live_missing_data_never_uses_paper_capital_or_an_empty_book(monkeypatch):
+def test_live_missing_data_is_never_an_empty_book(monkeypatch):
     from src.core import live_execution
-    container = SimpleNamespace(live_trader=SimpleNamespace(get_account_value=lambda: None, get_positions=lambda **k: None))
+    container = SimpleNamespace(live_trader=SimpleNamespace(get_positions=lambda **k: None))
     monkeypatch.setattr(live_execution, "is_live_trading_active", lambda _: True)
-    monkeypatch.setattr(live_execution.db, "get_paper_account", lambda: pytest.fail("live must not read paper capital"))
-    assert live_execution.get_execution_account_balance(container) is None
     with pytest.raises(RuntimeError, match="snapshot unavailable"):
         live_execution.get_execution_open_positions(container)
 
@@ -301,13 +313,6 @@ def test_direct_admission_uses_the_selected_execution_wallet(monkeypatch):
     container = SimpleNamespace(live_trader=SimpleNamespace(get_account_value=lambda: 9999.),
                                 lighter_live_trader=SimpleNamespace(get_account_value=lambda: 20.))
     assert cycle._direct_account_balance(container) == 20.
-
-
-def test_strategy_id_cannot_borrow_a_different_strategy_type(monkeypatch):
-    monkeypatch.setattr(db, "get_strategy", lambda _: {"strategy_type": "momentum_short", "trade_count": 100})
-    assert promotion_gate.is_live_promotable({"strategy_id": 4, "metadata": {
-        "source": "strategy", "strategy_type": "momentum_long", "source_key": "strategy:momentum_long",
-    }}) == (False, "strategy_source_key_mismatch")
 
 
 def test_public_collector_probe_requires_both_recent_coins_and_is_read_only(tmp_path):

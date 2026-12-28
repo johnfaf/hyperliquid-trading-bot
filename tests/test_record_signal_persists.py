@@ -1,33 +1,4 @@
-"""``record_signal`` must persist the agent_scores row immediately.
-
-Background
-----------
-The live-mirror promotion gate (``src/learning/promotion_gate.py``)
-checks ``agent_scores.total_signals`` via a DB SELECT in the SAME
-trading cycle that executed the paper trade:
-
-  copy_trader.py        -> record_signal()   -> total_signals +=1 (mem)
-  copy_trader.py        -> _open_copy_trade() -> paper row inserted
-  live_execution.py     -> mirror_executed_trades_to_live(trade)
-  live_execution.py     -> _rescale_size_for_live(trade)
-  promotion_gate.py     -> is_live_promotable(trade)
-  promotion_gate.py     -> SELECT ... FROM agent_scores WHERE source_key=?
-
-Before this fix, ``_save_score`` was only called inside ``record_outcome``,
-not ``record_signal``.  So the very first call to ``record_signal``
-incremented the in-memory counter but wrote NOTHING to the DB.  The
-live-mirror SELECT returned NULL and the gate rejected with
-``no_agent_score_row`` -- even for sources that had legitimately just
-emitted a signal.  Observed in production logs across multiple cycles
-where the same source kept firing paper trades while the live-mirror
-counter stayed at zero.
-
-After the fix
--------------
-``record_signal`` calls ``_save_score`` after incrementing the counter
-and appending to history, so the row is durable by the time the
-live-mirror code runs.
-"""
+"""The number of ideas of a source is stored at once, so that it survives a restart."""
 from __future__ import annotations
 
 from contextlib import contextmanager

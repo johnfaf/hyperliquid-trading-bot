@@ -3,8 +3,8 @@
 {% block content %}
 <div class="desk-content">
   <header class="desk-pagehead">
-    <div><div class="desk-kicker">{{ icon("file", 15) }} Hyperliquid</div><h1>Decision Coverage</h1><p class="desk-muted">Crypto execution candidates &middot; Last 24 hours</p></div>
-    <div class="desk-actions"><a class="text-sm text-sky-300 underline" href="/audit">Audit</a>
+    <div><a href="/trade-quality" class="desk-text-link">Trade Quality</a><h1>Decision Coverage</h1><p class="desk-muted">Whether the records are complete: everything that the rounds of the last 24 hours looked at needs an end</p></div>
+    <div class="desk-actions"><a class="desk-text-link" href="/audit">Every decision {{ icon("arrow", 15) }}</a>
       <a href="/decision-coverage" class="desk-icon-btn" aria-label="Refresh coverage" title="Refresh coverage">{{ icon("refresh") }}</a></div>
   </header>
   {% if not report.available %}
@@ -28,7 +28,7 @@
         {% endfor %}</tbody></table>
     </div>
     {% endif %}
-    <div class="desk-decision-empty">Capture began {{ report.capture_started or "not yet recorded" }} &middot; Scanner prefilters and <a class="underline" href="/stock-pilot">Stock Pilot</a> are counted separately or outside this roster.</div>
+    <div class="desk-decision-empty">Capture began {{ report.capture_started or "not yet recorded" }} &middot; Wallets that the scan passed over and the <a class="desk-table-link" href="/stock-pilot">Stock Pilot</a> are not in this list.</div>
   </section>
   {% if report.admission_blocks %}
   <section class="desk-panel">
@@ -45,7 +45,7 @@
     <div class="desk-table-scroll" tabindex="0" aria-label="Evaluation errors">
       <table class="desk-table"><thead><tr><th>Observed (UTC)</th><th>Route</th><th>Asset</th><th>Reason</th><th>Reference</th></tr></thead>
       <tbody>{% for row in report.failures %}<tr><td>{{ row.observed_at[:19] | replace("T", " ") }}</td><td>{{ row.route }}</td><td>{{ row.symbol or "Unknown" }}</td><td>{{ row.reason }}{% if row.stage %}<br><small>{{ row.stage | replace("_", " ") }}</small>{% endif %}</td>
-      <td>{% if row.decision_id %}<a class="underline" href="/audit?decision_id={{ row.decision_id | urlencode }}">{{ row.reference[:8] }}</a>{% else %}{{ row.reference[:8] }}{% endif %}</td></tr>{% endfor %}</tbody></table>
+      <td>{% if row.decision_id %}<a class="desk-table-link" href="/audit/{{ row.decision_id | urlencode }}">{{ row.reference[:8] }}</a>{% else %}{{ row.reference[:8] }}{% endif %}</td></tr>{% endfor %}</tbody></table>
     </div>
   </section>
   {% endif %}
@@ -56,7 +56,7 @@
       <table class="desk-table"><thead><tr><th scope="col">UTC time</th><th scope="col">Route</th><th scope="col">Asset</th><th scope="col">Last checkpoint</th><th scope="col">Reference</th></tr></thead>
         <tbody>{% for row in report.pending %}
         <tr><td>{{ row.observed_at[:19] | replace("T", " ") }}</td><td>{{ row.route | replace("_", " ") | title }}</td><td>{{ row.symbol or "Unknown" }}</td>
-          <td>{{ row.state | replace("_", " ") }}</td><td>{% if row.decision_id %}<a class="underline" href="/audit?decision_id={{ row.decision_id | urlencode }}">{{ row.reference[:8] }}</a>{% else %}{{ row.reference[:8] }}{% endif %}</td></tr>
+          <td>{{ row.state | replace("_", " ") }}</td><td>{% if row.decision_id %}<a class="desk-table-link" href="/audit/{{ row.decision_id | urlencode }}">{{ row.reference[:8] }}</a>{% else %}{{ row.reference[:8] }}{% endif %}</td></tr>
         {% endfor %}</tbody></table>
     </div>
   </section>

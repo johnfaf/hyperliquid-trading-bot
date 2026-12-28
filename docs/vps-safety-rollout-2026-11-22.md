@@ -35,7 +35,8 @@ No credentials, trading history, positions, or frozen research rules are reset.
 | `PAPER_MAX_PLANNED_STOP_LOSS_PCT` | 0.0025 (0.25% per entry) |
 | `PAPER_MAX_OPEN_STOP_RISK_PCT` | 0.02 (2% combined open stop risk) |
 | `PAPER_DAILY_EQUITY_LOSS_PCT` | 0.03 (3% of daily baseline) |
-| `PAPER_MAX_EQUITY_DRAWDOWN_PCT` | 0.10 (10% below observed peak) |
+| `PAPER_MAX_EQUITY_DRAWDOWN_PCT` | 0.10 (10% below the best value of the days below) |
+| `PAPER_EQUITY_PEAK_DAYS` | 14 (0 = best value ever; the stop then never ends by itself) |
 
 Actual existing environment overrides remain authoritative. Ordinary historical
 replays keep the portfolio guard disabled unless explicitly configured, because

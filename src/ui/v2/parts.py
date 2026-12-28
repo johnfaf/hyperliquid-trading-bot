@@ -1,0 +1,325 @@
+"""What every part of the bot does, whether it works right now, and what it waits for.
+
+Most parts are quiet most of the time.  This tells one that has nothing to do from one that is off or broken.
+"""
+from contextlib import closing
+from datetime import datetime, timezone
+import logging
+from pathlib import Path
+import sqlite3
+import time
+
+import config
+from src.core.api_manager import get_manager
+from src.data import database as db, decision_journal, refusals, signal_log
+from src.trading.crash_buyer import path_for as crash_buyer_file
+from src.trading.equity_risk import paper_status
+from src.trading.paper_watch import WATCH
+from src.ui.v2.desk import host_status, read_sqlite
+from src.ui.v2.state import get_components
+from src.ui.v2.trade_review import STOPS
+
+log = logging.getLogger(__name__)
+
+ON, WAITING, OFF = ("Works", "good"), ("Waiting", "neutral"), ("Off", "neutral")
+LIMITED, BROKEN = ("Limited", "warn"), ("Broken", "bad")
+JOBS = {
+    "pilot_report": "Daily report of the paper trades",
+    "paper_funding": "Funding payments of the paper trades",
+    "copy_forward": "Copy trading study, without orders",
+    "forward_shadow": "Bitcoin trend study, without orders",
+    "exit_scorecard": "Study of exit prices",
+    "absorption_report": "Study of large orders",
+    "study_backup": "Encrypted backup of the studies",
+    "stock": "US stocks on paper money, at Alpaca",
+    "stock_report": "Report of the stock trades",
+    "stock_reconciliation": "Compares the stock trades with the broker",
+    "stock_forward": "Stock study, without orders",
+}
+
+
+def ago(seconds):
+    if seconds is None:
+        return "never"
+    for size, word in ((86_400, "day"), (3_600, "hour"), (60, "minute")):
+        if seconds >= size:
+            return f"{many(int(seconds // size), word)} ago"
+    return "just now"
+
+
+def many(count, word, words=None):
+    return f"{count:,} {word if count == 1 else words or word + 's'}"
+
+
+# ── Where ideas come from ────────────────────────────────────────
+
+def copied_wallets():
+    """The wallets whose trades the bot copies now, with the last look at each."""
+    bot, now, found = get_components(), time.time(), {}
+    for part in (bot.copy_trader, bot.position_monitor):
+        try:
+            looks = part.looks() if part else {}
+        except Exception:
+            log.warning("The copied wallets cannot be read", exc_info=True)
+            continue
+        for address, look in looks.items():
+            if now - look["at"] < 900 and not look.get("exits_only"):   # The scan keeps a wallet it dropped for an hour.
+                found[address] = look
+    return found
+
+
+def _strategies(bot, facts):
+    looked = (f"It searches once a day, last {ago(facts['searched'])}." if facts["searched"] is not None else
+              "It searches now, which takes about an hour.")
+    if not facts["strategies"]:
+        return WAITING, "No strategy found yet. " + looked
+    return ON, f"{many(facts['strategies'], 'strategy', 'strategies')} from {many(facts['wallets'], 'wallet')}. {looked}"
+
+
+def _copies(bot, facts):
+    copy = bot.copy_trader
+    if not copy.enabled:
+        return OFF, "COPY_TRADER_ENABLED is false."
+    wallets = len(copied_wallets())
+    if not wallets:
+        if good := len(db.get_copyable_traders(valid_only=True)):
+            return WAITING, f"Knows {many(good, 'wallet')} worth a copy, but has not seen one in the last 15 minutes."
+        return WAITING, "No wallet to copy now. Copies of what it did in the last 60 days must have paid, after our costs."
+    guard, text = copy.get_stats()["guardrail"], f"Copies {many(wallets, 'wallet')}."
+    if guard["status"] == "unknown":
+        return BROKEN, f"{text} But the results of its copies cannot be read, so nothing new opens."
+    if guard["status"] == "blocked":
+        found = guard["metrics"]
+        return LIMITED, (f"{text} Its last {found['count']} copies returned {found['avg_return']:+.2%} each, "
+                         "so only one small copy a day may still open.")
+    return ON, text
+
+
+def _options(bot, facts):
+    seen = facts["feeds"].get("options_flow", {})
+    if seen.get("state") == "DOWN":
+        return BROKEN, seen["reason"]
+    if seen.get("state") not in ("UP", "DEGRADED"):
+        return WAITING, "No look at the options market yet."
+    return ON, "In the last 24 hours: " + ". ".join(f"{coin} {lean}" for coin, lean in seen["metadata"]["leans"].items()) + "."
+
+
+# Source, name, what it does, health record, how it is doing
+IDEAS = (
+    ("strategy", "Strategies of other wallets", "Finds out how profitable wallets trade, and does the same.",
+     "strategy_identifier", _strategies),
+    ("copy_trade", "Copy trading", "Opens the same trade when one of the best wallets opens one.", "copy_trader", _copies),
+    ("options_flow", "Options traders", "Goes the way that most of the money in large Bitcoin and Ether option trades went.", "options_flow", _options),
+)
+
+
+# ── Checks and helpers ───────────────────────────────────────────
+
+def _prices(bot, facts):
+    feed = get_manager().get_stats()["websocket"]
+    if feed["connected"] and feed["mids_tracked"] and feed["age_seconds"] < 60:
+        return ON, f"Live prices of {many(feed['mids_tracked'], 'market')}."
+    return LIMITED, "The live feed is silent, so prices are asked for one at a time."
+
+
+def _requests(bot, facts):
+    seen = get_manager().get_stats()["bucket"]
+    text = f"Used {seen['used_last_minute']:,} of 1,200 points in the last minute. Refused {many(seen['refused'], 'time')} since the start."
+    return LIMITED if seen["consecutive_429s"] else ON, text
+
+
+def _other_exchanges(bot, facts):
+    seen = facts["feeds"].get("exchange_aggregator", {})
+    state = {"UP": ON, "DEGRADED": LIMITED, "DOWN": BROKEN}.get(seen.get("state"), WAITING)
+    return state, {ON: "All exchanges answer.", WAITING: "Not asked yet."}.get(
+        state, "Some exchanges do not answer this server. The others are enough.")
+
+
+def _rules(bot, facts):
+    stats = bot.firewall.get_stats()
+    if not stats["total_signals"]:
+        return WAITING, "No idea to judge since the start."
+    return ON, f"Let {stats['passed']} of {many(stats['total_signals'], 'idea')} through since the start."
+
+
+def _second_look(bot, facts):
+    stats = bot.llm_filter.get_stats()
+    if stats["llm_enabled"]:
+        return ON, f"Asks a language model. Stopped {stats['total_filtered'] - stats['passed']} of {many(stats['total_filtered'], 'idea')}."
+    return ON, "Uses fixed rules. With ANTHROPIC_API_KEY it would ask a language model, which costs money."
+
+
+def _track_record(bot, facts):
+    rows = bot.agent_scorer.get_scorecard()
+    paused = sum(row["status"] == "paused" for row in rows)
+    if not any(row["completed_trades"] for row in rows):
+        return WAITING, "No finished paper trade to learn from yet."
+    return ON, f"Knows {many(len(rows), 'source')}, {paused} of them paused for their losses."
+
+
+def _calibration(bot, facts):
+    if not facts["outcomes"]:
+        return WAITING, "No finished paper trade to learn from yet."
+    return ON, f"Learned from {many(facts['outcomes'], 'finished trade')}. It refuses nothing."
+
+
+def _memory(bot, facts):
+    trades = bot.trade_memory.get_stats()["total_trades"]
+    return (ON, f"Remembers {many(trades, 'trade')}.") if trades else (WAITING, "No finished paper trade to remember yet.")
+
+
+def _news(bot, facts):
+    stats = bot.event_scanner.get_stats()
+    if not stats["sources"]:
+        return WAITING, "No look at the dates yet."
+    failed = [name for name, source in stats["sources"].items() if not source["ok"]]
+    text = f"Next: {stats['next']['what']}, {stats['next']['at'][:16].replace('T', ' ')} UTC." if stats["next"] else "No date published yet."
+    text = " ".join([text, *(f"Outage: {what}." for what in stats["outages"])])
+    return (LIMITED, f"{text} Cannot read: {', '.join(failed)}.") if failed else (ON, text)
+
+
+def _wallet_feed(bot, facts):
+    stats = bot.position_monitor.get_stats()
+    if not stats["followed_wallets"] and not stats["exits_only_wallets"]:
+        return WAITING, "Follows from the 11th wallet on. The copy scan itself looks at the first ten every minute."
+    text = f"Follows {many(stats['followed_wallets'], 'wallet')}, {many(stats['feed_fills'], 'trade')} since the start."
+    return (ON if stats["connected"] else LIMITED), text if stats["connected"] else text + " Not connected."
+
+
+def _recorder(bot, facts):
+    path = signal_log.path_for()
+    if not config.SIGNAL_LOG_ENABLED:
+        return OFF, "SIGNAL_LOG_ENABLED is false."
+    if not path.exists():
+        return WAITING, "Nothing recorded yet."
+    seen = signal_log.summary(path)
+    entries = sum(row["entries"] or 0 for row in seen["sources"])
+    return ON, f"{many(entries, 'idea')} of {many(len(seen['sources']), 'source')} in {many(seen['days'], 'day')}."
+
+
+def _price_watch(bot, facts):
+    if not config.PAPER_WATCH_ENABLED:
+        return OFF, "PAPER_WATCH_ENABLED is false."
+    if not WATCH.checks + WATCH.failures:
+        return WAITING, "No look yet."
+    text = f"{many(WATCH.checks, 'look')} since the start, {WATCH.failures} incomplete."
+    return (ON, text) if WATCH.fresh() else (LIMITED, f"{text} No new trades until one is complete.")
+
+
+def _loss_limits(bot, facts):
+    if not config.PAPER_PORTFOLIO_GUARD_ENABLED:
+        return OFF, "PAPER_PORTFOLIO_GUARD_ENABLED is false."
+    seen = paper_status(now=datetime.now(timezone.utc))
+    if seen["blocked"]:
+        return LIMITED, f"No new trades: {STOPS.get(seen['reason'], seen['reason'].replace('_', ' '))}."
+    return ON, (f"Lost ${seen['daily_loss']:,.0f} today, at most ${seen['daily_budget']:,.0f}. "
+                f"${seen['drawdown']:,.0f} below the best value, at most ${seen['drawdown_budget']:,.0f}.")
+
+
+def _database(bot, facts):
+    with closing(read_sqlite(Path(config.DB_PATH))) as conn:
+        page, pages, empty = (conn.execute(f"PRAGMA {name}").fetchone()[0] for name in ("page_size", "page_count", "freelist_count"))
+    size, spare = page * pages / 1e9, page * empty / 1e9
+    text = f"The file has {size:,.1f} GB."
+    if spare > 1 and spare > size / 2:
+        return LIMITED, f"{text} {spare:,.1f} GB of it are empty: python -m scripts.vacuum_runtime_db gives them back."
+    failed = decision_journal.write_failures()
+    if failed:
+        return LIMITED, f"{text} {many(failed, 'entry', 'entries')} about ideas could not be stored since the start. The log says why."
+    return ON, text
+
+
+HELPERS = (
+    ("Prices", "Live prices of Hyperliquid, for every decision.", None, _prices),
+    ("Requests to Hyperliquid", "The exchange refuses who asks for too much in a minute.", None, _requests),
+    ("Prices of other exchanges", "Confirm a move, and fill in for missing prices.", None, _other_exchanges),
+    ("Safety rules", "Judge every idea before it may trade.", "decision_firewall", _rules),
+    ("Second look", "Compares an idea with the open trades and the past.", "llm_filter", _second_look),
+    ("Track record", "Trusts each source as far as its results go.", "agent_scorer", _track_record),
+    ("Confidence check", "Compares how sure an idea was with how often it won.", "calibration", _calibration),
+    ("Trade memory", "Compares an idea with similar trades of the past.", "trade_memory", _memory),
+    ("News calendar", "No new trades around US jobs and inflation figures and Fed decisions.", "event_scanner", _news),
+    ("Wallet feed", "Reports trades of the followed wallets within seconds.", "position_monitor", _wallet_feed),
+    ("Price watch", "Checks the open paper trades every few seconds.", None, _price_watch),
+    ("Loss limits", "Stop new paper trades after a bad day or a long fall.", None, _loss_limits),
+    ("Idea recorder", "Writes down every idea, to test it on real prices later.", None, _recorder),
+    ("Database", "Holds everything the bot knows. Old prices are deleted.", "bg-housekeeping", _database),
+)
+
+
+# ── Putting it together ──────────────────────────────────────────
+
+def _facts(path, feeds, now):
+    """A few counts from the database; None where a table does not exist yet."""
+    questions = {
+        "strategies": "SELECT COUNT(*) FROM strategies WHERE active = 1",
+        "wallets": "SELECT COUNT(DISTINCT json_extract(parameters, '$.source_wallet')) FROM strategies WHERE active = 1",
+        "outcomes": "SELECT COUNT(*) FROM calibration_records",
+        "searched": "SELECT CAST(value AS REAL) FROM bot_state WHERE key = 'last_wallet_search'",
+    }
+    facts = {"feeds": feeds, **dict.fromkeys(questions)}
+    try:
+        with closing(read_sqlite(path)) as db:
+            for name, question in questions.items():
+                try:
+                    row = db.execute(question).fetchone()
+                    facts[name] = row and row[0]
+                except sqlite3.Error:
+                    log.debug("No answer for %s", name, exc_info=True)
+    except sqlite3.Error:
+        log.warning("The status page cannot read the database", exc_info=True)
+    if facts["searched"]:
+        facts["searched"] = max(0.0, now - facts["searched"])
+    return facts
+
+
+def _look(bot, health, facts, record, how):
+    """A part's own words, unless the bot already knows that it failed."""
+    known = health.get(record)
+    if record and known is None:
+        return OFF, "It is not started in this mode."
+    if known and known.state.value in ("FAILED", "DISABLED"):
+        return (BROKEN if known.state.value == "FAILED" else OFF), known.reason
+    try:
+        state, text = how(bot, facts)
+    except Exception:
+        log.warning("No status from %s", record or how.__name__, exc_info=True)
+        return LIMITED, "Its status cannot be read."
+    if known and known.state.value == "DEGRADED" and state is ON:
+        return LIMITED, f"{text} {known.reason}".strip()
+    return state, text
+
+
+def _job(job):
+    if not job:
+        return OFF, "Not installed."
+    if job.get("result") not in (None, "success"):
+        return BROKEN, f"The last run failed, {ago(job.get('age_seconds'))}."
+    if not job.get("timer_active"):
+        return OFF, "Its timer is stopped."
+    return (WAITING, "Waits for its first run.") if job.get("age_seconds") is None else (ON, f"Last run {ago(job['age_seconds'])}.")
+
+
+def snapshot() -> dict:
+    now, path, bot = datetime.now(timezone.utc), Path(config.DB_PATH), get_components()
+    health = bot.health_registry.get_all() if bot.health_registry else {}
+    facts = _facts(path, bot.data_source_registry.snapshot() if bot.data_source_registry else {}, time.time())
+    decided = decision_journal.summarize_recent_decisions(hours=24)
+    sources = {row["source"]: row for row in decided.get("by_source", ())}
+    def row(name, what, record, how):
+        state, text = _look(bot, health, facts, record, how)
+        return {"name": name, "what": what, "state": state, "now": text}
+
+    ideas = []
+    for source, *part in IDEAS:
+        seen = sources.get(source, {"ideas": 0, "executed": 0, "reasons": ()})
+        ideas.append({**row(*part), "ideas": seen["ideas"], "trades": seen["executed"],
+                      "refused": refusals.explain(seen["reasons"][0][0]).title if seen["reasons"] else None})
+    jobs = host_status(path.with_name("dashboard_ops.json"), now).get("jobs")
+    return {
+        "updated": now, "started": min((part.registered_at for part in health.values()), default=None),
+        "ideas": ideas, "helpers": [row(*part) for part in HELPERS],
+        "jobs": [dict(zip(("name", "state", "now"), (name, *_job(jobs.get(key))))) for key, name in JOBS.items()] if jobs else None,
+        "crash_buyer": config.CRASH_BUYER_ENABLED and crash_buyer_file().exists(),
+        "real_money": bool(config.LIVE_TRADING_ENABLED or getattr(bot.live_trader, "live_requested", False)),
+    }

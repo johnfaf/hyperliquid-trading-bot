@@ -12,7 +12,6 @@ import hashlib
 import json
 import math
 import random
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -21,15 +20,6 @@ from src.analysis.spreadsheet import csv_safe_row
 
 UTC = timezone.utc
 MISSING = "unavailable"
-
-
-@dataclass(frozen=True)
-class Artifact:
-    path: str
-    format: str
-    rows: int
-    sha256: str
-    note: str = ""
 
 
 def utc_now() -> datetime:
@@ -139,11 +129,6 @@ def fetch_all(conn: Any, sql: str, params: Sequence[Any] = ()) -> list[dict[str,
     return [row_to_dict(row) for row in rows]
 
 
-def fetch_one(conn: Any, sql: str, params: Sequence[Any] = ()) -> dict[str, Any]:
-    row = conn.execute(sql, tuple(params)).fetchone()
-    return row_to_dict(row)
-
-
 def table_exists(conn: Any, table: str) -> bool:
     try:
         row = conn.execute(
@@ -230,52 +215,10 @@ def write_csv(path: str | Path, rows: Sequence[dict[str, Any]]) -> str:
     return sha256_file(target)
 
 
-def write_table_artifact(
-    out_dir: str | Path,
-    stem: str,
-    rows: Sequence[dict[str, Any]],
-    *,
-    require_parquet: bool = False,
-) -> Artifact:
-    """Write rows as Parquet when an engine is installed, otherwise JSONL.
-
-    The runtime lock now supports optional Parquet through pandas/pyarrow when
-    present.  For local development machines without a Parquet engine, the
-    manifest records the JSONL fallback rather than pretending the artifact is
-    Parquet.
-    """
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    note = ""
-    if rows:
-        try:
-            import pandas as pd  # type: ignore
-
-            path = out / f"{stem}.parquet"
-            pd.DataFrame(list(rows)).to_parquet(path, index=False)
-            return Artifact(
-                path=str(path),
-                format="parquet",
-                rows=len(rows),
-                sha256=sha256_file(path),
-            )
-        except Exception as exc:
-            if require_parquet:
-                raise RuntimeError(f"Parquet artifact requested for {stem}, but write failed: {exc}") from exc
-            note = f"parquet_unavailable:{type(exc).__name__}"
-    elif require_parquet:
-        try:
-            import pandas as pd  # type: ignore
-
-            path = out / f"{stem}.parquet"
-            pd.DataFrame([]).to_parquet(path, index=False)
-            return Artifact(path=str(path), format="parquet", rows=0, sha256=sha256_file(path))
-        except Exception as exc:
-            raise RuntimeError(f"Parquet artifact requested for empty {stem}, but write failed: {exc}") from exc
-
-    path = out / f"{stem}.jsonl"
-    digest = write_jsonl(path, rows)
-    return Artifact(path=str(path), format="jsonl", rows=len(rows), sha256=digest, note=note)
+def write_table_artifact(out_dir: str | Path, stem: str, rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Write the rows of one table, one JSON object a line, and say what was written."""
+    path = Path(out_dir) / f"{stem}.jsonl"
+    return {"path": str(path), "format": "jsonl", "rows": len(rows), "sha256": write_jsonl(path, rows)}
 
 
 def _filter_by_dt(
@@ -801,7 +744,6 @@ def snapshot_dataset(
     out_dir: str | Path,
     *,
     window_days: int = 90,
-    require_parquet: bool = False,
 ) -> dict[str, Any]:
     end = utc_now()
     start = end - timedelta(days=window_days)
@@ -823,7 +765,7 @@ def snapshot_dataset(
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     artifacts = {
-        name: write_table_artifact(out, name, rows, require_parquet=require_parquet).__dict__
+        name: write_table_artifact(out, name, rows)
         for name, rows in tables.items()
     }
     dataset_payload = {
@@ -839,10 +781,6 @@ def snapshot_dataset(
         "row_counts": {name: len(rows) for name, rows in tables.items()},
         "artifacts": artifacts,
         "dataset_sha256": sha256_json(dataset_payload),
-        "dataset_format_note": (
-            "Parquet is used when pandas has a parquet engine available; "
-            "otherwise JSONL fallback artifacts are recorded explicitly."
-        ),
     }
     manifest["manifest_sha256"] = sha256_json(manifest)
     write_json(out / "manifest.json", manifest)

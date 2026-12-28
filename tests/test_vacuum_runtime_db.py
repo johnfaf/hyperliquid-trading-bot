@@ -1,24 +1,10 @@
-"""Tests for the runtime-DB VACUUM CLI.
-
-After PR #25's strategy-score cleanup deleted 377K rows but VACUUM
-hadn't run, the SQLite file size stayed the same and the boot-time
-PRAGMA integrity_check still walked the freelist pages.  The
-``vacuum_runtime_db.py`` CLI exists to close that gap during a
-planned maintenance window.
-
-These tests verify:
-  * Inspection reports the right page counts before/after
-  * Dry-run mode never writes
-  * Real VACUUM actually shrinks the on-disk file when freelist
-    pages exist
-  * Locked DB doesn't crash, reports the timeout cleanly
-  * No-freelist case exits early without VACUUM
-"""
+"""The script that gives the empty room in the database file back to the disk."""
 from __future__ import annotations
 
 import sqlite3
 import threading
 import time
+from types import SimpleNamespace
 
 from scripts.vacuum_runtime_db import (
     _human_bytes,
@@ -178,3 +164,14 @@ def test_vacuum_reports_lock_timeout(tmp_path):
     finally:
         blocker_release.set()
         t.join(timeout=5)
+
+
+def test_vacuum_does_not_start_without_enough_room(tmp_path, monkeypatch):
+    path = tmp_path / "full.db"
+    _seed_db(path)
+    size = path.stat().st_size
+    monkeypatch.setattr("scripts.vacuum_runtime_db.shutil.disk_usage", lambda folder: SimpleNamespace(free=1_000))
+
+    result = run_vacuum(str(path))
+
+    assert "free on the disk" in result["error"] and path.stat().st_size == size

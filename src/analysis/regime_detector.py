@@ -26,6 +26,7 @@ import numpy as np
 import sys
 import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from src.data import hourly_inputs
 from src.data import hyperliquid_client as hl
 from src.data.exchange_aggregator import ExchangeAggregator
 from src.core import clock_provider
@@ -42,7 +43,51 @@ class Regime(str, Enum):
     UNKNOWN = "unknown"
 
 
-# Maps regime → which strategy types should be active
+_SIDES = {
+    **dict.fromkeys(("trending_up", "trend_up", "uptrend", "bullish", "bull", "risk_on"), "long"),
+    **dict.fromkeys(("trending_down", "trend_down", "downtrend", "bearish", "bear", "crash", "panic", "risk_off"), "short"),
+}
+
+
+def phase_side(phase: object) -> str:
+    """The side a market phase speaks for: long, short or neither ("").
+
+    Only a trend has a side.  A detector that is 90% sure of "ranging" is 90% sure that there is none; reading a move
+    of 0.3% as a side with that same 90% refused one side in most quiet hours, and the refused entries did no worse
+    than the others (docs/entry-rules.md).
+    """
+    return _SIDES.get(str(phase or "").strip().lower(), "")
+
+
+def coin_phase(coin: str, regime_data: Optional[Dict], detect=None) -> Tuple[str, float]:
+    """The market phase of this one coin and how sure the detector is of it, or ("", 0.0) when nobody knows.
+
+    The market view of a cycle holds ten coins.  For any other coin ``detect`` is asked, which is the detector's own
+    ``detect_regime``: it reads the hourly candles that the data check has just fetched.
+    """
+    coins = (regime_data or {}).get("per_coin") or {}
+    state = next((state for name, state in coins.items() if str(name).upper() == str(coin or "").upper()), None)
+    if state is None and coin and detect:
+        try:
+            state = detect(coin)
+        except Exception as exc:
+            logger.debug("Market phase of %s not known: %s", coin, exc)
+    state = state.to_dict() if isinstance(state, RegimeState) else state or {}
+    return str(state.get("regime") or "").strip().lower(), float(state.get("confidence") or 0.0)
+
+
+def own_trend(coin: str, regime_data: Optional[Dict], detect=None) -> str:
+    """The side of the coin's own trend, "long" or "short", when the detector is sure enough of it; otherwise "".
+
+    Not the side of the whole market: a coin without a trend of its own did not follow the others
+    (docs/entry-rules.md).
+    """
+    phase, sure = coin_phase(coin, regime_data, detect)
+    return phase_side(phase) if sure >= 0.60 else ""
+
+
+# Which kinds of strategy suit a phase and which rest in it: judged for each coin by its own phase
+# (docs/entry-rules.md).  Only the size also depends on the phase of the whole market.
 REGIME_STRATEGY_MAP = {
     # Equalised TRENDING_UP and TRENDING_DOWN.
     # Previously TRENDING_UP activated 4 strategy types (incl. swing_trading)
@@ -56,20 +101,18 @@ REGIME_STRATEGY_MAP = {
     # asymmetry.
     Regime.TRENDING_UP: {
         "activate": ["momentum_long", "trend_following", "breakout", "swing_trading"],
-        "pause": ["momentum_short", "mean_reversion", "funding_arb",
-                  "delta_neutral", "concentrated_bet"],
+        "pause": ["momentum_short", "mean_reversion", "funding_arb", "delta_neutral"],
         "size_modifier": 0.9,
     },
     Regime.TRENDING_DOWN: {
         "activate": ["momentum_short", "trend_following", "breakout", "swing_trading"],
-        "pause": ["momentum_long", "mean_reversion", "funding_arb",
-                  "delta_neutral", "concentrated_bet"],
+        "pause": ["momentum_long", "mean_reversion", "funding_arb", "delta_neutral"],
         "size_modifier": 0.9,
     },
     Regime.RANGING: {
         "activate": ["mean_reversion", "funding_arb", "delta_neutral", "scalping",
                       "swing_trading", "concentrated_bet"],  # Allow directional bets at reduced size
-        "pause": ["momentum_long", "momentum_short", "breakout"],
+        "pause": ["momentum_long", "momentum_short", "breakout", "trend_following"],  # they need a trend
         "size_modifier": 0.6,  # Reduced size in chop
     },
     Regime.VOLATILE: {
@@ -139,10 +182,6 @@ class RegimeDetector:
         self._cache_ts: Dict[str, float] = {}
         self._history: Dict[str, List[RegimeState]] = defaultdict(list)
         self.CACHE_TTL = 120  # 2 minutes
-        # #7 regime hysteresis: persisted across cycles; only consulted
-        # when REGIME_HYSTERESIS_ENABLED (default off -> stays empty/unused).
-        from src.analysis.regime_stability import empty_state
-        self._regime_stability = empty_state()
         logger.info("RegimeDetector initialized")
 
     # ─── Core Detection ───────────────────────────────────────
@@ -467,38 +506,25 @@ class RegimeDetector:
 
     # ─── Data Fetching ────────────────────────────────────────
 
-    def _fetch_candles(self, coin: str, interval: str = "1h", count: int = 100) -> List[Dict]:
+    def _fetch_candles(self, coin: str) -> List[Dict]:
         """
-        Fetch OHLCV candles from Hyperliquid.
-        Falls back to computing from recent trades if candle endpoint unavailable.
+        Fetch the last 100 hourly OHLCV candles from Hyperliquid.
+        Falls back to a single candle at the current price.
         """
         try:
-            # Try Hyperliquid candle snapshot endpoint via API manager
-            from src.core.api_manager import get_manager, Priority
-            payload = {
-                "type": "candleSnapshot",
-                "req": {
-                    "coin": coin,
-                    "interval": interval,
-                    "startTime": int((clock_provider.utc_now().timestamp() - count * 3600) * 1000),
-                    "endTime": int(clock_provider.utc_now().timestamp() * 1000),
-                }
-            }
-            data = get_manager().post(payload=payload, priority=Priority.NORMAL, timeout=10)
-            if isinstance(data, list) and data:
-                candles = []
-                for c in data:
-                    # Hyperliquid candle format: {t, T, s, o, c, h, l, v, n}
-                    candles.append({
+            candles = hourly_inputs.exchange_candles(coin)
+            if candles:
+                return [
+                    {
                         "timestamp": c.get("t", 0),
                         "open": float(c.get("o", 0)),
                         "high": float(c.get("h", 0)),
                         "low": float(c.get("l", 0)),
                         "close": float(c.get("c", 0)),
                         "volume": float(c.get("v", 0)),
-                    })
-                return candles
-
+                    }
+                    for c in candles
+                ]
         except Exception as e:
             logger.debug(f"Candle fetch for {coin}: {e}")
 
@@ -530,7 +556,7 @@ class RegimeDetector:
         }
         """
         if not coins:
-            coins = ["BTC", "ETH", "SOL", "DOGE", "ARB", "AVAX", "MATIC",
+            coins = ["BTC", "ETH", "SOL", "DOGE", "ARB", "AVAX", "XRP",
                      "LINK", "OP", "SUI"]
 
         per_coin = {}
@@ -560,60 +586,6 @@ class RegimeDetector:
             overall_regime = Regime.UNKNOWN
             overall_confidence = 0.0
 
-        # #7 Regime hysteresis (default OFF -> this whole block is skipped
-        # and behavior is byte-identical). When enabled, debounce a
-        # *changed* overall label so the ~12 downstream gates don't act on
-        # a one-cycle flip; a high-confidence change still passes instantly.
-        raw_overall_regime = overall_regime
-        try:
-            import config as _cfg
-
-            if bool(getattr(_cfg, "REGIME_HYSTERESIS_ENABLED", False)):
-                from src.analysis.regime_stability import apply_regime_hysteresis
-
-                # override must key off regime STRENGTH (mean per-coin
-                # confidence of the winning regime), not overall_confidence
-                # -- the latter is a vote *share* that is ~1.0 whenever the
-                # coins agree, which would make the debounce a no-op.
-                _winner_states = [
-                    s for s in per_coin.values()
-                    if getattr(s, "regime", None) == raw_overall_regime
-                ]
-                if _winner_states:
-                    _winner_strength = sum(
-                        float(getattr(s, "confidence", 0.0) or 0.0)
-                        for s in _winner_states
-                    ) / len(_winner_states)
-                else:
-                    _winner_strength = float(overall_confidence)
-
-                effective_value, self._regime_stability = apply_regime_hysteresis(
-                    self._regime_stability,
-                    new_regime=overall_regime.value,
-                    new_confidence=_winner_strength,
-                    min_streak=int(getattr(_cfg, "REGIME_HYSTERESIS_MIN_STREAK", 2)),
-                    override_confidence=float(
-                        getattr(_cfg, "REGIME_HYSTERESIS_OVERRIDE_CONF", 0.85)
-                    ),
-                )
-                if effective_value != overall_regime.value:
-                    try:
-                        overall_regime = Regime(effective_value)
-                        logger.info(
-                            "Regime hysteresis: raw=%s (conf=%.0f%%) held; "
-                            "effective=%s (pending=%s x%d)",
-                            raw_overall_regime.value,
-                            overall_confidence * 100.0,
-                            effective_value,
-                            self._regime_stability.get("pending"),
-                            int(self._regime_stability.get("pending_count", 0) or 0),
-                        )
-                    except ValueError:
-                        overall_regime = raw_overall_regime  # unknown value -> no-op
-        except Exception as exc:
-            logger.debug("Regime hysteresis skipped (fail-open): %s", exc)
-            overall_regime = raw_overall_regime
-
         # Get strategy guidance for the overall regime
         # Return a per-cycle copy.  Downstream crash/macro overlays mutate
         # strategy_guidance; sharing REGIME_STRATEGY_MAP's nested lists/dicts
@@ -624,7 +596,6 @@ class RegimeDetector:
 
         result = {
             "overall_regime": overall_regime.value,
-            "raw_overall_regime": raw_overall_regime.value,
             "overall_confidence": round(overall_confidence, 3),
             "per_coin": {coin: state.to_dict() for coin, state in per_coin.items()},
             "regime_votes": {r.value: round(w, 2) for r, w in regime_votes.items()},
@@ -633,65 +604,6 @@ class RegimeDetector:
         }
 
         logger.info(f"Market regime: {overall_regime.value} (confidence={overall_confidence:.0%})")
-        logger.info(f"  Activate: {guidance['activate']}")
-        logger.info(f"  Pause: {guidance['pause']}")
         logger.info(f"  Size modifier: {guidance['size_modifier']:.0%}")
 
         return result
-
-    # ─── Strategy Filtering ───────────────────────────────────
-
-    def filter_strategies_by_regime(self, strategies: List[Dict],
-                                     regime_data: Optional[Dict] = None) -> List[Dict]:
-        """
-        Filter and adjust strategies based on current market regime.
-        Pauses strategies that don't fit the regime, boosts those that do.
-
-        Returns filtered list with adjusted confidence scores.
-        """
-        if not regime_data:
-            regime_data = self.get_market_regime()
-
-        guidance = regime_data.get("strategy_guidance", {})
-        active_types = set(guidance.get("activate", []))
-        paused_types = set(guidance.get("pause", []))
-        size_mod = guidance.get("size_modifier", 1.0)
-        regime_confidence = regime_data.get("overall_confidence", 0.5)
-
-        filtered = []
-        for strategy in strategies:
-            stype = strategy.get("strategy_type", "").lower()
-
-            # Skip paused strategies (unless "all" is in pause list)
-            if "all" in paused_types or stype in paused_types:
-                logger.debug(f"Regime pauses {stype}: {strategy.get('name', '?')}")
-                continue
-
-            # Copy strategy and adjust score
-            adjusted = dict(strategy)
-
-            if stype in active_types:
-                # Boost active strategies proportional to regime confidence
-                boost = 1.0 + regime_confidence * 0.3
-                adjusted["current_score"] = strategy.get("current_score", 0) * boost
-                adjusted["regime_boost"] = boost
-                adjusted["regime_status"] = "active"
-            else:
-                # Neutral strategies — slight reduction
-                adjusted["current_score"] = strategy.get("current_score", 0) * 0.8
-                adjusted["regime_boost"] = 0.8
-                adjusted["regime_status"] = "neutral"
-
-            # Apply size modifier
-            adjusted["regime_size_modifier"] = size_mod
-
-            filtered.append(adjusted)
-
-        # Re-sort by adjusted score
-        filtered.sort(key=lambda s: s.get("current_score", 0), reverse=True)
-
-        logger.info(f"Regime filter: {len(strategies)} -> {len(filtered)} strategies "
-                    f"(regime={regime_data.get('overall_regime', '?')}, "
-                    f"size_mod={size_mod:.0%})")
-
-        return filtered

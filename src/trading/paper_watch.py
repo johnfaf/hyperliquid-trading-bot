@@ -10,6 +10,8 @@ import time
 import requests
 
 from src.core import clock_provider
+from src.core.api_manager import get_manager, request_points
+from src.trading.equity_risk import just_opened
 from src.trading.paper_risk import PaperEntryBlocked
 
 LOG = logging.getLogger(__name__)
@@ -21,12 +23,21 @@ URL = "https://api.hyperliquid.xyz/info"
 
 
 def public(payload):
+    limit = get_manager().bucket
+    limit.spend(request_points(payload["type"]))     # It waits for nobody, but the others make room.
     with requests.Session() as client:
         client.trust_env = False
         response = client.post(URL, json=payload, timeout=(1, 2), allow_redirects=False)
+        if response.status_code == 429:
+            limit.report_429()
         if response.status_code != 200:
-            raise ValueError("market data unavailable")
+            raise ValueError(f"HTTP {response.status_code}")
+        limit.report_success()
         return response.json()
+
+
+def why(exc):
+    return str(exc) if type(exc) is ValueError else type(exc).__name__
 
 
 def quote(coin):
@@ -47,9 +58,12 @@ class PaperWatch:
         self.last_success = None
         self.lock = threading.Lock()
 
+    def fresh(self):
+        return self.last is not None and 0 <= time.monotonic() - self.last <= STALE
+
     def require(self, positions=()):
         with self.lock:
-            if self.last is None or not 0 <= time.monotonic() - self.last <= STALE:
+            if not self.fresh():
                 raise PaperEntryBlocked("watch_stale", "Independent paper price checks are stale")
             if any(row["id"] not in self.covered for row in positions):
                 raise PaperEntryBlocked("watch_uncovered", "Waiting for a fresh check of every position")
@@ -67,7 +81,7 @@ class PaperWatch:
                 try:
                     mids[coin] = future.result()
                 except Exception as exc:
-                    LOG.warning("Paper watch: %s quote unavailable (%s)", coin, type(exc).__name__)
+                    LOG.warning("Paper watch: %s quote unavailable (%s)", coin, why(exc))
             stamp = clock_provider.unix_ms()
             valid = {s: px for s, (px, t) in mids.items() if -1000 <= stamp - t <= 5000}
             # Still manage the visible legs if another symbol's feed is down.
@@ -84,7 +98,6 @@ class PaperWatch:
                 self.checks += 1
         except Exception:
             with self.lock:
-                self.last = None
                 self.failures += 1
             raise
 
@@ -99,11 +112,12 @@ class PaperWatch:
                     try:
                         self.tick(trader, pool)
                     except Exception as exc:
-                        LOG.warning("Paper watch incomplete; entries blocked (%s)", type(exc).__name__)
+                        LOG.warning("Paper watch: this check failed (%s); no trade opens %d seconds after the last good one",
+                                    why(exc), STALE)
                     if start >= next_log:
                         try:
                             db.set_bot_state("paper_watch_status", {
-                                "at": clock_provider.iso_now(), "ok": self.last is not None,
+                                "at": clock_provider.iso_now(), "ok": self.fresh(),
                                 "checks": self.checks, "failures": self.failures,
                                 "max_gap_seconds": round(self.longest_gap, 2), "positions": len(self.covered),
                             })
@@ -174,7 +188,9 @@ def context(coin):
 
 def admit(conn, coin, side, size, metadata):
     """Final check under the same admission lock as the new paper position."""
-    WATCH.require(conn.execute("SELECT id FROM paper_trades WHERE status='open'").fetchall())
+    now = clock_provider.utc_now()
+    WATCH.require([row for row in conn.execute("SELECT id, opened_at FROM paper_trades WHERE status='open'").fetchall()
+                   if not just_opened(row, now)])          # Else the first trade of a round would hold up all others.
     budget = metadata.get("planned_stop") or metadata
     state = budget.get("hourly_check") or {}
     if (state.get("boundary") != clock_provider.unix_ms() // HOUR * HOUR
@@ -189,5 +205,3 @@ def admit(conn, coin, side, size, metadata):
         at = datetime.fromisoformat(str(row["closed_at"]))
         if at.tzinfo is None or clock_provider.unix_now() - at.timestamp() < COOLDOWN:
             raise PaperEntryBlocked("watch_cooldown", f"{coin} short paused for six hours after a loss")
-    if state["long_signal"]:
-        raise PaperEntryBlocked("watch_conflict", f"{coin} short conflicts with recent bullish SMA24 crossover")

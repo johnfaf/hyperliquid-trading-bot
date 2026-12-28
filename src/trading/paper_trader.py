@@ -21,30 +21,59 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import config
 from src.core import clock_provider
+from src.core.api_manager import Priority
+from src.core.coin_names import exchange_coin, strategy_coins
+from src.core.price_text import price_text
+from src.analysis.regime_detector import own_trend
+from src.analysis.trade_analytics import ONE_TRY_SIZE, may_try_again, trade_metadata, trade_return
 from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
+from src.data import hourly_inputs
 from src.data import hyperliquid_client as hl
 from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource, RiskParams
-from src.signals.decision_firewall import DecisionFirewall
+from src.signals.strategy_side import strategy_side
+from src.signals.decision_engine import trades_of
+from src.signals.decision_firewall import DecisionFirewall, release
 from src.signals.agent_scoring import AgentScorer
 from src.analysis.features import FeatureEngine
 from src.signals.kelly_sizing import KellySizer
 from src.trading.trade_memory import TradeMemory
+from src.trading.equity_risk import just_opened
 from src.trading.portfolio_rotation import PortfolioRotationManager
-from src.trading.paper_risk import PaperEntryBlocked, size_for_planned_stop
+from src.trading.paper_gap import catch_up
+from src.trading.paper_risk import PaperEntryBlocked, paper_fill, size_for_planned_stop, slippage_cost
 from threading import Lock
 from src.trading.trade_decision_memory import entry_memory
 from src.signals.calibration import (
     CalibrationTracker,
     bucket_regime as _bucket_regime,
-    compose_calibration_key,
 )
 from src.signals.llm_filter import LLMFilter
 from src.signals.risk_policy import RiskPolicyEngine
-import random
+from src.signals.trade_costs import half_spread
 
 logger = logging.getLogger(__name__)
+
+_CORE_COINS = ["BTC", "ETH", "SOL"]
+
+
+def feature_coins(strategies: Optional[List[Dict]], cap: int) -> List[str]:
+    """BTC, ETH and SOL, then the coins these strategies want to trade, at most ``cap`` in all.
+
+    A cap that is too small leaves the late ones in the alphabet (VVV, ZEC) without any features.
+    """
+    wanted = set()
+    for strategy in strategies or []:
+        parameters = strategy.get("parameters") or {}
+        if isinstance(parameters, str):
+            try:
+                parameters = json.loads(parameters)
+            except ValueError:
+                parameters = {}
+        wanted.update(strategy_coins(parameters if isinstance(parameters, dict) else {}))
+        wanted.add(exchange_coin(strategy.get("_decision_coin")))
+    return (_CORE_COINS + sorted(wanted - set(_CORE_COINS) - {"", "UNKNOWN"}))[:max(len(_CORE_COINS), int(cap))]
 
 
 class PaperTrader:
@@ -56,22 +85,18 @@ class PaperTrader:
                  agent_scorer: Optional[AgentScorer] = None,
                  feature_engine: Optional[FeatureEngine] = None,
                  kelly_sizer: Optional[KellySizer] = None,
-                 rl_sizer: Optional[object] = None,
                  trade_memory: Optional[TradeMemory] = None,
                  calibration: Optional[CalibrationTracker] = None,
                  llm_filter: Optional[LLMFilter] = None,
-                 risk_policy_engine: Optional[RiskPolicyEngine] = None,
-                 shadow_tracker: Optional[object] = None):
+                 risk_policy_engine: Optional[RiskPolicyEngine] = None):
         self.firewall = firewall
         self.agent_scorer = agent_scorer
         self.feature_engine = feature_engine
         self.kelly_sizer = kelly_sizer
-        self.rl_sizer = rl_sizer
         self.trade_memory = trade_memory
         self.calibration = calibration
         self.llm_filter = llm_filter
         self.risk_policy_engine = risk_policy_engine
-        self.shadow_tracker = shadow_tracker
         self.rotation_manager = PortfolioRotationManager()
         self._closed_events: List[Dict] = []
         self._ensure_account()
@@ -128,6 +153,8 @@ class PaperTrader:
         firewall_decision: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
+        """This signal ends here without a position."""
+        release(self.firewall, trade_signal)
         decision_id = self._decision_id_for_signal(trade_signal, sig)
         if not decision_id:
             return
@@ -196,7 +223,6 @@ class PaperTrader:
             "features": sig.get("features", {}) or {},
             "atr_pct": sig.get("atr_pct"),
             "volatility": sig.get("volatility"),
-            "expected_return": sig.get("expected_return"),
             "decision_attribution": {
                 "source": sig.get("source"),
                 "source_key": sig.get("source_key"),
@@ -211,7 +237,6 @@ class PaperTrader:
                 "reason": sig.get("reason"),
                 "volume_confirmed": sig.get("volume_confirmed"),
                 "options_flow_aligned": sig.get("options_flow_aligned"),
-                "polymarket_probability": sig.get("polymarket_probability"),
                 "agent_id": sig.get("agent_id"),
                 "agent_name": sig.get("agent_name"),
             },
@@ -254,14 +279,15 @@ class PaperTrader:
         return adjusted
 
     @staticmethod
-    def _trade_metadata(trade: Dict) -> Dict:
-        meta = trade.get("metadata", {})
-        if isinstance(meta, str):
-            try:
-                meta = json.loads(meta or "{}")
-            except (json.JSONDecodeError, TypeError):
-                meta = {}
-        return dict(meta or {})
+    def _take_over_approval(trade_signal: TradeSignal, sig: Dict, balance: float) -> None:
+        """Open what was approved: Kelly's and the firewall's size and leverage, with the stop that goes with them."""
+        sig["confidence"] = trade_signal.confidence
+        sig["size"] = balance * trade_signal.position_pct / sig["price"]
+        if trade_signal.leverage != sig["leverage"]:
+            sig["leverage"] = trade_signal.leverage
+            sig["stop_loss"], sig["take_profit"] = trade_signal.risk.resolve_trigger_prices(
+                sig["price"], sig["side"], sig["leverage"], atr_pct=trade_signal.context.get("atr_pct"),
+            )
 
     @staticmethod
     def _fallback_risk_policy(trade: Dict) -> Dict[str, float]:
@@ -287,7 +313,7 @@ class PaperTrader:
         }
 
     def _resolve_trade_risk_policy(self, trade: Dict) -> Dict[str, float]:
-        meta = self._trade_metadata(trade)
+        meta = trade_metadata(trade)
         risk_policy = meta.get("risk_policy", {})
         if isinstance(risk_policy, dict) and risk_policy.get("stop_roe_pct"):
             return dict(risk_policy)
@@ -387,7 +413,7 @@ class PaperTrader:
     ) -> None:
         """Track MFE/MAE for TP/SL path analytics while a trade is open."""
         try:
-            meta = self._trade_metadata(trade)
+            meta = trade_metadata(trade)
             current_roe = self._price_roe_pct(trade, current_price)
             prev_mfe_roe = float(meta.get("mfe_roe_pct", 0.0) or 0.0)
             prev_mae_roe = float(meta.get("mae_roe_pct", 0.0) or 0.0)
@@ -491,231 +517,37 @@ class PaperTrader:
             "strategy_type": strategy_type or "unknown",
         }
 
-    @staticmethod
-    def _drawdown_from_initial_balance(account_balance: float) -> float:
-        baseline = max(float(getattr(config, "PAPER_TRADING_INITIAL_BALANCE", 10_000.0)), 1.0)
-        return max(0.0, (baseline - max(float(account_balance), 0.0)) / baseline)
-
-    @staticmethod
-    def _resolve_signal_volatility(signal: Dict, regime_data: Optional[Dict]) -> float:
-        features = dict(signal.get("features") or {})
-        if "volatility" in features:
-            try:
-                return max(float(features["volatility"]), 0.0)
-            except (TypeError, ValueError):
-                pass
-        if regime_data:
-            per_coin = dict(regime_data.get("per_coin", {}).get(signal.get("coin"), {}) or {})
-            try:
-                return max(float(per_coin.get("atr_pct", 0.02) or 0.02), 0.0)
-            except (TypeError, ValueError):
-                pass
-        return 0.02
-
-    @staticmethod
-    def _signal_expected_cost_bps() -> float:
-        fee_bps = float(getattr(config, "PAPER_TRADING_TAKER_FEE_BPS", 2.5) or 2.5) * 2.0
-        slippage_bps = float(
-            getattr(
-                config,
-                "TRADE_QUALITY_EXPECTED_SLIPPAGE_BPS",
-                getattr(config, "PAPER_TRADING_SLIPPAGE_MAX_BPS", 5.0),
-            )
-            or 0.0
-        ) * 2.0
-        return max(0.0, fee_bps + slippage_bps)
-
-    @staticmethod
-    def _coerce_expected_return_bps(value: object) -> float:
-        try:
-            expected = float(value or 0.0)
-        except (TypeError, ValueError):
-            return 0.0
-        if abs(expected) <= 1.0:
-            return expected * 10_000.0
-        return expected
-
-    @staticmethod
-    def _firewall_ev(trade_signal: TradeSignal):
-        """Return (ev_bps, cost_bps) from the firewall EV gate, or None.
-
-        The firewall's expected-value gate runs in the prescreen BEFORE
-        this quality gate and attaches its breakdown to
-        ``signal.context["ev_breakdown"]``. That EV uses real TP/SL
-        R-multiples + the calibrated p_win -- a principled number. The
-        legacy confidence proxy below structurally collapses to ~0bps
-        whenever calibration is in cold-start (confidence pinned at the
-        0.50 prior), which silently vetoed every regime-aligned signal
-        the firewall EV gate had already accepted. Single source of EV
-        truth.
-        """
-        ctx = getattr(trade_signal, "context", None)
-        if not isinstance(ctx, dict):
-            return None
-        ev = ctx.get("ev_breakdown")
-        if not isinstance(ev, dict):
-            return None
-        try:
-            return float(ev.get("ev_bps")), float(ev.get("cost_bps", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            return None
-
-    def _estimate_signal_edge_bps(self, trade_signal: TradeSignal, sig: Dict) -> float:
-        context = dict(getattr(trade_signal, "context", {}) or {})
-        # Prefer the firewall EV gate's already-computed expected value.
-        if bool(getattr(config, "TRADE_QUALITY_USE_FIREWALL_EV", True)):
-            fw = self._firewall_ev(trade_signal)
-            if fw is not None:
-                ev_bps, ev_cost = fw
-                # ev_bps is net of cost; the quality gate compares edge
-                # against minimum = cost * mult, so add cost back to a
-                # gross edge to keep that comparison meaningful.
-                edge_bps = ev_bps + ev_cost
-                if sig.get("volume_confirmed"):
-                    edge_bps += 5.0
-                if sig.get("options_flow_aligned"):
-                    edge_bps += 5.0
-                return round(edge_bps, 4)
-        expected_return = (
-            sig.get("expected_return")
-            or context.get("expected_return")
-            or (sig.get("risk_policy") or {}).get("expected_return")
-        )
-        edge_bps = self._coerce_expected_return_bps(expected_return)
-        if edge_bps <= 0:
-            # Confidence-only fallback: 60% confidence ~= 20 bps, 75% ~= 50 bps.
-            edge_bps = max(0.0, float(trade_signal.confidence or 0.0) - 0.50) * 200.0
-        if sig.get("volume_confirmed"):
-            edge_bps += 5.0
-        if sig.get("options_flow_aligned"):
-            edge_bps += 5.0
-        features = dict(sig.get("features") or {})
-        try:
-            feature_score = float(features.get("overall_score", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            feature_score = 0.0
-        side = str(sig.get("side", "") or "").lower()
-        if side == "long" and feature_score > 0:
-            edge_bps += min(feature_score * 10.0, 10.0)
-        elif side == "short" and feature_score < 0:
-            edge_bps += min(abs(feature_score) * 10.0, 10.0)
-        elif side == "short" and feature_score > 0:
-            edge_bps -= min(feature_score * 15.0, 20.0)
-        return round(edge_bps, 4)
-
-    def _passes_trade_quality_gate(self, trade_signal: TradeSignal, sig: Dict) -> tuple[bool, Dict[str, object]]:
-        cost_bps = self._signal_expected_cost_bps()
-        edge_bps = self._estimate_signal_edge_bps(trade_signal, sig)
-        minimum_edge_bps = cost_bps * float(
-            getattr(config, "TRADE_QUALITY_MIN_EDGE_COST_MULTIPLE", 1.5) or 1.5
-        )
-        side = str(sig.get("side", "") or "").lower()
-        confidence = float(trade_signal.confidence or 0.0)
-        # A solidly-positive firewall EV is stronger evidence than a
-        # volume tick -- treat it as confirmation so cold-start (conf
-        # pinned at 0.50) doesn't deadlock every regime-aligned short.
-        firewall_ev_ok = False
-        if bool(getattr(config, "TRADE_QUALITY_USE_FIREWALL_EV", True)):
-            fw = self._firewall_ev(trade_signal)
-            if fw is not None and fw[0] > 0.0:
-                firewall_ev_ok = True
-        if (
-            bool(getattr(config, "TRADE_QUALITY_STRONG_SHORT_CONFIRMATION", True))
-            and side == "short"
-            and confidence < float(getattr(config, "TRADE_QUALITY_SHORT_MIN_CONFIDENCE", 0.55) or 0.55)
-            and not (
-                sig.get("volume_confirmed")
-                or sig.get("options_flow_aligned")
-                or firewall_ev_ok
-            )
-        ):
-            return False, {
-                "reason": "short_lacks_confirmation",
-                "edge_bps": edge_bps,
-                "cost_bps": cost_bps,
-                "minimum_edge_bps": minimum_edge_bps,
-            }
-        if bool(getattr(config, "TRADE_QUALITY_FEE_EV_GATE_ENABLED", True)) and edge_bps < minimum_edge_bps:
-            return False, {
-                "reason": "edge_below_cost",
-                "edge_bps": edge_bps,
-                "cost_bps": cost_bps,
-                "minimum_edge_bps": minimum_edge_bps,
-            }
-        return True, {
-            "reason": "passed",
-            "edge_bps": edge_bps,
-            "cost_bps": cost_bps,
-            "minimum_edge_bps": minimum_edge_bps,
-        }
-
     def _final_executable_score(
         self,
         trade_signal: TradeSignal,
         sig: Dict,
         regime_data: Optional[Dict] = None,
     ) -> float:
-        edge_bps = self._estimate_signal_edge_bps(trade_signal, sig)
-        cost_bps = max(self._signal_expected_cost_bps(), 1.0)
         confidence = float(trade_signal.confidence or 0.0)
         source_accuracy = float(getattr(trade_signal, "source_accuracy", 0.0) or 0.0)
         rotation_score = self.rotation_manager.candidate_score(trade_signal, regime_data=regime_data)
-        confirmation_bonus = 0.0
-        if sig.get("volume_confirmed"):
-            confirmation_bonus += 0.05
-        if sig.get("options_flow_aligned"):
-            confirmation_bonus += 0.05
+        confirmation_bonus = 0.05 if sig.get("volume_confirmed") else 0.0
         side_penalty = 0.0
-        if str(sig.get("side", "") or "").lower() == "short" and confirmation_bonus <= 0:
+        if str(sig.get("side", "") or "").lower() == "short" and not confirmation_bonus:
             side_penalty = 0.05
-        ev_score = min(max(edge_bps / (cost_bps * 3.0), 0.0), 1.0)
         return round(
             confidence * 0.40
             + rotation_score * 0.25
             + source_accuracy * 0.15
-            + ev_score * 0.15
             + confirmation_bonus
             - side_penalty,
             6,
         )
 
-    def _get_position_sizing(
-        self,
-        strategy_key: str,
-        account_balance: float,
-        signal_confidence: float,
-        signal: Optional[Dict] = None,
-        regime_data: Optional[Dict] = None,
-    ):
-        if self.rl_sizer:
-            regime = "unknown"
-            if regime_data:
-                per_coin = dict(regime_data.get("per_coin", {}).get((signal or {}).get("coin"), {}) or {})
-                regime = str(
-                    per_coin.get("regime")
-                    or regime_data.get("overall_regime")
-                    or "unknown"
-                )
-            return self.rl_sizer.get_sizing(
-                strategy_key=strategy_key,
-                account_balance=account_balance,
-                signal_confidence=signal_confidence,
-                regime=regime,
-                recent_volatility=self._resolve_signal_volatility(signal or {}, regime_data),
-                drawdown_from_peak=self._drawdown_from_initial_balance(account_balance),
-            )
-        if self.kelly_sizer:
-            return self.kelly_sizer.get_sizing(
-                strategy_key=strategy_key,
-                account_balance=account_balance,
-                signal_confidence=signal_confidence,
-            )
-        return None
+    def _books(self, trade_signal: TradeSignal, sig: Dict) -> str:
+        """The name under which this source's results are kept once a trade closes."""
+        if self.agent_scorer:
+            return self.agent_scorer.get_source_key(trade_signal)
+        return self._resolve_source_context(sig, {}).get("source_key", "strategy")
 
     def execute_strategy_signals(self, strategies: List[Dict], exchange_agg=None,
                                   options_scanner=None,
                                   regime_data: Optional[Dict] = None,
-                                  arena=None,
                                   execution_open_positions: Optional[List[Dict]] = None) -> List[Dict]:
         """
         Generate and execute paper trades based on top strategies.
@@ -753,96 +585,25 @@ class PaperTrader:
         mids = hl.get_all_mids() or {}
         self._annotate_open_trades(open_trades, mids)
 
-        # Pre-compute features for the coins this cycle's strategies
-        # actually target -- not a hardcoded BTC/ETH/SOL set. Core coins
-        # are always included (regime / correlation context). Capped so
-        # a large strategy fan-out doesn't hammer the candle API.
-        feature_coins: List[str] = ["BTC", "ETH", "SOL"]
-        try:
-            import json as _json
-            _core = {"BTC", "ETH", "SOL"}
-            _extra: set = set()
-            for _strat in strategies or []:
-                _params = _strat.get("parameters", {})
-                if isinstance(_params, str):
-                    try:
-                        _params = _json.loads(_params)
-                    except (ValueError, TypeError):
-                        _params = {}
-                _pre = str(_strat.get("_decision_coin", "") or "").strip().upper()
-                if _pre and _pre != "UNKNOWN":
-                    _extra.add(_pre)
-                _coins = (
-                    _params.get("coins")
-                    or _params.get("coins_traded")
-                    or _params.get("coin")
-                    or []
-                )
-                if isinstance(_coins, str):
-                    _coins = [_coins]
-                for _c in _coins:
-                    _cu = str(_c or "").strip().upper()
-                    if _cu and _cu != "UNKNOWN":
-                        _extra.add(_cu)
-            # ★ PHASE 5 FIX: previous default 12 was too small for the
-            # bot's ~25 active strategies.  After ``feature_coins[:_cap]``
-            # the alphabetically-first 9 extra coins survived; late-
-            # alphabet coins (VVV, ZEC, ...) were silently cut and any
-            # signal they emitted reached the journal with empty
-            # features.  Production audit found those rows account for
-            # ~35% of decision_outcomes -- the bulk of the auditor's
-            # ``missing_feature_ratio`` failure (0.49 vs strict 0.15).
-            # Bumped default 12 -> 32 so the full active-strategy fan-
-            # out fits.  At a default cycle of 15min that's at most
-            # 32 * (24*60/15) = 3072 candle-snapshot calls/day, still
-            # comfortably under the HL rate budget.
-            _cap = max(3, int(getattr(config, "PAPER_FEATURE_PRECOMPUTE_MAX_COINS", 32)))
-            feature_coins = ["BTC", "ETH", "SOL"] + sorted(_extra - _core)
-            feature_coins = feature_coins[:_cap]
-        except Exception as exc:
-            logger.debug("Feature coin-set resolution failed, using core: %s", exc)
-            feature_coins = ["BTC", "ETH", "SOL"]
-
-        coin_features = {}
+        # The market numbers for every coin this cycle's strategies want to trade.
+        coin_features: Dict[str, Dict[str, Any]] = {}
         if self.feature_engine:
-            try:
-                for coin in feature_coins:
-                    try:
-                        # Fetch candles for feature computation
-                        from src.core.api_manager import get_manager, Priority
-                        payload = {
-                            "type": "candleSnapshot",
-                            "req": {
-                                "coin": coin,
-                                "interval": "1h",
-                                "startTime": int((clock_provider.utc_now().timestamp() - 100 * 3600) * 1000),
-                                "endTime": int(clock_provider.utc_now().timestamp() * 1000),
-                            }
-                        }
-                        raw = get_manager().post(payload=payload, priority=Priority.NORMAL, timeout=10)
-                        if isinstance(raw, list) and len(raw) >= 20:
-                            candles = [{"open": float(c.get("o", 0)), "high": float(c.get("h", 0)),
-                                        "low": float(c.get("l", 0)), "close": float(c.get("c", 0)),
-                                        "volume": float(c.get("v", 0))} for c in raw]
-                            features = self.feature_engine.compute(coin, candles)
-                            coin_features[coin] = features
-                            logger.debug(f"Features {coin}: score={features.overall_score:+.2f}, "
-                                       f"rsi={features.rsi:.0f}, vol={features.volatility:.3f}")
-                    except Exception as e:
-                        logger.debug(f"Feature computation for {coin}: {e}")
-            except Exception as e:
-                logger.debug(f"Feature engine error: {e}")
+            for coin in feature_coins(strategies, config.PAPER_FEATURE_PRECOMPUTE_MAX_COINS):
+                found = hourly_inputs.entry_features(coin, self.feature_engine)
+                if found:
+                    coin_features[coin] = found
+                    logger.debug("Features %s: score=%+.2f, rsi=%.0f, vol=%.3f",
+                                 coin, found["overall_score"], found["rsi"], found["volatility"])
 
         # Build trade signals from strategies
         raw_signals = []
-        _drop_counts = {"existing_position": 0, "no_signal": 0, "volume_reject": 0,
-                        "schema_error": 0, "firewall": 0, "arena": 0, "memory": 0,
-                        "llm_filter": 0, "ev_gate": 0, "execution_cap": 0,
-                        "calibration_quarantine": 0,
+        _drop_counts = {"existing_position": 0, "no_signal": 0,
+                        "schema_error": 0, "firewall": 0, "memory": 0,
+                        "llm_filter": 0, "execution_cap": 0, "risk": 0,
                         "missing_asset": 0, "other_error": 0}
         for strategy, ref in evaluations:
             try:
-                existing = [t for t in open_trades if t["strategy_id"] == strategy.get("id")]
+                existing = trades_of(strategy, open_trades)
 
                 # Generate signal from strategy
                 signal = self._generate_signal(strategy, mids, regime_data=regime_data)
@@ -853,7 +614,7 @@ class PaperTrader:
                         _drop_counts["missing_asset"] += 1
                     else:
                         _drop_counts["no_signal"] += 1
-                    logger.info(f"No signal generated for {strategy.get('name', '?')}")
+                    logger.info("No signal from %s: %s", strategy.get("name", "?"), reason)
                     continue
 
                 signal["evaluation_ref"] = ref
@@ -876,66 +637,28 @@ class PaperTrader:
                         )
                         continue
 
-                    signal["existing_strategy_trade_id"] = existing[0].get("id")
+                    if strategy.get("id") is not None:      # One strategy holds one trade, so the new one replaces it.
+                        signal["existing_strategy_trade_id"] = existing[0].get("id")
 
                 # Enrich with feature engine data
                 coin = signal["coin"]
                 if coin in coin_features:
-                    feat = coin_features[coin]
-                    # If features strongly oppose the signal direction, reduce confidence
-                    if signal["side"] == "long" and feat.overall_score < -0.3:
-                        signal["confidence"] *= 0.7
-                        logger.debug(f"Features bearish for long {coin} (score={feat.overall_score:+.2f})")
-                    elif signal["side"] == "short" and feat.overall_score > 0.3:
-                        signal["confidence"] *= 0.7
-                        logger.debug(f"Features bullish for short {coin} (score={feat.overall_score:+.2f})")
-                    elif (signal["side"] == "long" and feat.overall_score > 0.3) or \
-                         (signal["side"] == "short" and feat.overall_score < -0.3):
-                        signal["confidence"] = min(signal["confidence"] * 1.15, 1.0)
-                        logger.debug(f"Features confirm {signal['side']} {coin}")
+                    features = coin_features[coin]
+                    market_score = features["overall_score"]
+                    # A rising market carries on more often than not.  A low score follows a sharp fall, after which
+                    # prices rather recover, so it says nothing against a long or for a short (docs/entry-rules.md).
+                    if market_score > 0.3:
+                        signal["confidence"] = min(signal["confidence"] * (1.15 if signal["side"] == "long" else 0.7), 1.0)
 
-                    # Add feature context to signal.
-                    # NOTE: keys MUST align with
-                    # ``trade_memory.SIMILARITY_FEATURES`` (also used by
-                    # the data-readiness gate). The previous version only
-                    # copied rsi_signal/volume_trend/funding_signal --
-                    # none of which are in SIMILARITY_FEATURES -- so the
-                    # similarity vector and the readiness check saw at
-                    # most 2 usable keys and rejected every signal as
-                    # ``feature_vector_sparse``. The FeatureVector already
-                    # computes all of these; we just have to copy the
-                    # right ones.
-                    signal["features"] = {
-                        "overall_score": feat.overall_score,
-                        "rsi": feat.rsi,
-                        "trend_strength": feat.trend_strength,
-                        "volatility": feat.volatility,
-                        "volume_ratio": feat.volume_ratio,
-                        "momentum_score": feat.momentum_score,
-                        "bollinger_position": feat.bollinger_position,
-                        "funding_rate": feat.funding_rate,
-                        # Signal-derived extras kept for other consumers
-                        # (dashboards, risk policy) -- harmless to the
-                        # similarity/readiness checks.
-                        "rsi_signal": feat.rsi_signal,
-                        "volume_trend": feat.volume_trend,
-                        "funding_signal": feat.funding_signal,
-                    }
+                    # The same keys as trade_memory.SIMILARITY_FEATURES, which the readiness check counts.
+                    signal["features"] = dict(features)
 
                 # Multi-exchange volume confirmation
                 if exchange_agg:
                     try:
-                        confirmed, vol_confidence = exchange_agg.get_volume_confirmation(
-                            signal["coin"], signal["side"]
-                        )
-                        if not confirmed:
-                            decision_coverage.resolve(ref, "blocked", reason="no_volume_confirmation")
-                            _drop_counts["volume_reject"] += 1
-                            logger.info(f"Volume rejects {signal['side']} {signal['coin']} "
-                                        f"(confidence={vol_confidence:.2f})")
-                            continue
-                        signal["confidence"] = signal.get("confidence", 0.5) * (0.5 + vol_confidence * 0.5)
-                        signal["volume_confirmed"] = True
+                        # Only a bonus: entries it spoke against did as well as the others (docs/entry-rules.md).
+                        # None: neutral or no data, which says nothing.
+                        signal["volume_confirmed"], _ = exchange_agg.get_volume_confirmation(signal["coin"], signal["side"])
                     except Exception as e:
                         # Don't let an errored confirmation masquerade as
                         # "confirmed". Mark explicitly unconfirmed + log so
@@ -947,26 +670,10 @@ class PaperTrader:
                             signal.get("side"), signal.get("coin"), e,
                         )
 
-                # Options flow confirmation
-                if options_scanner:
-                    try:
-                        flow_signal = options_scanner.get_flow_signal(signal["coin"])
-                        if flow_signal:
-                            if flow_signal["side"] == signal["side"]:
-                                boost = 1.0 + flow_signal["confidence"] * 0.3
-                                signal["confidence"] = min(signal.get("confidence", 0.5) * boost, 1.0)
-                                signal["options_flow_aligned"] = True
-                                logger.debug(f"Options flow confirms {signal['side']} {signal['coin']}")
-                            else:
-                                signal["confidence"] = signal.get("confidence", 0.5) * 0.7
-                                signal["options_flow_aligned"] = False
-                    except Exception as e:
-                        signal["options_flow_aligned"] = False
-                        logger.debug(
-                            "CONFIRM options_flow errored for %s %s "
-                            "(treating as not-aligned): %s",
-                            signal.get("side"), signal.get("coin"), e,
-                        )
+                # Which way options traders lean is only noted: it says nothing about the next day (docs/strategy-check.md).
+                flow = options_scanner.get_flow_signal(signal["coin"]) if options_scanner else None
+                if flow:
+                    signal["options_flow_aligned"] = flow["side"] == signal["side"]
 
                 # Attach strategy reference
                 signal["strategy"] = strategy
@@ -1052,13 +759,15 @@ class PaperTrader:
                     # here so full books can still produce rotation candidates.
                     # Execution-time validation below runs again against the real
                     # post-rotation portfolio state before any trade is opened.
+                    checked = trade_signal.copied()
                     passed, reason = self.firewall.validate(
-                        trade_signal,
+                        checked,
                         regime_data=regime_data,
                         open_positions=[],
                         ignore_position_limit=True,
                         dry_run=True,
                     )
+                    trade_signal.context.update(checked.context)  # what it found out, for the journal and the next steps
                     if not passed:
                         _drop_counts["firewall"] += 1
                         logger.info(f"Firewall rejected {sig['side']} {sig['coin']}: {reason}")
@@ -1082,7 +791,7 @@ class PaperTrader:
                     # ``firewall_decision=pending`` forever. Without this,
                     # every signal that passes the dry-run prescreen and
                     # then drops out further downstream (rotation cap,
-                    # arena reject, ev gate, etc.) leaves a stale
+                    # ev gate, etc.) leaves a stale
                     # "pending" row that pollutes every per-source/per-
                     # bucket query.
                     decision_id = self._decision_id_for_signal(trade_signal, sig)
@@ -1100,10 +809,8 @@ class PaperTrader:
                                 decision_id,
                                 exc,
                             )
-                        # Persist the firewall's EV math so the why-enter
-                        # dashboard can show the post-cost edge calc that
-                        # drove this decision (the firewall ran in
-                        # dry_run, so its own journal write was skipped).
+                        # The firewall ran in dry_run and stored nothing, so
+                        # the numbers of its cost check are stored here.
                         ev_ctx = None
                         try:
                             ctx = getattr(trade_signal, "context", None)
@@ -1138,134 +845,19 @@ class PaperTrader:
                         )
                         continue
 
-                # Arena consensus vote (multi-agent debate).  Arena is an
-                # optional quality layer; while it is cold-starting, do not let
-                # zero-history agents veto otherwise firewall-approved signals.
-                if arena:
-                    try:
-                        ready = True
-                        if hasattr(arena, "is_consensus_ready"):
-                            ready = bool(arena.is_consensus_ready())
-                        if ready:
-                            feature_ctx = sig.get("features", {})
-                            approved, consensus_conf = arena.get_consensus_on_signal(
-                                trade_signal, features=feature_ctx
-                            )
-                            if not approved:
-                                _drop_counts["arena"] += 1
-                                logger.info(f"Arena consensus REJECTED {sig['side']} {sig['coin']}")
-                                self._journal_signal_final(
-                                    trade_signal,
-                                    sig,
-                                    final_status="arena_rejected",
-                                    stage="arena_consensus",
-                                    reason="consensus_rejected",
-                                    metadata={"consensus_confidence": consensus_conf},
-                                )
-                                continue
-                            # Use consensus-adjusted confidence
-                            trade_signal.confidence = consensus_conf
-                            self._journal_signal_stage(
-                                trade_signal,
-                                sig,
-                                stage="arena_consensus",
-                                status="approved",
-                                metadata={"consensus_confidence": consensus_conf},
-                            )
-                        else:
-                            logger.info(
-                                "Arena consensus bootstrap not ready; skipping optional vote for %s %s",
-                                sig["side"],
-                                sig["coin"],
-                            )
-                    except Exception as e:
-                        logger.debug(f"Arena consensus error: {e}")
-
-                # Calibration adjustment — correct miscalibrated confidence
-                if self.calibration:
-                    try:
-                        source_key = (
-                            self.agent_scorer.get_source_key(trade_signal)
-                            if self.agent_scorer
-                            else self._resolve_source_context(sig, {}).get("source_key", "strategy")
-                        )
-                        cal_side = (sig.get("side") or "").lower()
-                        cal_regime = _bucket_regime(
-                            (regime_data or {}).get("overall_regime", "")
-                        )
-                        adjusted = self.calibration.get_adjustment_factor(
-                            source_key,
-                            trade_signal.confidence,
-                            side=cal_side,
-                            regime=cal_regime,
-                        )
-                        if abs(adjusted - trade_signal.confidence) > 0.05:
-                            logger.debug(f"Calibration adjust {sig['coin']}: "
-                                       f"{trade_signal.confidence:.2f} -> {adjusted:.2f}")
-                        trade_signal.confidence = adjusted
-                        # Push the post-calibration value back to the
-                        # snapshot so the calibrated_confidence column
-                        # reflects what the gate actually saw, not the
-                        # pre-adjustment raw score.
-                        decision_id = self._decision_id_for_signal(trade_signal, sig)
-                        if decision_id:
-                            try:
-                                decision_journal.update_calibrated_confidence(
-                                    decision_id, trade_signal.confidence
-                                )
-                            except Exception as exc:
-                                logger.debug(
-                                    "calibrated_confidence snapshot update "
-                                    "failed for %s: %s",
-                                    decision_id, exc,
-                                )
-                        composed_key = compose_calibration_key(
-                            source_key, cal_side, cal_regime
-                        )
-                        reliability_mult = self.calibration.get_reliability_multiplier(composed_key)
-                        if reliability_mult < 1.0:
-                            before = trade_signal.confidence
-                            trade_signal.confidence = max(0.05, trade_signal.confidence * reliability_mult)
-                            logger.info(
-                                "Calibration derisk %s: %.2f -> %.2f (mult=%.2f)",
-                                sig["coin"],
-                                before,
-                                trade_signal.confidence,
-                                reliability_mult,
-                            )
-                        if self.calibration.is_quarantined(
-                            source_key, side=cal_side, regime=cal_regime
-                        ):
-                            _drop_counts["calibration_quarantine"] += 1
-                            logger.warning(
-                                "Calibration QUARANTINE %s %s (%s): source above ECE bar; "
-                                "routing to shadow only",
-                                sig["side"],
-                                sig["coin"],
-                                source_key,
-                            )
-                            self._journal_signal_final(
-                                trade_signal,
-                                sig,
-                                final_status="calibration_quarantined",
-                                stage="calibration",
-                                reason="quarantine_ece_above_threshold",
-                            )
-                            continue
-                    except Exception as e:
-                        logger.debug(f"Calibration error: {e}")
-
                 # Trade memory lookup — check similar past trades
-                memory_result = None
+                memory_result, one_try = None, False
                 if self.trade_memory:
                     try:
                         memory_result = self.trade_memory.find_similar(
                             features=sig.get("features", {}),
                             coin=sig["coin"],
                             side=sig["side"],
-                            top_k=8,
+                            top_k=20,
                         )
-                        if memory_result.recommendation == "avoid":
+                        lost_before = memory_result.recommendation == "avoid"
+                        one_try = lost_before and may_try_again(db, coin=sig["coin"], side=sig["side"])
+                        if lost_before and not one_try:
                             _drop_counts["memory"] += 1
                             logger.info(f"Memory BLOCKED {sig['side']} {sig['coin']}: {memory_result.reason}")
                             self._journal_signal_final(
@@ -1277,16 +869,9 @@ class PaperTrader:
                                 metadata=memory_result.to_dict() if hasattr(memory_result, "to_dict") else {},
                             )
                             continue
-                        elif memory_result.recommendation == "caution":
-                            trade_signal.confidence *= 0.8
-                            logger.debug(f"Memory caution for {sig['coin']}: {memory_result.reason}")
-                            self._journal_signal_stage(
-                                trade_signal,
-                                sig,
-                                stage="trade_memory",
-                                status="caution",
-                                reason=memory_result.reason,
-                            )
+                        if one_try:
+                            self._journal_signal_stage(trade_signal, sig, stage="trade_memory", status="one small try",
+                                                       reason=memory_result.reason)
                     except Exception as e:
                         logger.debug(f"Trade memory error: {e}")
                         memory_result = None
@@ -1300,7 +885,10 @@ class PaperTrader:
                             "open_positions": open_trades,
                             "all_signals": raw_signals,
                         }
-                        llm_approved, llm_conf, llm_reason = self.llm_filter.filter(sig, llm_context)
+                        # Judge the confidence reached so far, or the steps above would have been for nothing.
+                        llm_approved, llm_conf, llm_reason = self.llm_filter.filter(
+                            {**sig, "confidence": trade_signal.confidence}, llm_context,
+                        )
                         if not llm_approved:
                             _drop_counts["llm_filter"] += 1
                             logger.info(f"LLM filter BLOCKED {sig['side']} {sig['coin']}: {llm_reason}")
@@ -1324,55 +912,27 @@ class PaperTrader:
                     except Exception as e:
                         logger.debug(f"LLM filter error: {e}")
 
-                # Dynamic position sizing — RL-adjusted Kelly when available
-                if self.kelly_sizer or self.rl_sizer:
+                if self.kelly_sizer:
                     try:
-                        sizing = self._get_position_sizing(
-                            strategy_key=sig.get("strategy_type", "unknown"),
+                        sizing = self.kelly_sizer.get_sizing(
+                            strategy_key=self._books(trade_signal, sig),
                             account_balance=account["balance"],
                             signal_confidence=trade_signal.confidence,
-                            signal=sig,
-                            regime_data=regime_data,
                         )
-                        if sizing:
-                            trade_signal.position_pct = sizing.position_pct
-                            if getattr(sizing, "has_edge", False):
-                                logger.debug(
-                                    f"Sizing [{sig.get('strategy_type')}]: {sizing.position_pct:.1%} "
-                                    f"(WR={getattr(sizing, 'win_rate', 0):.0%}, "
-                                    f"R:R={getattr(sizing, 'reward_risk_ratio', 0):.2f})"
-                                )
+                        trade_signal.position_pct = sizing.position_pct
+                        if sizing.has_edge:
+                            logger.debug(
+                                f"Sizing [{sig.get('strategy_type')}]: {sizing.position_pct:.1%} "
+                                f"(WR={sizing.win_rate:.0%}, R:R={sizing.reward_risk_ratio:.2f})"
+                            )
                     except Exception as e:
                         logger.debug(f"Dynamic sizing error: {e}")
+                if one_try:
+                    trade_signal.position_pct *= ONE_TRY_SIZE
 
                 sig["confidence"] = trade_signal.confidence
                 sig["source_accuracy"] = trade_signal.source_accuracy
                 sig["regime"] = trade_signal.regime
-                quality_ok, quality_meta = self._passes_trade_quality_gate(trade_signal, sig)
-                if isinstance(trade_signal.context, dict):
-                    trade_signal.context["trade_quality"] = dict(quality_meta)
-                sig["trade_quality"] = dict(quality_meta)
-                if not quality_ok:
-                    _drop_counts["ev_gate"] += 1
-                    logger.info(
-                        "Trade-quality gate rejected %s %s: %s "
-                        "(edge %.1fbps, cost %.1fbps, min %.1fbps)",
-                        sig["side"],
-                        sig["coin"],
-                        quality_meta.get("reason", "unknown"),
-                        float(quality_meta.get("edge_bps", 0.0) or 0.0),
-                        float(quality_meta.get("cost_bps", 0.0) or 0.0),
-                        float(quality_meta.get("minimum_edge_bps", 0.0) or 0.0),
-                    )
-                    self._journal_signal_final(
-                        trade_signal,
-                        sig,
-                        final_status="ev_rejected",
-                        stage="trade_quality",
-                        reason=str(quality_meta.get("reason", "unknown")),
-                        metadata=dict(quality_meta),
-                    )
-                    continue
                 sig["quality_score"] = self._final_executable_score(
                     trade_signal,
                     sig,
@@ -1383,7 +943,7 @@ class PaperTrader:
                     sig,
                     stage="candidate_pool",
                     status="eligible",
-                    metadata={"quality_score": sig["quality_score"], "trade_quality": dict(quality_meta)},
+                    metadata={"quality_score": sig["quality_score"]},
                 )
                 rotation_candidates.append({
                     "trade_signal": trade_signal,
@@ -1594,6 +1154,7 @@ class PaperTrader:
                     open_positions=candidate_open_positions,
                 )
                 if not passed:
+                    _drop_counts["firewall"] += 1
                     logger.info(
                         "Firewall rejected %s %s at execution time: %s",
                         sig["side"],
@@ -1609,6 +1170,7 @@ class PaperTrader:
                         firewall_decision="rejected",
                     )
                     continue
+                self._take_over_approval(trade_signal, sig, account["balance"])
                 self._journal_signal_stage(
                     trade_signal,
                     sig,
@@ -1637,6 +1199,7 @@ class PaperTrader:
                 rotation=decision_reason,
             )
             if not decision_coverage.entry_allowed():
+                release(self.firewall, trade_signal)
                 continue
 
             if victim and config.PAPER_WATCH_ENABLED:
@@ -1708,6 +1271,7 @@ class PaperTrader:
                         decision_reason,
                     )
             else:
+                _drop_counts["risk"] += 1
                 self._journal_signal_final(
                     trade_signal,
                     sig,
@@ -1746,17 +1310,12 @@ class PaperTrader:
 
         # Only trade strategies with decent scores
         if score < 0.3:
+            strategy["_decision_skip_reason"] = f"score_too_low: {score:.2f} < 0.30"
             return None
 
-        # Use pre-computed coin from decision engine when available
-        pre_decided_coin = strategy.get("_decision_coin", "")
-
-        # Get target coins from strategy parameters
-        coins = params.get("coins") or params.get("coins_traded") or params.get("coin") or []
-        if isinstance(coins, str):
-            coins = [coins]
-        coins = [str(coin).upper() for coin in coins if str(coin or "").strip()]
-
+        # The coin that the ranking chose; its side would be wrong for another coin of the same strategy.
+        ranked = strategy.get("_decision_coin")
+        coins = [ranked] if ranked else strategy_coins(params)
         if not coins:
             strategy["_decision_skip_reason"] = "missing_asset"
             logger.info(
@@ -1765,81 +1324,28 @@ class PaperTrader:
             )
             return None
 
-        # Pick the first available coin with a price
-        target_coin = None
-        target_price = 0
-
-        # If decision engine pre-selected a coin, use it
-        if pre_decided_coin and pre_decided_coin in mids:
-            target_coin = pre_decided_coin
-            target_price = float(mids[pre_decided_coin])
-        else:
-            # Fallback to strategy coins
-            for coin in coins:
-                if coin in mids:
-                    target_coin = coin
-                    target_price = float(mids[coin])
-                    break
-
-        if not target_coin or target_price == 0:
+        target_coin = next((coin for coin in coins if float(mids.get(coin) or 0) > 0), None)
+        if not target_coin:
+            strategy["_decision_skip_reason"] = "missing_price"
             logger.info(
                 "Skipping strategy %s: none of its assets have a valid mid price (%s)",
                 strategy.get("name", strategy.get("id", "?")),
                 ",".join(str(c) for c in coins),
             )
             return None
+        target_price = float(mids[target_coin])
 
-        # Determine direction — regime-aware for ambiguous types.
-        # Use pre-computed side from decision engine when available.
-        pre_decided = strategy.get("side", strategy.get("_decision_side", ""))
-
-        # Regime direction bias: when regime is confident use it as the default
-        # for undirected strategies instead of blindly defaulting to "long".
-        _regime_str  = str((regime_data or {}).get("overall_regime", "unknown") or "unknown").strip().lower()
-        _regime_conf = (regime_data or {}).get("overall_confidence", 0.0)
-        if _regime_str in {"trending_down", "bearish", "crash"} and _regime_conf >= 0.6:
-            regime_default = "short"
-        elif _regime_str in {"trending_up", "bullish"} and _regime_conf >= 0.6:
-            regime_default = "long"
-        else:
-            regime_default = str(params.get("direction") or params.get("bias") or "").strip().lower()
-            if regime_default in {"buy", "long"}:
-                regime_default = "long"
-            elif regime_default in {"sell", "short"}:
-                regime_default = "short"
-            else:
-                regime_default = ""
-
-        if pre_decided in ("long", "short"):
-            side = pre_decided
-        elif strategy_type == "momentum_long":
-            side = "long"
-        elif strategy_type in ("momentum_short", "contrarian"):
-            side = "short"
-        elif strategy_type == "funding_arb":
-            side = "short"  # Typically short to earn positive funding
-        elif strategy_type in ("mean_reversion", "fade", "counter_trend"):
-            side = str(params.get("direction") or params.get("bias") or "").strip().lower()
-            if side in {"buy", "long"}:
-                side = "long"
-            elif side in {"sell", "short"}:
-                side = "short"
-            else:
-                side = ""
-        else:
-            # breakout, trend_following, swing_trading, concentrated_bet,
-            # scalping, delta_neutral, etc.
-            # — follow the current regime when confident.  Stored direction
-            # is only the fallback when the market read is unclear.
-            side = regime_default
+        # The ranking has already chosen the side, unless the strategy did not come through it.
+        decided = str(strategy.get("_decision_side") or "")
+        side = decided if decided in ("long", "short") else strategy_side(
+            strategy, lambda coin: own_trend(coin, regime_data))
 
         if side not in {"long", "short"}:
             strategy["_decision_skip_reason"] = "missing_direction"
             logger.info(
-                "Skipping strategy %s: no executable side for %s in regime=%s",
+                "Skipping strategy %s: neither it nor the trend of %s says long or short",
                 strategy.get("name", strategy.get("id", "?")),
                 target_coin,
-                _regime_str,
             )
             return None
 
@@ -1913,8 +1419,8 @@ class PaperTrader:
             "price": target_price,
             "size": size,
             "leverage": leverage,
-            "stop_loss": round(stop_loss, 2),
-            "take_profit": round(take_profit, 2),
+            "stop_loss": stop_loss,  # not rounded: two decimals move the stop of a 5-cent coin past its price
+            "take_profit": take_profit,
             "strategy_type": strategy_type,
             "source": strategy_source,
             "source_key": source_key,
@@ -1998,35 +1504,7 @@ class PaperTrader:
             lev = 1.0
         return float(max(1.0, lev))
 
-    @staticmethod
-    def _apply_slippage(price: float, side: str, is_entry: bool = True) -> float:
-        """
-        Simulate realistic slippage for paper trading.
-
-        Real market orders experience slippage from:
-        - Spread crossing (taker fee already modeled elsewhere)
-        - Orderbook depth (larger orders move price more)
-        - Latency (price moves between signal and fill)
-
-        Slippage range is configurable via PAPER_TRADING_SLIPPAGE_MIN/MAX_BPS.
-        Entry longs get a higher price, entry shorts get a lower price.
-        Exit is the reverse.
-        """
-        lo = max(config.PAPER_TRADING_SLIPPAGE_MIN_BPS, 0.0)
-        hi = max(config.PAPER_TRADING_SLIPPAGE_MAX_BPS, lo)
-        slippage_bps = random.uniform(lo, hi)
-        slippage_pct = slippage_bps / 10_000
-
-        if is_entry:
-            # Entry: you pay more (long) or receive less (short)
-            if side == "long":
-                return price * (1 + slippage_pct)
-            return price * (1 - slippage_pct)
-
-        # Exit: you receive less (closing long) or pay more (closing short)
-        if side == "long":
-            return price * (1 - slippage_pct)
-        return price * (1 + slippage_pct)
+    _apply_slippage = staticmethod(paper_fill)
 
     @staticmethod
     def _fee_rate_for_role(role: str) -> float:
@@ -2035,22 +1513,12 @@ class PaperTrader:
             return max(config.PAPER_TRADING_MAKER_FEE_BPS, 0.0) / 10_000
         return max(config.PAPER_TRADING_TAKER_FEE_BPS, 0.0) / 10_000
 
-    @staticmethod
-    def _slippage_cost(
-        side: str, intended_price: float, filled_price: float, size: float, leverage: float, *, is_entry: bool = True,
-    ) -> float:
-        """Positive number = adverse slippage cost in USD notional PnL terms."""
-        if intended_price <= 0 or filled_price <= 0 or size <= 0 or leverage <= 0:
-            return 0.0
-        direction = 1.0 if (side == "long") == is_entry else -1.0
-        return max((filled_price - intended_price) * direction * size * leverage, 0.0)
-
     def _execute_paper_trade(self, account: Dict, strategy: Dict, signal: Dict) -> Optional[Dict]:
         """Execute a paper trade and record it (with slippage simulation)."""
         try:
-            # Apply entry slippage — paper trades should reflect realistic fills
-            slipped_price = self._apply_slippage(signal["price"], signal["side"], is_entry=True)
-            logger.debug(f"Slippage: {signal['coin']} entry {signal['price']:.2f} -> {slipped_price:.2f} "
+            spread = half_spread(signal["coin"])
+            slipped_price = self._apply_slippage(signal["price"], signal["side"], is_entry=True, half_spread=spread)
+            logger.debug(f"Slippage: {signal['coin']} entry {price_text(signal['price'])} -> {price_text(slipped_price)} "
                         f"({signal['side']})")
 
             # H5 (audit): use the signal's stable id (when the signal
@@ -2065,7 +1533,7 @@ class PaperTrader:
                 coin=signal["coin"],
                 balance=account["balance"], side=signal["side"], entry=slipped_price,
                 stop=signal["stop_loss"], size=signal["size"], leverage=signal["leverage"],
-                execution_role=role,
+                execution_role=role, half_spread=spread,
             )
             trade_id = db.open_paper_trade(
                 strategy_id=strategy.get("id"),
@@ -2092,7 +1560,7 @@ class PaperTrader:
                     "taker_fee_bps": config.PAPER_TRADING_TAKER_FEE_BPS,
                     "intended_entry_price": signal["price"],
                     "initial_stop_loss": signal["stop_loss"],
-                    "entry_slipped_price": slipped_price,
+                    "entry_slipped_price": slipped_price, "half_spread": spread,
                     "features": signal.get("features", {}),
                     "risk_policy": signal.get("risk_policy", {}),
                     "source_accuracy": signal.get("source_accuracy", 0),
@@ -2117,9 +1585,9 @@ class PaperTrader:
 
             logger.info(
                 f"Paper trade opened: {signal['side'].upper()} {signal['coin']} "
-                f"@ ${signal['price']:,.2f} | size={size:.4f} | "
-                f"leverage={signal['leverage']}x | SL=${signal['stop_loss']:,.2f} | "
-                f"TP=${signal['take_profit']:,.2f}"
+                f"@ ${price_text(signal['price'])} | size={size:.4f} | "
+                f"leverage={signal['leverage']}x | SL=${price_text(signal['stop_loss'])} | "
+                f"TP=${price_text(signal['take_profit'])}"
             )
 
             return {
@@ -2150,7 +1618,7 @@ class PaperTrader:
                     "taker_fee_bps": config.PAPER_TRADING_TAKER_FEE_BPS,
                     "intended_entry_price": signal["price"],
                     "initial_stop_loss": signal["stop_loss"],
-                    "entry_slipped_price": slipped_price,
+                    "entry_slipped_price": slipped_price, "half_spread": spread,
                     "features": signal.get("features", {}),
                     "risk_policy": signal.get("risk_policy", {}),
                     "source_accuracy": signal.get("source_accuracy", 0),
@@ -2160,7 +1628,7 @@ class PaperTrader:
                 },
             }
         except PaperEntryBlocked as exc:
-            signal["risk_rejection"] = str(exc)
+            signal["risk_rejection"] = exc.reason
             logger.info("Paper entry blocked: %s", exc.code)
             return None
         except Exception as e:
@@ -2182,7 +1650,8 @@ class PaperTrader:
         except Exception:
             trade_meta = {}
 
-        slipped_exit = self._apply_slippage(current_price, trade["side"], is_entry=False)
+        slipped_exit = self._apply_slippage(current_price, trade["side"], is_entry=False,
+                                            half_spread=trade_meta.get("half_spread") or 0.0)
         gross_pnl = self._calculate_pnl(trade, slipped_exit)
         execution_role = trade_meta.get("execution_role", config.PAPER_TRADING_DEFAULT_EXECUTION_ROLE)
         fee_key = "maker_fee_bps" if execution_role == "maker" else "taker_fee_bps"
@@ -2195,20 +1664,20 @@ class PaperTrader:
         total_fees = entry_fee + exit_fee
         # Include accumulated funding payments (positive = cost to holder).
         from src.trading.paper_funding import funding_for_close
-        event_at = clock_provider.utc_now()
+        event_at = trade.get("_closed_at") or clock_provider.utc_now()
         funding = funding_for_close(trade, now=event_at)
         funding_accrued = (funding["known_cost"] or 0.) if funding is not None else float(trade_meta.get("funding_accrued", 0.0))
         pnl = round(gross_pnl - total_fees - funding_accrued, 2)
 
         intended_entry = float(trade_meta.get("intended_entry_price", trade.get("entry_price", 0)) or trade.get("entry_price", 0) or 0)
-        entry_slippage_cost = self._slippage_cost(
+        entry_slippage_cost = slippage_cost(
             trade.get("side", ""),
             intended_entry,
             float(trade.get("entry_price", 0) or 0),
             float(trade.get("size", 0) or 0),
             float(trade.get("leverage", 1) or 1),
         )
-        exit_slippage_cost = self._slippage_cost(
+        exit_slippage_cost = slippage_cost(
             trade.get("side", ""),
             float(current_price or 0),
             slipped_exit,
@@ -2284,7 +1753,7 @@ class PaperTrader:
         # the paper_account balance or, on retry, double-credit the PnL.
         if not db.close_paper_trade_and_credit_account(
             trade["id"], slipped_exit, pnl, metadata_updates=close_metadata,
-            **({"event_at": event_at} if funding is not None else {}),
+            **({"event_at": event_at} if funding is not None or "_closed_at" in trade else {}),
         ):
             logger.error(
                 "_close_trade: DB close failed for trade %s (%s %s) -- "
@@ -2299,8 +1768,8 @@ class PaperTrader:
             close_reason,
             trade["side"].upper(),
             trade["coin"],
-            f"{trade['entry_price']:,.2f}",
-            f"{slipped_exit:,.2f}",
+            price_text(trade["entry_price"]),
+            price_text(slipped_exit),
             f"{gross_pnl:,.2f}",
             f"{total_fees:,.2f}",
             f"{funding_accrued:,.4f}",
@@ -2311,10 +1780,7 @@ class PaperTrader:
         strategy_type = source_ctx["strategy_type"]
         source_key = source_ctx["source_key"]
         signal_id = trade_meta.get("signal_id", "")
-        return_pct = pnl / max(
-            trade["entry_price"] * max(trade["size"], 1e-8) * max(trade.get("leverage", 1), 1),
-            1e-8,
-        )
+        return_pct = trade_return({**trade, "pnl": pnl}) or 0.0
 
         if self.agent_scorer:
             try:
@@ -2361,10 +1827,7 @@ class PaperTrader:
                     regime=_bucket_regime(trade_meta.get("regime") or trade.get("regime")),
                 )
             except Exception as e:
-                # Calibration is the ground truth the EV / bucketed-
-                # threshold gates learn from. A silent failure here is
-                # exactly the class of bug that starved the calibration
-                # tables -- surface it.
+                # A silent failure here once left the table empty for weeks.
                 logger.warning(
                     "LEARN-WRITE calibration.record FAILED "
                     "(source=%s coin=%s side=%s trade=%s): %s",
@@ -2384,7 +1847,7 @@ class PaperTrader:
                     pnl=pnl,
                     return_pct=return_pct,
                     opened_at=trade.get("opened_at", ""),
-                    closed_at=clock_provider.utc_now().isoformat(),
+                    closed_at=event_at.isoformat(),
                     confidence=trade_meta.get("confidence", 0),
                     source=source_key,
                     regime=trade_meta.get("regime", ""),
@@ -2397,32 +1860,6 @@ class PaperTrader:
                     "(coin=%s trade=%s): %s",
                     trade.get("coin"), trade.get("id"), e,
                 )
-
-        if self.shadow_tracker:
-            try:
-                self.shadow_tracker.record_trade(
-                    {
-                        "signal_source": source_key,
-                        "coin": trade["coin"],
-                        "side": trade["side"],
-                        "entry_price": trade["entry_price"],
-                        "exit_price": slipped_exit,
-                        "size": trade["size"],
-                        "entry_ts": trade.get("opened_at") or None,
-                        "exit_ts": clock_provider.utc_now().isoformat(),
-                        "pnl": pnl,
-                        "pnl_pct": return_pct * 100,
-                        "regime_at_entry": trade_meta.get("regime") or None,
-                        "confidence": trade_meta.get("confidence", 0),
-                        "metadata": {
-                            "strategy_type": strategy_type,
-                            "source": source_ctx["source"],
-                            "signal_id": signal_id,
-                        },
-                    }
-                )
-            except Exception as e:
-                logger.debug(f"Shadow tracker outcome error: {e}")
 
         closed_event = {
             "trade_id": trade["id"],
@@ -2441,7 +1878,7 @@ class PaperTrader:
             "exit_price": slipped_exit,
             "metadata": trade_meta,
             "opened_at": trade.get("opened_at", ""),
-            "closed_at": clock_provider.utc_now().isoformat(),
+            "closed_at": event_at.isoformat(),
         }
         try:
             if self.rotation_manager:
@@ -2543,13 +1980,18 @@ class PaperTrader:
             mids = hl.get_all_mids() or {}
 
         # Persist only observed marks; an unavailable quote must never become entry price.
+        filled = {}
         try:
             marks = {}
             for trade in open_trades:
                 value = float(mids.get(trade["coin"]) or 0)
                 if math.isfinite(value) and value > 0:
                     marks[trade["coin"]] = value
-            db.set_bot_state("paper_mark_prices", {"observed_at": clock_provider.utc_now().isoformat(), "mids": marks})
+            observed_at = clock_provider.utc_now()
+            filled, seen = catch_up(
+                open_trades, marks, db.get_bot_state("paper_mark_prices"), observed_at,
+                lambda *asked: hl.get_candles(*asked, priority=Priority.CRITICAL, retries=1))
+            db.set_bot_state("paper_mark_prices", {"observed_at": observed_at.isoformat(), "mids": marks, "seen": seen})
             from src.trading.equity_risk import observe_paper
             observe_paper(marks, now=clock_provider.utc_now())
         except Exception as exc:
@@ -2574,12 +2016,23 @@ class PaperTrader:
         closed = []
 
         for trade in open_trades:
+            if fill := filled.get(trade["id"]):
+                logger.info("Paper trade %s (%s): the %s was reached at %s, while no price was seen",
+                            trade["id"], trade["coin"], fill["reason"], fill["at"].isoformat())
+                closed_trade = self._close_trade(
+                    {**trade, "stop_trigger_price": fill["stop"], "_exit_price_source": "candles", "_closed_at": fill["at"]},
+                    current_price=fill["price"], close_reason=fill["reason"],
+                )
+                if closed_trade:
+                    closed.append(closed_trade)
+                continue
             try:
                 current_price = float(mids.get(trade["coin"]) or 0)
             except (TypeError, ValueError):
                 current_price = 0.0
             if not math.isfinite(current_price) or current_price <= 0:
-                logger.warning("Paper exit deferred: no valid quote for %s (trade %s)", trade["coin"], trade["id"])
+                if not just_opened(trade, now_utc):     # Else the prices were asked for before it was there.
+                    logger.warning("Paper exit deferred: no valid quote for %s (trade %s)", trade["coin"], trade["id"])
                 continue
 
             should_close = False
@@ -2737,7 +2190,7 @@ class PaperTrader:
             sl_armed = position_age_s >= sl_min_hold_s if sl_min_hold_s > 0 else True
 
             # Check stop loss (using potentially updated SL)
-            hard_stop = float(self._trade_metadata(trade).get("initial_stop_loss") or trade.get("stop_loss") or 0)
+            hard_stop = float(trade_metadata(trade).get("initial_stop_loss") or trade.get("stop_loss") or 0)
             is_long = trade["side"] == "long"
             tightened = sl and hard_stop > 0 and (sl > hard_stop if is_long else sl < hard_stop)
             if tightened and sl_armed and (current_price <= sl if is_long else current_price >= sl):

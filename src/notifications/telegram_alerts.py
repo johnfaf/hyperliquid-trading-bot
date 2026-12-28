@@ -1,27 +1,10 @@
-"""
-Enhanced Telegram Alerts (V6)
-==============================
-Extends base telegram_bot.py with:
-- Daily P&L summary (automated)
-- Top trader movement alerts
-- Weekly performance digest
-- Golden wallet move alerts
-- Portfolio snapshot on demand
-
-Functions:
-- send_daily_pnl_summary() — Daily P&L report with statistics
-- send_trader_move_alert() — Alert on top trader position movements
-- send_weekly_digest() — Weekly strategy and performance review
-- send_golden_wallet_alert() — Golden wallet entry alerts
-- send_portfolio_snapshot() — Current portfolio state on demand
-- send_top_movers_alert() — Multi-trader consensus alerts
-"""
+"""Longer Telegram messages: the day's result, the week's result, the open positions, and a part that failed."""
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List
 from collections import defaultdict
 
+from src.core.price_text import price_text
 from src.notifications.telegram_bot import _send_message, is_configured
 from src.data import database as db
 
@@ -138,72 +121,6 @@ def send_daily_pnl_summary() -> bool:
 # ─── Top Trader Movement Alerts ────────────────────────────────────
 
 
-def send_trader_move_alert(
-    trader_address: str,
-    coin: str,
-    side: str,
-    size_usd: float,
-    leverage: float = 1.0
-) -> bool:
-    """
-    Alert when a top trader opens/closes a large position.
-
-    Parameters:
-    - trader_address: Address of the trader
-    - coin: Coin symbol (e.g., "BTC")
-    - side: "long" or "short"
-    - size_usd: Position size in USD
-    - leverage: Leverage used
-
-    Returns True if sent, False otherwise.
-    """
-    if not is_configured():
-        return False
-
-    try:
-        # Get trader info
-        trader = db.get_trader(trader_address)
-        if not trader:
-            logger.warning(f"Trader {trader_address[:10]} not found in DB")
-            return False
-
-        trade_count = trader.get("trade_count", 0)
-        win_rate = trader.get("win_rate", 0)
-        total_pnl = trader.get("total_pnl", 0)
-        roi = trader.get("roi_pct", 0)
-
-        # Rank (approximate, based on position in active list)
-        all_traders = db.get_active_traders()
-        trader_rank = next(
-            (i + 1 for i, t in enumerate(all_traders) if t["address"] == trader_address),
-            len(all_traders)
-        )
-
-        emoji_side = "🟢" if side == "long" else "🔴"
-
-        text = (
-            f"{emoji_side} <b>TOP TRADER MOVE DETECTED</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"<b>Trader Rank:</b> #{trader_rank}\n"
-            f"<b>Coin:</b> {coin}\n"
-            f"<b>Side:</b> {side.upper()}\n"
-            f"<b>Size:</b> ${size_usd:,.2f} ({leverage}x)\n"
-            f"\n<b>Trader Stats:</b>\n"
-            f"<b>Win Rate:</b> {win_rate:.1f}%\n"
-            f"<b>Total PnL:</b> ${total_pnl:+,.2f}\n"
-            f"<b>ROI:</b> {roi:+.2f}%\n"
-            f"<b>Trades:</b> {trade_count}\n"
-        )
-
-        text += f"\n⏰ {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}"
-
-        return _send_message(text)
-
-    except Exception as e:
-        logger.error(f"Failed to send trader move alert: {e}")
-        return False
-
-
 # ─── Weekly Performance Digest ─────────────────────────────────────
 
 
@@ -313,54 +230,6 @@ def send_weekly_digest() -> bool:
         return False
 
 
-# ─── Golden Wallet Alerts ─────────────────────────────────────────
-
-
-def send_golden_wallet_alert(
-    wallet_address: str,
-    coin: str,
-    side: str,
-    confidence: float = 1.0
-) -> bool:
-    """
-    Alert when a verified golden wallet enters a new position.
-
-    Parameters:
-    - wallet_address: Address of golden wallet
-    - coin: Coin symbol
-    - side: "long" or "short"
-    - confidence: Confidence level (0.0 - 1.0)
-
-    Returns True if sent, False otherwise.
-    """
-    if not is_configured():
-        return False
-
-    try:
-        emoji_side = "🟢" if side == "long" else "🔴"
-        emoji_confidence = "⭐" * int(confidence * 5)
-
-        text = (
-            f"{emoji_side} <b>GOLDEN WALLET MOVE DETECTED</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"<b>Wallet:</b> {wallet_address[:16]}...\n"
-            f"<b>Coin:</b> {coin}\n"
-            f"<b>Direction:</b> {side.upper()}\n"
-            f"<b>Confidence:</b> {confidence:.0%} {emoji_confidence}\n"
-            f"\n🔗 <b>HIGHER PRIORITY ALERT</b>\n"
-            f"Golden wallets have superior track records.\n"
-            f"Consider copying this position.\n"
-        )
-
-        text += f"\n⏰ {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}"
-
-        return _send_message(text)
-
-    except Exception as e:
-        logger.error(f"Failed to send golden wallet alert: {e}")
-        return False
-
-
 # ─── Portfolio Snapshot ────────────────────────────────────────────
 
 
@@ -420,7 +289,7 @@ def send_portfolio_snapshot() -> bool:
 
             emoji = "🟢" if side == "long" else "🔴"
             position_lines.append(
-                f"  {emoji} {coin} {side.upper()}: {size:.4f} @ ${entry:,.4f} ({leverage}x)"
+                f"  {emoji} {coin} {side.upper()}: {size:.4f} @ ${price_text(entry)} ({leverage}x)"
             )
 
         # Check for correlation risk (same coin, different sides)
@@ -459,86 +328,6 @@ def send_portfolio_snapshot() -> bool:
 
 
 # ─── Top Movers Alert ──────────────────────────────────────────────
-
-
-def send_top_movers_alert(movers: List[Dict]) -> bool:
-    """
-    Alert when multiple top traders pile into same coin.
-
-    Each mover dict should contain:
-    - trader_rank: int (1-20)
-    - coin: str
-    - side: str ("long" or "short")
-    - leverage: float
-    - entry_price: float
-
-    Shows: consensus direction, average leverage, number of traders
-    Example: "3 of top 10 traders are LONG BTC with avg 5x leverage"
-
-    Returns True if sent, False otherwise.
-    """
-    if not is_configured() or not movers:
-        return False
-
-    try:
-        if len(movers) < 2:
-            logger.debug("Need at least 2 traders for top movers alert")
-            return False
-
-        # Group by coin and side
-        moves_by_coin = defaultdict(lambda: {"long": [], "short": []})
-
-        for mover in movers:
-            coin = mover.get("coin", "?")
-            side = mover.get("side", "long")
-            leverage = mover.get("leverage", 1.0)
-            rank = mover.get("trader_rank", 999)
-
-            moves_by_coin[coin][side].append({
-                "rank": rank,
-                "leverage": leverage
-            })
-
-        # Generate alerts for coins with consensus
-        alerts_sent = 0
-        for coin, sides_data in moves_by_coin.items():
-            for side, traders in sides_data.items():
-                if len(traders) < 2:
-                    continue
-
-                # Sort by rank (lower = better)
-                traders = sorted(traders, key=lambda t: t["rank"])
-                top_n = min(len(traders), 10)
-                top_traders = traders[:top_n]
-
-                avg_leverage = sum(t["leverage"] for t in top_traders) / len(top_traders)
-                count = len(top_traders)
-                best_rank = top_traders[0]["rank"]
-
-                emoji_side = "🟢" if side == "long" else "🔴"
-
-                text = (
-                    f"{emoji_side} <b>TOP TRADER CONSENSUS</b>\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"<b>Coin:</b> {coin}\n"
-                    f"<b>Direction:</b> {side.upper()}\n"
-                    f"<b>Traders:</b> {count} top traders aligned\n"
-                    f"<b>Best Rank:</b> #{best_rank}\n"
-                    f"<b>Avg Leverage:</b> {avg_leverage:.1f}x\n"
-                    f"\n💡 <b>Multiple top traders moving same direction</b>\n"
-                    f"Consider this a strong consensus signal.\n"
-                )
-
-                text += f"\n⏰ {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}"
-
-                if _send_message(text):
-                    alerts_sent += 1
-
-        return alerts_sent > 0
-
-    except Exception as e:
-        logger.error(f"Failed to send top movers alert: {e}")
-        return False
 
 
 # ─── Critical Subsystem Failure Alert ────────────────────────────

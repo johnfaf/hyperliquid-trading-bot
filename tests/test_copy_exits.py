@@ -199,7 +199,7 @@ def test_flip_of_a_wallet_followed_for_exits_closes_without_following(followed):
 
 
 def test_copy_opened_after_the_look_is_not_judged_by_it(followed):
-    """Golden signals can open a copy just after the monitor saw the wallet flat."""
+    """A copy can be opened just after the monitor saw the wallet flat, for example by the scan."""
     followed.monitor.follow([{"address": WALLET, "known_positions": {}}])
     followed.look(holds())
     followed.clock.now += 30

@@ -54,20 +54,11 @@ class _StubTrader:
 
 
 class _StubContainer:
-    """LIVE-mode container with a configurable forecaster + trader."""
+    """LIVE-mode container with a stand-in trader."""
 
-    def __init__(self, trader, forecaster=None):
+    def __init__(self, trader):
         self.live_trader = trader
         self.lighter_live_trader = None
-        self.predictive_forecaster = forecaster
-
-
-class _StubForecaster:
-    def __init__(self, signals):
-        # signals: {"BTC": -0.45, "ETH": 0.10, ...}
-        self.last_signals = {
-            coin: {"signal": sig} for coin, sig in signals.items()
-        }
 
 
 # ── Fixtures ─────────────────────────────────────────────────
@@ -91,12 +82,6 @@ def _gate_defaults(monkeypatch):
         config, "REGIME_FLIP_EXIT_MIN_CONSECUTIVE_CYCLES", 2, raising=False,
     )
     monkeypatch.setattr(config, "REGIME_FLIP_EXIT_MIN_HOLD_SECONDS", 300, raising=False)
-    monkeypatch.setattr(
-        config, "REGIME_FLIP_EXIT_REQUIRE_FORECASTER_AGREE", False, raising=False,
-    )
-    monkeypatch.setattr(
-        config, "REGIME_FLIP_EXIT_FORECASTER_MIN_SIGNAL", 0.20, raising=False,
-    )
 
 
 @pytest.fixture
@@ -120,9 +105,7 @@ def _stub_old_paper_trade(monkeypatch):
     ({"direction": "DOWN"}, "down"),
     ({"regime": "trending_up"}, "up"),
     ({"regime": "crash"}, "down"),
-    ({"momentum": 0.05}, "up"),
-    ({"momentum": -0.05}, "down"),
-    ({"momentum": 0.005}, ""),     # below noise floor
+    ({"regime": "ranging", "momentum": 0.05}, ""),  # only a trend has a direction
     ({}, ""),
     ({"direction": ""}, ""),
 ])
@@ -238,44 +221,7 @@ def test_low_confidence_against_regime_does_not_count(_stub_old_paper_trade):
     assert trader.close_calls == []
 
 
-# ── Gate 4: forecaster agreement (optional) ──
-
-
-def test_forecaster_disagrees_does_not_count(_stub_old_paper_trade, monkeypatch):
-    """When forecaster gate is ON and the forecaster says UP while
-    regime says DOWN, the cycle does not count."""
-    monkeypatch.setattr(
-        config, "REGIME_FLIP_EXIT_REQUIRE_FORECASTER_AGREE", True, raising=False,
-    )
-    trader = _StubTrader([{"coin": "BTC", "side": "long"}])
-    forecaster = _StubForecaster({"BTC": +0.30})  # bullish forecaster
-    container = _StubContainer(trader, forecaster=forecaster)
-    for _ in range(10):
-        evaluate_regime_flip_exits(
-            container,
-            {"per_coin": {"BTC": {"direction": "down", "confidence": 0.99}}},
-        )
-    assert trader.close_calls == []
-
-
-def test_missing_forecaster_with_require_true_defers(_stub_old_paper_trade, monkeypatch):
-    """When forecaster gate is ON but no read is available, the cycle
-    does NOT count (defers to next read) -- and crucially does NOT
-    close based on regime alone."""
-    monkeypatch.setattr(
-        config, "REGIME_FLIP_EXIT_REQUIRE_FORECASTER_AGREE", True, raising=False,
-    )
-    trader = _StubTrader([{"coin": "BTC", "side": "long"}])
-    container = _StubContainer(trader, forecaster=None)
-    for _ in range(10):
-        evaluate_regime_flip_exits(
-            container,
-            {"per_coin": {"BTC": {"direction": "down", "confidence": 0.99}}},
-        )
-    assert trader.close_calls == []
-
-
-# ── Gate 5: persistence ──────────────────────────────────────
+# ── Gate 4: persistence ──────────────────────────────────────
 
 
 def test_single_against_cycle_does_not_close(_stub_old_paper_trade):
@@ -339,18 +285,12 @@ def test_dry_run_never_closes(_stub_old_paper_trade, monkeypatch):
     assert trader.close_calls == []
 
 
-# ── End-to-end with forecaster agreement ─────────────────────
+# ── End-to-end ───────────────────────────────────────────────
 
 
-def test_full_gate_pass_closes_when_everything_aligns(_stub_old_paper_trade, monkeypatch):
-    """Position underwater + regime says DOWN at high conf + forecaster
-    confirms DOWN + 2 consecutive cycles -> close."""
-    monkeypatch.setattr(
-        config, "REGIME_FLIP_EXIT_REQUIRE_FORECASTER_AGREE", True, raising=False,
-    )
+def test_a_position_is_closed_after_two_cycles_against_it(_stub_old_paper_trade):
     trader = _StubTrader([{"coin": "BTC", "side": "long"}])
-    forecaster = _StubForecaster({"BTC": -0.45})  # bearish, well past threshold
-    container = _StubContainer(trader, forecaster=forecaster)
+    container = _StubContainer(trader)
     regime = {"per_coin": {"BTC": {"direction": "down", "confidence": 0.85}}}
     evaluate_regime_flip_exits(container, regime)
     assert trader.close_calls == []

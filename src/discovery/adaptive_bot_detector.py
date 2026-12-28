@@ -91,7 +91,7 @@ class AdaptiveBotDetector:
             "liquidation_rate":  float(os.environ.get("BOT_WEIGHT_LIQUIDATION_RATE",  "0.10")),
             "session_pattern":   float(os.environ.get("BOT_WEIGHT_SESSION_PATTERN",   "0.05")),
         }
-        logger.info(
+        logger.debug(
             f"AdaptiveBotDetector initialized with threshold={self.threshold:.2f}, "
             f"weights={ {k: round(v, 2) for k, v in self.weights.items()} }"
         )
@@ -144,7 +144,7 @@ class AdaptiveBotDetector:
                 f"{config.BOT_HARD_CUTOFF_TRADES} (BOT_HARD_CUTOFF_TRADES) -- "
                 f"physically implausible for a human"
             )
-            logger.info(
+            logger.debug(
                 f"Bot detection for {addr_short}: prob=1.00 (True, hard-cutoff) "
                 f"-- {tpd:.0f} trades/day exceeds BOT_HARD_CUTOFF_TRADES="
                 f"{config.BOT_HARD_CUTOFF_TRADES}"
@@ -184,7 +184,7 @@ class AdaptiveBotDetector:
         # Reason string
         reason = self._build_reason(bot_probability, is_bot, signals, fills)
 
-        logger.info(
+        logger.debug(
             f"Bot detection for {addr_short}: "
             f"prob={bot_probability:.2f} ({is_bot}), confidence={confidence:.2f} -- {reason}"
         )
@@ -408,86 +408,6 @@ class AdaptiveBotDetector:
             return 0.1
         else:
             return 0.3
-
-    def evaluate_accuracy(
-        self,
-        known_bots: List[str],
-        known_humans: List[str],
-        get_fills_fn,
-        get_positions_fn,
-        get_trade_analysis_fn
-    ) -> Dict:
-        """
-        Evaluate detector accuracy against a labelled set.
-
-        ★ M18 FIX: previously named ``calibrate`` but it ONLY measured
-        accuracy — it never adjusted weights, so the name was misleading.
-        Renamed to ``evaluate_accuracy`` to reflect what it actually does.
-        ``calibrate`` is kept as a deprecated alias below so existing
-        callers don't break.  Implement true weight calibration in a
-        future PR using these metrics as the optimization target.
-
-        Args:
-            known_bots: List of addresses known to be bots
-            known_humans: List of addresses known to be humans
-            get_fills_fn: Function(address) -> List[Dict] of fills
-            get_positions_fn: Function(address) -> List[Dict] of positions
-            get_trade_analysis_fn: Function(address) -> Dict of trade analysis
-
-        Returns:
-            Accuracy metrics dict (bot_accuracy, human_accuracy, overall_accuracy).
-        """
-        logger.info(f"Calibrating on {len(known_bots)} bots, {len(known_humans)} humans...")
-
-        correct_bots = 0
-        correct_humans = 0
-
-        for addr in known_bots:
-            fills = get_fills_fn(addr)
-            positions = get_positions_fn(addr)
-            trade_analysis = get_trade_analysis_fn(addr)
-            result = self.detect(fills, positions, trade_analysis, addr)
-            if result.is_bot:
-                correct_bots += 1
-
-        for addr in known_humans:
-            fills = get_fills_fn(addr)
-            positions = get_positions_fn(addr)
-            trade_analysis = get_trade_analysis_fn(addr)
-            result = self.detect(fills, positions, trade_analysis, addr)
-            if not result.is_bot:
-                correct_humans += 1
-
-        bot_accuracy = correct_bots / len(known_bots) if known_bots else 0.0
-        human_accuracy = correct_humans / len(known_humans) if known_humans else 0.0
-        overall_accuracy = (correct_bots + correct_humans) / (len(known_bots) + len(known_humans))
-
-        metrics = {
-            "bot_accuracy": bot_accuracy,
-            "human_accuracy": human_accuracy,
-            "overall_accuracy": overall_accuracy,
-            "correct_bots": correct_bots,
-            "correct_humans": correct_humans,
-        }
-
-        logger.info(
-            f"Accuracy evaluation: bot_acc={bot_accuracy:.2%}, "
-            f"human_acc={human_accuracy:.2%}, overall={overall_accuracy:.2%}"
-        )
-
-        return metrics
-
-    def calibrate(self, *args, **kwargs) -> Dict:
-        """Deprecated: use ``evaluate_accuracy`` instead. ★ M18.
-
-        The original name implied weight optimization; this method only
-        measures accuracy.  Kept as a thin alias to avoid breaking older
-        callers.  New code should call ``evaluate_accuracy`` directly.
-        """
-        logger.warning(
-            "AdaptiveBotDetector.calibrate() is deprecated -- use evaluate_accuracy()"
-        )
-        return self.evaluate_accuracy(*args, **kwargs)
 
     # ─── Helper Methods ────────────────────────────────────────────
 

@@ -1,7 +1,7 @@
 """
 Reporting & Maintenance Cycle
 =============================
-Module status logging, Telegram alerts, HTML report export, DB backup,
+Module status logging, Telegram alerts, DB backup,
 and health-registry staleness checks.
 
 Extracted from the tail end of ``_run_trading_cycle`` so the trading
@@ -17,67 +17,6 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
-def _warmup_regime_coins() -> list:
-    """Coins to warm up regime predictions for.
-
-    Explicit ``XGBOOST_REGIME_WARMUP_COINS`` env list wins; otherwise fall
-    back to the arena universe (BTC/ETH/SOL).  De-duped and capped so a fat
-    env list can't balloon per-cycle external API calls.
-    """
-    import config as _cfg
-
-    raw = str(getattr(_cfg, "XGBOOST_REGIME_WARMUP_COINS", "") or "").strip()
-    if raw:
-        coins = [c.strip().upper() for c in raw.split(",") if c.strip()]
-    else:
-        coins = [
-            str(c).upper().strip()
-            for c in getattr(_cfg, "ARENA_COIN_UNIVERSE", ["BTC", "ETH", "SOL"])
-            if str(c).strip()
-        ]
-    out: list = []
-    for c in coins:
-        if c and c not in out:
-            out.append(c)
-    cap = max(1, int(getattr(_cfg, "XGBOOST_REGIME_WARMUP_MAX_COINS", 5) or 5))
-    return out[:cap]
-
-
-def _warmup_regime_predictions(container, cycle_count: int) -> int:
-    """Store regime predictions for a few extra coins so the XGBoost labeler
-    and trainer see multi-coin data, not just the BTC market-regime proxy the
-    trading cycle emits.  ``predict_regime`` persists each prediction to
-    regime_history internally, which the catchup-labeler later promotes to
-    observed training labels.
-
-    Decision-neutral (trades use the per-signal predict_regime path) and
-    fail-open: any error is swallowed so it can never disrupt the cycle.
-    Returns the number of coins warmed up (0 when skipped).
-    """
-    import config as _cfg
-
-    if not getattr(_cfg, "XGBOOST_REGIME_WARMUP_ENABLED", True):
-        return 0
-    every_n = max(1, int(getattr(_cfg, "XGBOOST_REGIME_WARMUP_EVERY_N_CYCLES", 5) or 5))
-    # Cycle-count cadence (no wall-clock) keeps this ratchet-safe.
-    if int(cycle_count) % every_n != 0:
-        return 0
-    forecaster = getattr(container, "predictive_forecaster", None)
-    if forecaster is None or not hasattr(forecaster, "predict_regime"):
-        return 0
-
-    stored = 0
-    for coin in _warmup_regime_coins():
-        try:
-            forecaster.predict_regime(coin)
-            stored += 1
-        except Exception as exc:
-            logger.debug("Regime warm-up predict failed for %s: %s", coin, exc)
-    if stored:
-        logger.info("  Regime warm-up: stored predictions for %d coin(s)", stored)
-    return stored
-
-
 def run_reporting(container, cycle_count: int, health_registry=None) -> None:
     """
     Phase 6+: status update, module stats, alerts, backup.
@@ -91,14 +30,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
         from src.notifications import telegram_alerts as tg_alerts
     except ImportError:
         tg_alerts = None
-    try:
-        from src.ui import report_exporter
-    except ImportError:
-        report_exporter = None
-    try:
-        from src.discovery.golden_bridge import get_stats as golden_stats
-    except ImportError:
-        golden_stats = None
     try:
         from src.data.hyperliquid_client import get_api_stats
     except ImportError:
@@ -122,124 +53,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
     logger.info("Module Status:")
     _log_module_stats(container)
 
-    # ── Shadow tracker + hedger stats ──
-    try:
-        if container.shadow_tracker:
-            shadow_summary = container.shadow_tracker.get_summary(days=30)
-            logger.info(
-                "  ShadowTracker: %d trades, PnL=$%.2f, win_rate=%s, best_source=%s",
-                shadow_summary["total_trades"], shadow_summary["total_pnl"],
-                f"{shadow_summary['avg_win_rate']:.0%}",
-                shadow_summary.get("best_source", "N/A"),
-            )
-            if (
-                int(shadow_summary.get("total_trades", 0) or 0) >= 30
-                and float(shadow_summary.get("total_pnl", 0.0) or 0.0) < 0
-                and float(shadow_summary.get("avg_win_rate", 0.0) or 0.0) < 0.45
-            ):
-                logger.warning(
-                    "  ShadowTracker degraded: negative 30d shadow edge "
-                    "(PnL=$%.2f, WR=%.0f%%). Review/pause weak copy sources.",
-                    float(shadow_summary.get("total_pnl", 0.0) or 0.0),
-                    float(shadow_summary.get("avg_win_rate", 0.0) or 0.0) * 100,
-                )
-    except Exception:
-        pass
-    try:
-        if container.cross_venue_hedger:
-            hedge_stats = container.cross_venue_hedger.get_stats()
-            logger.info(
-                "  Hedger: %d placed, %d closed, %d active (%s)",
-                hedge_stats["total_hedges_placed"], hedge_stats["total_hedges_closed"],
-                hedge_stats["active_hedges_count"],
-                "DRY" if hedge_stats["dry_run"] else "LIVE",
-            )
-    except Exception:
-        pass
-
-    # ── Firewall shadow mode evaluator ──
-    # When FIREWALL_SHADOW_MODE_FRACTION > 0, evaluate aged shadow
-    # signals and feed simulated outcomes to the calibration tracker
-    # so ECE/Brier can recover even when no real trades are flowing.
-    # Fail-open: this is observability only, never blocks the cycle.
-    try:
-        from src.signals.firewall_shadow import (
-            evaluate_pending_shadow_signals,
-            shadow_fraction,
-        )
-        if shadow_fraction() > 0.0:
-            stats = evaluate_pending_shadow_signals(
-                calibration_tracker=getattr(container, "calibration", None),
-            )
-            if stats.get("evaluated", 0) > 0:
-                logger.info(
-                    "  Firewall shadow: %d outcomes fed to calibration "
-                    "(%d wins, %d losses, %d skipped)",
-                    stats["evaluated"], stats["wins"],
-                    stats["losses"], stats["skipped"],
-                )
-    except Exception as exc:
-        logger.debug("Firewall shadow evaluator skipped: %s", exc)
-
-    # ── Golden wallet stats ──
-    try:
-        gs = golden_stats() if golden_stats else None
-        if gs and gs["total_evaluated"] > 0:
-            logger.info(
-                "  Golden Wallets: %d golden / %d evaluated, %d connected",
-                gs["golden_wallets"], gs["total_evaluated"], gs["live_connected"],
-            )
-    except Exception:
-        pass
-
-    # ── Multi-coin regime warm-up ──
-    # Persist regime predictions for a few extra coins (default BTC/ETH/SOL)
-    # so the labeler/trainer below sees coin diversity, not just the BTC
-    # market-regime proxy the trading cycle emits.  Decision-neutral and
-    # fail-open; gated by env + an every-Nth-cycle cadence.
-    try:
-        _warmup_regime_predictions(container, cycle_count)
-    except Exception as exc:
-        logger.debug("Regime warm-up skipped: %s", exc)
-
-    # ── XGBoost forecaster catchup-labeler ──
-    # The forecaster's auto-retrain only fires every 24h, which means the
-    # forward-return labeler runs once a day at best.  With production
-    # accumulating ~400 new regime_history rows per day, the labeler can
-    # never catch up its backlog in that cadence and the model stays
-    # stuck on synthetic warm-start (conf=45%, source=synthetic).
-    # Calling the labeler from the reporting cycle (every ~3 min) chews
-    # through the backlog independently so train() always sees fresh
-    # labelled rows.  Gated by env, default ON.  The container attr is
-    # ``predictive_forecaster`` for both the XGBoost and the fallback
-    # forecaster paths -- only the XGBoost one exposes the labeler.
-    try:
-        import config as _cfg
-        forecaster = getattr(container, "predictive_forecaster", None)
-        if (
-            getattr(_cfg, "FORECASTER_REPORTING_LABELER_ENABLED", True)
-            and forecaster is not None
-            and hasattr(forecaster, "label_predictions_with_forward_returns")
-        ):
-            batch = int(getattr(
-                _cfg, "FORECASTER_REPORTING_LABELER_BATCH_SIZE", 500,
-            ) or 500)
-            stats = forecaster.label_predictions_with_forward_returns(
-                batch_size=batch,
-            )
-            scanned = int(stats.get("scanned", 0) or 0)
-            labeled = int(stats.get("labeled", 0) or 0)
-            if scanned > 0:
-                logger.info(
-                    "  Forecaster catchup-labeler: scanned=%d labeled=%d "
-                    "no_data=%d errors=%d",
-                    scanned, labeled,
-                    int(stats.get("no_data", 0) or 0),
-                    int(stats.get("errors", 0) or 0),
-                )
-    except Exception as exc:
-        logger.debug("Forecaster catchup-labeler skipped: %s", exc)
-
     # ── API manager stats ──
     try:
         api_s = get_api_stats() if get_api_stats else None
@@ -247,10 +60,10 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
             raise ValueError("skip")
         logger.info(
             "  API Manager: %d REST, %d cached (%s%% hit), %d from WS | "
-            "bucket: %.0f tokens, 429s=%d",
+            "bucket: %.0f tokens, refused by the exchange: %d",
             api_s["rest_requests"], api_s["cache_served"], api_s["cache_hit_pct"],
             api_s["ws_served"], api_s["bucket"]["tokens_available"],
-            api_s["bucket"]["consecutive_429s"],
+            api_s["bucket"]["refused"],
         )
     except Exception:
         pass
@@ -291,30 +104,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
             logger.info("  Sent weekly Telegram digest")
     except Exception as exc:
         logger.debug("  Enhanced alerts error: %s", exc)
-
-    # ── HTML report (daily) ──
-    try:
-        if report_exporter and cycle_count % cycles_per_day == 0:
-            report_path = report_exporter.export_html_report()
-            logger.info("  HTML report exported: %s", report_path)
-    except Exception as exc:
-        logger.debug("  Report export error: %s", exc)
-
-    # ── Calibration trend monitor (auto-derisk on deteriorating Brier) ──
-    try:
-        from src.signals.calibration_trend import apply_trend_derisk
-        adjusted = apply_trend_derisk(getattr(container, "agent_scorer", None))
-        if adjusted:
-            logger.warning(
-                "  Calibration trend derisked %d source(s): %s",
-                len(adjusted),
-                ", ".join(
-                    f"{a['source_key']} ({a['old_weight']:.2f}->{a['new_weight']:.2f})"
-                    for a in adjusted
-                ),
-            )
-    except Exception as exc:
-        logger.debug("  Calibration trend monitor error: %s", exc)
 
     # ── Orphan position reaper (opt-in via ORPHAN_REAPER_ENABLED) ──
     try:
@@ -360,19 +149,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
                     logger.info("  Stale non-trading subsystems: %s", non_trading_stale)
         except Exception:
             pass
-
-    # ── Machine-readable health report for Claude monitoring ──
-    try:
-        from src.core.health_reporter import write_health_report
-        # Grab regime_data from container if available
-        regime_data = getattr(container, "_last_regime_data", None)
-        write_health_report(
-            container, cycle_count,
-            health_registry=health_registry,
-            regime_data=regime_data,
-        )
-    except Exception as exc:
-        logger.debug("  Health report error: %s", exc)
 
 
 # Module-level cache so the health check can detect stagnation across
@@ -451,12 +227,6 @@ def _check_pipeline_health(container, cycle_count: int) -> None:
 def _log_module_stats(container):
     """Log V2.5+ module statistics."""
     _safe_stat("Signal log", signal_log.status_line)
-    _safe_stat("LCRS", lambda: (
-        container.liquidation_strategy and
-        _fmt("setups_detected={setups_detected}, signals={signals_generated}, "
-             "oi_spike={oi_spike_threshold:.3f}, funding_long={funding_extreme_long:.4f}",
-             container.liquidation_strategy.get_stats())
-    ))
     _safe_stat("Kelly", lambda: (
         container.kelly_sizer and
         _fmt_kelly(container.kelly_sizer.get_all_sizing_stats())
@@ -479,11 +249,6 @@ def _log_module_stats(container):
         container.signal_processor and
         _fmt("in={total_in} → out={total_out} (reduction={reduction_rate:.0%})",
              container.signal_processor.get_stats())
-    ))
-    _safe_stat("Incubator", lambda: (
-        container.arena_incubator and
-        _fmt("incubating={currently_incubating}, promoted={total_promoted}",
-             container.arena_incubator.get_stats())
     ))
     _safe_stat("DecisionEngine", lambda: (
         container.decision_engine and
@@ -530,18 +295,6 @@ def _fmt_calibration(cal):
         f"({quality})",
         f"{len(cal.get_all_stats())} sources tracked",
     ]
-    quarantined = []
-    try:
-        quarantined = cal.get_quarantined_sources()
-    except Exception:
-        quarantined = []
-    if quarantined:
-        worst = quarantined[:3]
-        worst_str = ", ".join(
-            f"{q['source']}|{q['side']}|{q['regime']}(ECE={q['ece']:.2f},n={int(q['samples'])})"
-            for q in worst
-        )
-        parts.append(f"quarantined={len(quarantined)} [{worst_str}]")
     if getattr(cal, "is_live_paused", None):
         try:
             if cal.is_live_paused():
@@ -557,7 +310,6 @@ def _fmt_multi(stats):
         f"{stats['venue_count']} venues ({', '.join(stats['venues'])}), "
         f"{stats.get('health_check_count', 0)} health checks, "
         f"{stats.get('funding_scan_count', 0)} funding scans, "
-        f"{stats['scan_count']} discovery scans, {stats['cached_traders']} cached, "
         f"lighter_injected={stats.get('lighter_injected_strategy_count', 0)} "
         f"(injection={injection_state})"
     )

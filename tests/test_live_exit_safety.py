@@ -144,7 +144,6 @@ def make(monkeypatch, tmp_path, clock):
         trader.api_manager = venue
         trader.asset_index_map = {coin: 1}
         trader.sz_decimals_map = {coin: 4}
-        trader.regime_reversal_manager = None
         return trader, venue
 
     return build
@@ -738,7 +737,6 @@ def test_fast_cycle_runs_every_live_exit_step_despite_a_failure(monkeypatch, bro
     monkeypatch.setattr(fast_cycle, "check_file_kill_switch", lambda container: False)
     monkeypatch.setattr(fast_cycle, "is_live_trading_active", lambda container: True)
     monkeypatch.setattr(fast_cycle, "sync_shadow_book_to_live", step("reconcile", []))
-    monkeypatch.setattr(fast_cycle, "_scan_whale_trades", lambda container: None)
 
     fast_cycle.run_fast_cycle(container, cycle_count=5)
 
@@ -777,33 +775,11 @@ def test_close_position_accepts_any_case(make, name):
     assert venue.size == 0
 
 
-def test_mixed_case_coin_is_closed_and_cleaned_up_on_a_regime_reversal(make, shadow):
-    from src.trading.regime_reversal_manager import RegimeReversalConfig, RegimeReversalManager
-    trader, venue = make(coin="kPEPE")
-    shadow(trader, venue)["opened_at"] = datetime.now(timezone.utc).isoformat()
-    venue.rest("sl", 97.0)
-    trader.regime_reversal_manager = RegimeReversalManager(
-        RegimeReversalConfig(close_enabled=True, confirm_cycles=1, min_position_age_seconds=0))
-    trader.regime_forecaster = SimpleNamespace(
-        predict_regime=lambda coin: {"regime": "bearish", "confidence": 0.99, "signal": -0.9})
-
-    assert trader.manage_open_positions()["closed"] == 1
-    assert venue.size == 0 and venue.stops() == []
-
-
-def test_mixed_case_position_is_recognised_as_still_open(make):
-    trader, venue = make(coin="kPEPE")
-
-    assert trader._position_still_open_same_side("kPEPE", "long") is True
-    assert trader._position_still_open_same_side("kPEPE", "short") is False
-
-
 def test_optional_regime_flip_exit_handles_mixed_case_coins(make, shadow, monkeypatch):
     from src.trading import regime_flip_exit
     trader, venue = make(coin="kPEPE")
     shadow(trader, venue)["opened_at"] = "2020-01-01T00:00:00+00:00"
-    for name, value in (("ENABLED", True), ("DRY_RUN", False), ("MIN_CONSECUTIVE_CYCLES", 1),
-                        ("REQUIRE_FORECASTER_AGREE", False)):
+    for name, value in (("ENABLED", True), ("DRY_RUN", False), ("MIN_CONSECUTIVE_CYCLES", 1)):
         monkeypatch.setattr(config, f"REGIME_FLIP_EXIT_{name}", value)
     monkeypatch.setattr(regime_flip_exit, "_coin_direction", lambda data: data.get("direction", ""))
     monkeypatch.setattr(regime_flip_exit, "_coin_confidence", lambda data: data.get("confidence", 0.0))

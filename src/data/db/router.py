@@ -216,11 +216,6 @@ def is_postgres_active() -> bool:
     return config.DB_BACKEND == "postgres"
 
 
-def is_dualwrite_active() -> bool:
-    """True if dual-write mode is on."""
-    return config.DB_BACKEND == "dualwrite"
-
-
 def _quiet_postgres_server_logs() -> None:
     """No-op placeholder for the old app-side Postgres log mutator.
 

@@ -1,226 +1,54 @@
 {% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge, money %}
 {% block content %}
-{% if not data.available %}
-  <div class="bg-amber-900/30 border border-amber-700 rounded p-4 text-amber-200 text-sm">
-    Trader database is not initialised in this process.
-  </div>
-{% else %}
-{% set t = data.totals %}
-<section class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Active</div>
-    <div class="mt-1 text-2xl font-semibold text-emerald-300">{{ t.active or 0 }}</div>
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Automation signals</div>
-    <div class="mt-1 text-2xl font-semibold text-amber-300">{{ t.suspect or 0 }}</div>
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Excluded wallets</div>
-    <div class="mt-1 text-2xl font-semibold text-rose-300">{{ t.known_bots or 0 }}</div>
-    <div class="mt-1 text-[10px] text-slate-500">excluded from copy</div>
-  </div>
-  <div class="bg-slate-900 border border-slate-800 rounded p-3">
-    <div class="text-[10px] uppercase tracking-wide text-slate-500">Total tracked</div>
-    <div class="mt-1 text-2xl font-semibold text-slate-100">{{ t.total_tracked or 0 }}</div>
-  </div>
-</section>
+{% set totals = data.totals %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("users", 15) }} Main bot</div><h1>Traders</h1>
+      <p class="desk-muted">Wallets on Hyperliquid that the bot learns from. Once a day it looks for those that trade like a person and have made money. It copies the best of those whose copies would have paid</p></div>
+    <div class="desk-actions"><a href="/traders" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
+  </header>
+  {% if not data.available %}
+  <section class="desk-panel"><p class="desk-decision-empty">The wallets cannot be read.</p></section>
+  {% else %}
+  <section class="desk-kpis" aria-label="Wallets">
+    <div><span>Known wallets</span><strong>{{ "{:,}".format(totals.active) }}</strong><small>{{ totals.paid }} whose copies would have paid</small></div>
+    <div><span>Copied now</span><strong>{{ totals.copied }}</strong><small>What they do is looked at every minute</small></div>
+    <div><span>Skipped as bots</span><strong>{{ "{:,}".format(totals.known_bots) }}</strong><small>Too fast or too regular to follow</small></div>
+    <div><span>Too few trades</span><strong>{{ "{:,}".format(totals.too_few) }}</strong><small>Fewer than {{ enough }} positions finished in 60 days</small></div>
+  </section>
 
-<section>
-  <div class="flex items-center justify-between mb-2">
-    <h2 class="text-sm font-semibold text-slate-300">Trader directory</h2>
-    <div class="text-xs text-slate-500">sorted by total PnL</div>
-  </div>
-  <div class="overflow-x-auto bg-slate-900 border border-slate-800 rounded">
-    <table class="w-full text-xs">
-      <thead class="bg-slate-950/60 text-slate-400">
-        <tr>
-          <th class="text-left py-2 px-3 font-medium">Address</th>
-          <th class="text-left py-2 px-3 font-medium">Automation evidence</th>
-          <th class="text-right py-2 px-3 font-medium">Trades</th>
-          <th class="text-right py-2 px-3 font-medium">Win rate</th>
-          <th class="text-right py-2 px-3 font-medium">ROI</th>
-          <th class="text-right py-2 px-3 font-medium">Total PnL</th>
-          <th class="text-right py-2 px-3 font-medium">Account</th>
-          <th class="text-left py-2 px-3 font-medium">Action</th>
-        </tr>
-      </thead>
-      <tbody class="divide-y divide-slate-800">
-        {% for r in data.rows %}
-        <tr class="{% if r.bot_tone == 'bot' %}bg-rose-950/30{% elif r.bot_tone == 'suspect' %}bg-amber-950/20{% endif %} hover:bg-slate-800/40">
-          <td class="py-1.5 px-3 text-slate-300 font-mono">
-            <button type="button"
-                    class="trader-detail-link text-emerald-400 hover:underline"
-                    data-address="{{ r.address }}">
-              {{ r.address_short }}...
-            </button>
-          </td>
-          <td class="py-1.5 px-3">
-            <span class="inline-block px-2 py-0.5 rounded text-[10px]
-              {% if r.bot_tone == 'bot' %}bg-rose-900/60 text-rose-200
-              {% elif r.bot_tone == 'suspect' %}bg-amber-900/60 text-amber-200
-              {% else %}bg-slate-800 text-slate-300{% endif %}">
-              {% if r.automation_label %}{{ r.automation_label }}
-              {% elif r.bot_tone == 'bot' %}Detector flagged
-              {% elif r.bot_tone == 'suspect' %}Automation signals
-              {% else %}Unverified{% endif %}
-            </span>
-            {% if r.automation_score is defined and r.automation_score is not none %}
-            <span class="text-[10px] text-slate-500 ml-1">heuristic {{ "%.0f%%"|format(r.automation_score * 100) }}</span>
-            {% endif %}
-          </td>
-          <td class="py-1.5 px-3 text-right text-slate-300">{{ r.trade_count }}</td>
-          <td class="py-1.5 px-3 text-right text-slate-400">
-            {{ '%.0f%%'|format((r.win_rate or 0) * 100) }}
-          </td>
-          <td class="py-1.5 px-3 text-right
-            {% if r.roi_pct > 0 %}text-emerald-300
-            {% elif r.roi_pct < 0 %}text-rose-300
-            {% else %}text-slate-400{% endif %}">
-            {{ '%+.1f%%'|format(r.roi_pct) }}
-          </td>
-          <td class="py-1.5 px-3 text-right font-mono
-            {% if r.total_pnl > 0 %}text-emerald-300
-            {% elif r.total_pnl < 0 %}text-rose-300
-            {% else %}text-slate-300{% endif %}">
-            ${{ "{:+,.0f}".format(r.total_pnl) }}
-          </td>
-          <td class="py-1.5 px-3 text-right text-slate-400 font-mono">
-            ${{ "{:,.0f}".format(r.account_value) }}
-          </td>
-          <td class="py-1.5 px-3">
-            <form hx-post="/api/traders/{{ r.address }}/mark_bot"
-                  hx-trigger="submit"
-                  hx-confirm="Mark {{ r.address_short }}… as bot? Removed from active set."
-                  hx-swap="none"
-                  class="inline">
-              <button class="text-[10px] text-rose-400 hover:text-rose-300 underline-offset-2 hover:underline">mark bot</button>
-            </form>
-          </td>
-        </tr>
-        {% else %}
-        <tr><td colspan="8" class="py-6 text-center text-slate-500">No active traders.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-
-<dialog id="trader-detail-dialog" class="bg-slate-900 border border-slate-700 rounded text-slate-100 p-0 w-[min(920px,95vw)] backdrop:bg-black/60">
-  <div class="p-4">
-    <div class="flex items-start justify-between gap-4">
-      <div>
-        <h3 class="text-sm font-semibold text-slate-200">Trader detail</h3>
-        <p id="trader-detail-address" class="mt-1 text-xs text-slate-500 font-mono"></p>
-      </div>
-      <button id="trader-detail-close" class="text-xs text-slate-400 hover:text-white">close</button>
+  <section class="desk-panel" id="wallets">
+    <div class="desk-panel-heading"><div><h2>Wallets</h2><p>What copies of the positions that they finished in the last 60 days would have earned, after our costs</p></div>
+      <a href="/sources#wallet-records" class="desk-text-link">Records by coin {{ icon("arrow", 15) }}</a></div>
+    {% if data.rows %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Wallets">
+      <table class="desk-table"><thead><tr><th scope="col">Wallet</th><th scope="col">Copied</th><th scope="col">Average copy</th><th scope="col">Copies</th><th scope="col">All together</th><th scope="col">Its own profit</th><th scope="col">Account</th><th scope="col">Is it a bot?</th></tr></thead>
+        <tbody>{% for w in data.rows %}
+          <tr><th scope="row"><a class="desk-table-link" href="/traders/{{ w.address }}">{{ w.short }}</a></th>
+            <td>{{ badge("Now", "good") if w.copied }}</td>
+            <td><span class="{{ 'tone-text-bad' if w.together < 0 else 'tone-text-good' }}">{{ "{:+.2%}".format(w.average) }}</span></td>
+            <td>{{ "{:,}".format(w.finished) }}</td>
+            <td><span class="{{ 'tone-text-bad' if w.together < 0 else 'tone-text-good' }}">{{ money(w.together, true) }}</span></td>
+            <td><span class="{{ 'tone-text-bad' if w.profit < 0 else 'tone-text-good' }}">{{ money(w.profit, true) }}</span></td>
+            <td>{{ money(w.account) }}</td><td>{{ badge(*w.bot) }}</td></tr>
+        {% endfor %}</tbody></table>
     </div>
-    <div id="trader-detail-body" class="mt-4 text-xs text-slate-400">Loading...</div>
-  </div>
-</dialog>
+    <p class="desk-decision-empty">{% if totals.active > data.rows|length %}The first {{ data.rows|length }} of {{ "{:,}".format(totals.active) }}. {% endif %}“All together” is with $1,000 in each. Good copies in the past are no promise: in a test on 613 wallets, the next copies of such wallets lost 0.18% each, those of all others 0.36%. <a class="desk-table-link" href="/tested">What was tested</a></p>
+    {% else %}<p class="desk-decision-empty">No wallet is good enough yet. A search takes about an hour. <a class="desk-table-link" href="/running">What runs now</a></p>{% endif %}
+  </section>
 
-<script>
-  // Reload after mark/restore so the operator sees the updated state.
-  document.body.addEventListener('htmx:afterRequest', (ev) => {
-    const url = ev.detail.requestConfig?.path || '';
-    if (url.match(/\/api\/traders\/.+\/(mark_bot|restore)$/)) {
-      if (ev.detail.xhr.status >= 200 && ev.detail.xhr.status < 300) {
-        setTimeout(() => location.reload(), 200);
-      }
-    }
-  });
-
-  (function () {
-    const dialog = document.getElementById('trader-detail-dialog');
-    const addrEl = document.getElementById('trader-detail-address');
-    const bodyEl = document.getElementById('trader-detail-body');
-    const closeBtn = document.getElementById('trader-detail-close');
-    if (!dialog || !addrEl || !bodyEl) return;
-
-    function fmtMoney(v) {
-      const n = Number(v || 0);
-      return `${n >= 0 ? '+' : ''}$${n.toFixed(2)}`;
-    }
-    function esc(value) {
-      return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-      }[ch]));
-    }
-
-    function renderDetail(data) {
-      const t = data.trader || {};
-      const bot = data.bot_signals || {};
-      const fills = data.fills || [];
-      const flags = bot.metadata_flags || {};
-      const flagRows = Object.keys(flags).map((k) => `
-        <div class="grid grid-cols-[11rem_1fr] gap-2 py-1 border-b border-slate-800">
-          <span class="text-slate-500">${esc(k)}</span>
-          <span class="text-slate-300 break-all">${esc(JSON.stringify(flags[k]))}</span>
-        </div>`).join('');
-      const fillRows = fills.slice(0, 80).map((f) => {
-        const ts = f.time_ms ? new Date(Number(f.time_ms)).toISOString().replace('T', ' ').slice(0, 19) : '--';
-        const side = String(f.side || '').toUpperCase();
-        const pnl = Number(f.penalised_pnl ?? f.closed_pnl ?? 0);
-        return `
-          <tr class="hover:bg-slate-800/40">
-            <td class="py-1 px-2 text-slate-500">${ts}</td>
-            <td class="py-1 px-2 text-slate-200">${esc(f.coin || '')}</td>
-            <td class="py-1 px-2 ${side.includes('LONG') || side === 'B' ? 'text-emerald-300' : 'text-rose-300'}">${esc(side)}</td>
-            <td class="py-1 px-2 text-right font-mono">${Number(f.size || 0).toFixed(4)}</td>
-            <td class="py-1 px-2 text-right font-mono">$${Number(f.penalised_price || f.original_price || 0).toFixed(4)}</td>
-            <td class="py-1 px-2 text-right font-mono ${pnl > 0 ? 'text-emerald-300' : pnl < 0 ? 'text-rose-300' : 'text-slate-400'}">${fmtMoney(pnl)}</td>
-          </tr>`;
-      }).join('');
-      bodyEl.innerHTML = `
-        <section class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
-          <div class="bg-slate-950/60 border border-slate-800 rounded p-3"><div class="text-slate-500">PnL</div><div class="${t.total_pnl > 0 ? 'text-emerald-300' : t.total_pnl < 0 ? 'text-rose-300' : 'text-slate-200'} text-lg font-semibold">${fmtMoney(t.total_pnl)}</div></div>
-          <div class="bg-slate-950/60 border border-slate-800 rounded p-3"><div class="text-slate-500">Win rate</div><div class="text-lg font-semibold text-slate-200">${Math.round((t.win_rate || 0) * 100)}%</div></div>
-          <div class="bg-slate-950/60 border border-slate-800 rounded p-3"><div class="text-slate-500">Trades</div><div class="text-lg font-semibold text-slate-200">${t.trade_count || 0}</div></div>
-          <div class="bg-slate-950/60 border border-slate-800 rounded p-3"><div class="text-slate-500">Automation evidence</div><div class="text-sm font-semibold ${bot.known_bot ? 'text-rose-300' : 'text-slate-200'}">${esc(bot.label || ({bot:'Detector flagged',suspect:'Automation signals'}[bot.tone]) || 'Unverified')}</div></div>
-          <div class="bg-slate-950/60 border border-slate-800 rounded p-3"><div class="text-slate-500">Account</div><div class="text-lg font-semibold text-slate-200">$${Number(t.account_value || 0).toFixed(0)}</div></div>
-        </section>
-        <section class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <h4 class="text-xs font-semibold text-slate-300 mb-2">Bot-detector signals</h4>
-            <div class="bg-slate-950/60 border border-slate-800 rounded p-3 max-h-64 overflow-y-auto">
-              ${flagRows || '<div class="text-slate-500">No detailed detector flags stored.</div>'}
-            </div>
-          </div>
-          <div>
-            <h4 class="text-xs font-semibold text-slate-300 mb-2">Latest fills (${fills.length})</h4>
-            <div class="overflow-y-auto max-h-64 border border-slate-800 rounded">
-              <table class="w-full text-[10px]">
-                <thead class="bg-slate-950/80 text-slate-500 sticky top-0"><tr>
-                  <th class="text-left py-1 px-2">Time</th><th class="text-left py-1 px-2">Coin</th><th class="text-left py-1 px-2">Side</th><th class="text-right py-1 px-2">Size</th><th class="text-right py-1 px-2">Price</th><th class="text-right py-1 px-2">PnL</th>
-                </tr></thead>
-                <tbody class="divide-y divide-slate-800">${fillRows || '<tr><td colspan="6" class="py-4 text-center text-slate-500">No wallet fills stored.</td></tr>'}</tbody>
-              </table>
-            </div>
-          </div>
-        </section>`;
-    }
-
-    document.querySelectorAll('.trader-detail-link').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const address = btn.dataset.address || '';
-        addrEl.textContent = address;
-        bodyEl.textContent = 'Loading...';
-        dialog.showModal();
-        try {
-          const resp = await fetch(`/api/traders/${encodeURIComponent(address)}`);
-          const data = await resp.json().catch(() => ({}));
-          if (!resp.ok) {
-            bodyEl.textContent = data.message || data.error || 'Detail failed.';
-            return;
-          }
-          renderDetail(data);
-        } catch (e) {
-          bodyEl.innerHTML = '<p class="text-rose-300">Network error.</p>';
-        }
-      });
-    });
-    closeBtn && closeBtn.addEventListener('click', () => dialog.close());
-  })();
-</script>
-{% endif %}
+  {% if data.left_out %}
+  <section class="desk-panel" id="left-out">
+    <div class="desk-panel-heading"><div><h2>Left out by hand</h2><p>The bot neither copies them nor trades what it learned from them</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Left out by hand">
+      <table class="desk-table"><thead><tr><th scope="col">Wallet</th><th scope="col">Why</th><th scope="col">Since</th></tr></thead>
+        <tbody>{% for w in data.left_out %}
+          <tr><th scope="row"><a class="desk-table-link" href="/traders/{{ w.address }}">{{ w.short }}</a></th><td>{{ w.why }}</td><td>{{ w.at }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+  </section>
+  {% endif %}
+  {% endif %}
+</div>
 {% endblock %}

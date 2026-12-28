@@ -271,7 +271,6 @@ def book(monkeypatch):
     monkeypatch.setattr("src.data.database.get_copyable_traders", lambda **_kwargs: state.ranked)
     monkeypatch.setattr("src.data.database.get_open_paper_trades", lambda: state.trades)
     monkeypatch.setattr(config, "COPY_TRADER_SCAN_TOP_N", 10)
-    monkeypatch.setattr(config, "COPY_TRADER_EDGE_RANK_ENABLED", False)
     return state
 
 
@@ -310,17 +309,9 @@ def test_what_the_scan_knew_is_passed_on(book):
     assert passed_on[address(12)] is known and passed_on[address(99)] is known and passed_on[address(13)] is None
 
 
-def test_edge_ranking_is_the_scans_own(book, monkeypatch):
-    monkeypatch.setattr(config, "COPY_TRADER_EDGE_RANK_ENABLED", True)
-    trader = CopyTrader()
-    monkeypatch.setattr(trader, "_rank_traders_by_edge", lambda traders, top_n: traders[::-1][:top_n])
-    assert follows(trader) == [(n, False) for n in range(20, 10, -1)]
-
-
 def run_fast_cycle(monkeypatch, container):
     monkeypatch.setattr(fast_cycle, "check_file_kill_switch", lambda _container: False)
     monkeypatch.setattr(fast_cycle, "is_live_trading_active", lambda _container: False)
-    monkeypatch.setattr(fast_cycle, "_scan_whale_trades", lambda _container: None)
     monkeypatch.setattr(fast_cycle, "get_execution_open_positions", lambda _container: [])
     fast_cycle.run_fast_cycle(container, 1)
 

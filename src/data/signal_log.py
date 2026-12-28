@@ -1,6 +1,6 @@
 """Append-only record of what each signal source said, at the moment it said it.
 
-Copy trading, options flow, Polymarket, whale prints and the LLM filter cannot be
+Copy trading, options flow and the LLM filter cannot be
 backtested from price history, because nothing else keeps what they saw.  This log
 does, including signals the bot went on to ignore, so ``scripts.strategy_check``
 can judge them later.
@@ -47,11 +47,9 @@ CREATE TABLE IF NOT EXISTS signals (
     side TEXT NOT NULL CHECK (side IN ('long', 'short', 'flat')),
     price REAL,
     confidence REAL,
-    details TEXT NOT NULL,
-    event_key TEXT
+    details TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS signals_by_source ON signals (source, observed_ms);
-CREATE UNIQUE INDEX IF NOT EXISTS signals_once ON signals (source, event_key) WHERE event_key IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS signals_no_update BEFORE UPDATE ON signals
     BEGIN SELECT RAISE(ABORT, 'signals are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS signals_no_delete BEFORE DELETE ON signals
@@ -128,14 +126,14 @@ class SignalLog:
     @staticmethod
     def _insert(db, rows: List[tuple]) -> None:
         db.executemany(
-            "INSERT OR IGNORE INTO signals (observed_ms, source, actor, coin, side, price, confidence, details, "
-            "event_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            "INSERT INTO signals (observed_ms, source, actor, coin, side, price, confidence, details) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
 
     def record(self, source: str, signals: Iterable[Mapping[str, Any]], observed_ms: Optional[int] = None) -> int:
         """Record directional signals.  Those without a coin or a clear side are skipped.
 
-        Each needs ``coin`` and ``side``; ``price``, ``confidence``, ``actor`` and ``event_key`` are optional,
-        and everything else is kept as details.  A repeated ``event_key`` is recorded once.
+        Each needs ``coin`` and ``side``; ``price``, ``confidence`` and ``actor`` are optional, and everything else
+        is kept as details.
         """
         now = observed_ms or clock_provider.unix_ms()
         rows = []
@@ -143,9 +141,9 @@ class SignalLog:
             extra = dict(signal)
             coin, side = str(extra.pop("coin", "") or ""), SIDES.get(str(extra.pop("side", "")).lower())
             price, confidence = _number(extra.pop("price", None)), _number(extra.pop("confidence", None))
-            actor, key = str(extra.pop("actor", "") or ""), extra.pop("event_key", None)
+            actor = str(extra.pop("actor", "") or "")
             if coin and side:
-                rows.append((now, source, actor, coin, side, price, confidence, _json(extra), key))
+                rows.append((now, source, actor, coin, side, price, confidence, _json(extra)))
         return len(rows) if rows and self._write(lambda db: self._insert(db, rows)) else 0
 
     def observe_wallet(self, source: str, actor: str, positions: Mapping[str, Mapping[str, Any]],
@@ -181,7 +179,7 @@ class SignalLog:
                 details["unseen_s"] = round((looked - known["seen_ms"]) / 1000)
             if coin in before:
                 details["previous_size"] = before[coin]["size"]
-            rows.append((now, source, actor, coin, side, _number((prices or {}).get(coin)), None, _json(details), None))
+            rows.append((now, source, actor, coin, side, _number((prices or {}).get(coin)), None, _json(details)))
 
         for coin, position in held.items():
             old = before.get(coin)

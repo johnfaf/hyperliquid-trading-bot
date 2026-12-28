@@ -38,29 +38,24 @@ FUNDABLE_CORE = {
 }
 
 FULL_PROFILE = FUNDABLE_CORE | {
-    "copy_trader", "live_trader", "options_flow", "polymarket",
-    "predictive_forecaster", "xgboost_forecaster", "alpha_pipeline", "multi_scanner", "event_scanner",
-    "liquidation_strategy", "kelly_sizer", "trade_memory", "calibration",
-    "llm_filter", "risk_policy_engine", "signal_processor", "arena_incubator", "decision_engine",
-    "alpha_arena", "position_monitor", "dashboard", "telegram",
-    "cross_venue_hedger", "shadow_tracker", "adaptive_bot_detector",
-    "regime_strategy_filter", "exchange_aggregator",
-    "lstm_agent", "rl_sizer", "macro_regime",
+    "copy_trader", "live_trader", "options_flow",
+    "multi_scanner", "event_scanner",
+    "kelly_sizer", "trade_memory", "calibration",
+    "llm_filter", "risk_policy_engine", "signal_processor", "decision_engine",
+    "position_monitor", "dashboard", "telegram",
+    "exchange_aggregator",
 }
 
 # Profile for historical replay (src/backtest/replay/harness.py).
 # Includes only subsystems that can run causally against frozen data:
 #   - REAL subsystems for the post-signal decision pipeline (scorer,
 #     firewall, paper_trader, regime detection, sizing, calibration, etc.)
-#   - DROPS heavy / ML / live-execution / discovery: alpha_pipeline,
-#     lstm_agent, xgboost_forecaster, rl_sizer, live_trader, copy_trader,
-#     llm_filter, position_monitor, dashboard, telegram, discovery,
-#     liquidation_strategy, arena_incubator, alpha_arena.
+#   - DROPS live-execution / discovery:
+#     live_trader, llm_filter, position_monitor, dashboard, telegram,
+#     discovery.
 #   - The harness then OVERWRITES these container slots with neutral stub
 #     subsystems (see src/backtest/replay/stub_subsystems.py):
-#     polymarket, options_flow, macro_regime, event_scanner,
-#     multi_scanner, exchange_aggregator, predictive_forecaster,
-#     cross_venue_hedger.
+#     options_flow, event_scanner, multi_scanner, exchange_aggregator.
 # Result: the cycle runs end-to-end without any code path that needs an
 # external data source the harness cannot replay.
 REPLAY_PROFILE = {
@@ -71,12 +66,9 @@ REPLAY_PROFILE = {
     "copy_trader",
     "regime_detector", "feature_engine", "agent_scorer",
     "decision_engine", "signal_processor", "risk_policy_engine",
-    "kelly_sizer", "trade_memory", "calibration", "regime_strategy_filter",
-    "shadow_tracker",
+    "kelly_sizer", "trade_memory", "calibration",
     # Stub-target slots (built minimally; harness will overwrite):
-    "polymarket", "options_flow", "macro_regime", "event_scanner",
-    "multi_scanner", "exchange_aggregator", "predictive_forecaster",
-    "cross_venue_hedger",
+    "options_flow", "event_scanner", "multi_scanner", "exchange_aggregator",
 }
 
 
@@ -107,32 +99,18 @@ class SubsystemContainer:
 
     # Signals & analysis
     options_scanner: Any = None
-    polymarket: Any = None
-    predictive_forecaster: Any = None
     multi_scanner: Any = None
     event_scanner: Any = None
-    alpha_pipeline: Any = None
-    liquidation_strategy: Any = None
     kelly_sizer: Any = None
     trade_memory: Any = None
     calibration: Any = None
     llm_filter: Any = None
     risk_policy_engine: Any = None
     signal_processor: Any = None
-    arena_incubator: Any = None
     decision_engine: Any = None
-    arena: Any = None
-    adaptive_bot_detector: Any = None
-    regime_strategy_filter: Any = None
-    lstm_agent: Any = None
-    rl_sizer: Any = None
-    macro_regime: Any = None
 
     # Infra
-    cross_venue_hedger: Any = None
-    shadow_tracker: Any = None
     dashboard: Any = None
-    dashboard_v2: Any = None
     data_source_registry: Any = None
 
 
@@ -168,6 +146,17 @@ def _safe_init(name: str, factory, health: SubsystemHealthRegistry,
         )
         logger.warning("  FAIL %s - %s", name, exc)
         return None
+
+
+def _switched_on(name: str, switch: str, health: SubsystemHealthRegistry) -> bool:
+    """False if the setting is off: the part is not built, and the Status page names the setting."""
+    import config
+    if getattr(config, switch):
+        return True
+    health.register(name, affects_trading=False)
+    health.set_status(name, SubsystemState.DISABLED, reason=f"{switch} is false.", startup_status="DISABLED")
+    logger.info("  OFF %s", name)
+    return False
 
 
 def _mark_degraded(
@@ -260,7 +249,7 @@ def build_subsystems(
 
     c = SubsystemContainer()
     c.data_source_registry = DataSourceRegistry()
-    for source_name in ("polymarket", "options_flow", "deribit", "exchange_aggregator", "macro_regime"):
+    for source_name in ("options_flow", "exchange_aggregator"):
         c.data_source_registry.register_source(source_name)
     logger.info("Building subsystems (profile has %d features)...", len(profile))
 
@@ -294,56 +283,12 @@ def build_subsystems(
         "agent_scorer",
         lambda: AgentScorer(
             {
-                "policy_enabled": getattr(config, "SOURCE_POLICY_ENABLED", True),
-                "policy_min_closed_trades": getattr(config, "SOURCE_POLICY_MIN_CLOSED_TRADES", 3),
-                "policy_keep_top_n": getattr(config, "SOURCE_POLICY_KEEP_TOP_N", 5),
-                "policy_pause_weight": getattr(config, "SOURCE_POLICY_PAUSE_WEIGHT", 0.12),
-                "policy_degrade_weight": getattr(config, "SOURCE_POLICY_DEGRADE_WEIGHT", 0.32),
-                "policy_warmup_max_signals_per_day": getattr(
-                    config, "SOURCE_POLICY_WARMUP_MAX_SIGNALS_PER_DAY", 1
-                ),
-                "policy_degraded_max_signals_per_day": getattr(
-                    config, "SOURCE_POLICY_DEGRADED_MAX_SIGNALS_PER_DAY", 1
-                ),
-                "policy_warmup_size_multiplier": getattr(
-                    config, "SOURCE_POLICY_WARMUP_SIZE_MULTIPLIER", 0.75
-                ),
-                "policy_degraded_size_multiplier": getattr(
-                    config, "SOURCE_POLICY_DEGRADED_SIZE_MULTIPLIER", 0.60
-                ),
-                "policy_warmup_min_confidence": getattr(
-                    config, "SOURCE_POLICY_WARMUP_MIN_CONFIDENCE", 0.45
-                ),
-                "policy_degraded_min_confidence": getattr(
-                    config, "SOURCE_POLICY_DEGRADED_MIN_CONFIDENCE", 0.55
-                ),
-                "policy_dynamic_caps_enabled": getattr(
-                    config, "SOURCE_POLICY_DYNAMIC_CAPS_ENABLED", True
-                ),
-                "policy_active_min_signals_per_day": getattr(
-                    config, "SOURCE_POLICY_ACTIVE_MIN_SIGNALS_PER_DAY", 3
-                ),
-                "policy_active_max_signals_per_day": getattr(
-                    config, "SOURCE_POLICY_ACTIVE_MAX_SIGNALS_PER_DAY", 8
-                ),
-                "policy_strong_min_closed_trades": getattr(
-                    config, "SOURCE_POLICY_STRONG_MIN_CLOSED_TRADES", 12
-                ),
-                "policy_strong_win_rate": getattr(
-                    config, "SOURCE_POLICY_STRONG_WIN_RATE", 0.55
-                ),
-                "policy_strong_recent_pnl_floor": getattr(
-                    config, "SOURCE_POLICY_STRONG_RECENT_PNL_FLOOR", 0.0
-                ),
-                "options_flow_cap_graduation_enabled": getattr(
-                    config, "OPTIONS_FLOW_CAP_GRADUATION_ENABLED", True
-                ),
-                "options_flow_cap_min_trades": getattr(
-                    config, "OPTIONS_FLOW_CAP_MIN_TRADES", 3
-                ),
-                "options_flow_graduated_cap": getattr(
-                    config, "OPTIONS_FLOW_GRADUATED_CAP", 4
-                ),
+                "policy_enabled": config.SOURCE_POLICY_ENABLED,
+                "policy_judge_after_trades": config.SOURCE_POLICY_JUDGE_AFTER_TRADES,
+                "policy_losing_t": config.SOURCE_POLICY_LOSING_T,
+                "policy_new_max_trades_per_day": config.SOURCE_POLICY_NEW_MAX_TRADES_PER_DAY,
+                "policy_max_trades_per_day": config.SOURCE_POLICY_MAX_TRADES_PER_DAY,
+                "policy_new_size_multiplier": config.SOURCE_POLICY_NEW_SIZE_MULTIPLIER,
             }
         ),
         health,
@@ -351,74 +296,21 @@ def build_subsystems(
     c.feature_engine = _safe_init("feature_engine", FeatureEngine, health, affects_trading=False)
     c.reporter = _safe_init("reporter", Reporter, health, affects_trading=False)
 
-    # ─── Predictive Forecaster ─────────────────────────────────
-    # Use XGBoost-powered forecaster when enabled (wraps the base
-    # PredictiveRegimeForecaster internally as fallback).
-    if "predictive_forecaster" in profile:
-        import config as _cfg
-        if getattr(_cfg, "ENABLE_XGBOOST_FORECASTER", False) and "xgboost_forecaster" in profile:
-            from src.signals.xgboost_regime_forecaster import XGBoostRegimeForecaster
-            c.predictive_forecaster = _safe_init(
-                "predictive_forecaster",
-                lambda: XGBoostRegimeForecaster({
-                    "model_path": getattr(_cfg, "XGBOOST_MODEL_PATH", "models/regime_xgboost.json"),
-                    "retrain_interval": getattr(_cfg, "XGBOOST_RETRAIN_INTERVAL", 86400),
-                    "synthetic_max_confidence": getattr(_cfg, "XGBOOST_SYNTHETIC_MAX_CONFIDENCE", 0.45),
-                    "source_registry": c.data_source_registry,
-                }),
-                health,
-            )
-        else:
-            from src.signals.predictive_regime_forecaster import PredictiveRegimeForecaster
-            c.predictive_forecaster = _safe_init(
-                "predictive_forecaster",
-                lambda: PredictiveRegimeForecaster({"source_registry": c.data_source_registry}),
-                health,
-            )
-
-    if "alpha_pipeline" in profile and getattr(config, "ENABLE_ALPHA_PIPELINE", True):
-        from src.signals.feature_store_alpha import FeatureStoreAlphaPipeline
-        c.alpha_pipeline = _safe_init(
-            "alpha_pipeline",
-            lambda: FeatureStoreAlphaPipeline(
-                {
-                    "timeframe": getattr(config, "ALPHA_TIMEFRAME", "1h"),
-                    "lookback_days": getattr(config, "ALPHA_LOOKBACK_DAYS", 120),
-                    "min_training_samples": getattr(config, "ALPHA_MIN_TRAINING_SAMPLES", 250),
-                    "retrain_interval": getattr(config, "ALPHA_RETRAIN_INTERVAL", 21600),
-                    "walk_forward_splits": getattr(config, "ALPHA_WALK_FORWARD_SPLITS", 5),
-                    "label_min_abs_return": getattr(config, "ALPHA_LABEL_MIN_ABS_RETURN", 0.0005),
-                    "signal_min_confidence": getattr(config, "ALPHA_SIGNAL_MIN_CONFIDENCE", 0.58),
-                    "min_significant_trades": getattr(config, "ALPHA_MIN_SIGNIFICANT_TRADES", 60),
-                    "min_significance_pvalue": getattr(config, "ALPHA_MIN_SIGNIFICANCE_PVALUE", 0.10),
-                    "max_prediction_coins": getattr(config, "ALPHA_MAX_PREDICTION_COINS", 12),
-                    "cache_ttl": getattr(config, "ALPHA_CACHE_TTL", 180),
-                    "model_dir": getattr(config, "ALPHA_MODEL_DIR", "models/alpha_direction"),
-                }
-            ),
-            health,
-            affects_trading=False,
-        )
-
-    # Firewall — needs forecaster injected
-    # min_confidence is env-tunable via FIREWALL_MIN_CONFIDENCE (default 0.40).
-    # Previously 0.45; lowered because macro conf_drag (-0.07) + source
-    # warmup weighting were consistently pushing well-formed signals to
-    # 41–43% — just below the gate, so nothing ever reached live.
+    # ─── Firewall ──────────────────────────────────────────────
     import config as _fw_cfg
     c.firewall = _safe_init(
         "decision_firewall",
         lambda: DecisionFirewall({
-            "forecaster": c.predictive_forecaster,
+            "coin_phase": getattr(c.regime_detector, "detect_regime", None),
             "agent_scorer": c.agent_scorer,
             "event_scanner": c.event_scanner,
             "event_risk_enabled": bool(getattr(_fw_cfg, "EVENT_RISK_ENABLED", True)),
+            "funding_risk_enabled": _fw_cfg.FUNDING_RISK_ENABLED,
+            "funding_negative_threshold": _fw_cfg.FUNDING_NEGATIVE_THRESHOLD,
+            "funding_positive_threshold": _fw_cfg.FUNDING_POSITIVE_THRESHOLD,
             "min_confidence": getattr(_fw_cfg, "FIREWALL_MIN_CONFIDENCE", 0.40),
             "block_unknown_sources": bool(
                 getattr(_fw_cfg, "FIREWALL_BLOCK_UNKNOWN_SOURCES", True)
-            ),
-            "use_bucketed_thresholds": bool(
-                getattr(_fw_cfg, "FIREWALL_USE_BUCKETED_THRESHOLDS", True)
             ),
             "coldstart_leverage_clamp_enabled": bool(
                 getattr(_fw_cfg, "COLDSTART_LEVERAGE_CLAMP_ENABLED", True)
@@ -432,95 +324,6 @@ def build_subsystems(
             "max_signals_per_source_per_day": getattr(
                 _fw_cfg, "FIREWALL_MAX_SIGNALS_PER_SOURCE_PER_DAY", 0
             ),
-            # Long-side hardening (mirror of short-side block below).  The
-            # firewall reads cfg.get("long_hardening_enabled", True), so when
-            # this key is absent the gate defaults ON.  Wiring it here lets
-            # operators flip LONG_HARDENING_ENABLED=false to release the
-            # long-side throttle when the recent-window history is
-            # contaminated (e.g. after a deploy thrash).
-            "long_hardening_enabled": bool(getattr(_fw_cfg, "LONG_HARDENING_ENABLED", True)),
-            "long_hardening_lookback_trades": int(
-                getattr(_fw_cfg, "LONG_HARDENING_LOOKBACK_TRADES", 120)
-            ),
-            "long_hardening_min_closed_trades": int(
-                getattr(_fw_cfg, "LONG_HARDENING_MIN_CLOSED_TRADES", 12)
-            ),
-            "long_hardening_degrade_win_rate": float(
-                getattr(_fw_cfg, "LONG_HARDENING_DEGRADE_WIN_RATE", 0.48)
-            ),
-            "long_hardening_block_win_rate": float(
-                getattr(_fw_cfg, "LONG_HARDENING_BLOCK_WIN_RATE", 0.40)
-            ),
-            "long_hardening_block_net_pnl": float(
-                getattr(_fw_cfg, "LONG_HARDENING_BLOCK_NET_PNL", -0.5)
-            ),
-            "long_hardening_confidence_multiplier": float(
-                getattr(_fw_cfg, "LONG_HARDENING_CONFIDENCE_MULTIPLIER", 0.80)
-            ),
-            "long_hardening_size_multiplier": float(
-                getattr(_fw_cfg, "LONG_HARDENING_SIZE_MULTIPLIER", 0.50)
-            ),
-            "short_hardening_enabled": bool(getattr(_fw_cfg, "SHORT_HARDENING_ENABLED", True)),
-            "short_hardening_lookback_trades": int(
-                getattr(_fw_cfg, "SHORT_HARDENING_LOOKBACK_TRADES", 120)
-            ),
-            "short_hardening_min_closed_trades": int(
-                getattr(_fw_cfg, "SHORT_HARDENING_MIN_CLOSED_TRADES", 12)
-            ),
-            "short_hardening_degrade_win_rate": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_DEGRADE_WIN_RATE", 0.45)
-            ),
-            "short_hardening_block_win_rate": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_WIN_RATE", 0.35)
-            ),
-            "short_hardening_block_net_pnl": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_NET_PNL", -1.0)
-            ),
-            "short_hardening_confidence_multiplier": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_CONFIDENCE_MULTIPLIER", 0.80)
-            ),
-            "short_hardening_size_multiplier": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_SIZE_MULTIPLIER", 0.50)
-            ),
-            "short_hardening_block_override_enabled": bool(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_OVERRIDE_ENABLED", True)
-            ),
-            "short_hardening_block_override_min_confidence": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE", 0.70)
-            ),
-            "short_hardening_block_override_min_regime_confidence": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE", 0.60)
-            ),
-            "short_hardening_block_override_size_multiplier": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER", 0.35)
-            ),
-            "short_hardening_market_adaptive_override_enabled": bool(
-                getattr(_fw_cfg, "SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED", True)
-            ),
-            "short_hardening_market_adaptive_min_momentum": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM", 0.003)
-            ),
-            "short_hardening_market_adaptive_scoped_size_multiplier": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER", 0.25)
-            ),
-            "short_hardening_source_guard_enabled": bool(
-                getattr(_fw_cfg, "SHORT_HARDENING_SOURCE_GUARD_ENABLED", True)
-            ),
-            "short_hardening_source_min_closed_trades": int(
-                getattr(_fw_cfg, "SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES", 3)
-            ),
-            "short_hardening_source_block_net_pnl": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_SOURCE_BLOCK_NET_PNL", -0.25)
-            ),
-            "short_hardening_coin_guard_enabled": bool(
-                getattr(_fw_cfg, "SHORT_HARDENING_COIN_GUARD_ENABLED", True)
-            ),
-            "short_hardening_coin_min_closed_trades": int(
-                getattr(_fw_cfg, "SHORT_HARDENING_COIN_MIN_CLOSED_TRADES", 4)
-            ),
-            "short_hardening_coin_block_net_pnl": float(
-                getattr(_fw_cfg, "SHORT_HARDENING_COIN_BLOCK_NET_PNL", -0.25)
-            ),
             "market_side_guard_enabled": bool(
                 getattr(_fw_cfg, "FIREWALL_MARKET_SIDE_GUARD_ENABLED", True)
             ),
@@ -532,12 +335,6 @@ def build_subsystems(
             ),
             "options_flow_read_min_conviction": float(
                 getattr(_fw_cfg, "FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION", 0.70)
-            ),
-            "options_flow_override_max_regime_conf": float(
-                getattr(_fw_cfg, "FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF", 0.85)
-            ),
-            "forecaster_synthetic_weight": float(
-                getattr(_fw_cfg, "FIREWALL_FORECASTER_SYNTHETIC_WEIGHT", 0.5)
             ),
             "cooldown_seconds": int(getattr(_fw_cfg, "FIREWALL_COIN_COOLDOWN_SECONDS", 180)),
             "same_side_cooldown_seconds": int(
@@ -555,29 +352,8 @@ def build_subsystems(
             "entry_location_filter_enabled": bool(
                 getattr(_fw_cfg, "FIREWALL_ENTRY_LOCATION_FILTER_ENABLED", True)
             ),
-            "entry_max_atr_extension": float(
-                getattr(_fw_cfg, "FIREWALL_ENTRY_MAX_ATR_EXTENSION", 1.8)
-            ),
             "entry_max_price_extension_pct": float(
                 getattr(_fw_cfg, "FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.035)
-            ),
-            "side_imbalance_guard_enabled": bool(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_GUARD_ENABLED", True)
-            ),
-            "side_imbalance_lookback_trades": int(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES", 60)
-            ),
-            "side_imbalance_min_samples": int(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES", 12)
-            ),
-            "side_imbalance_max_share": float(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_MAX_SHARE", 0.80)
-            ),
-            "side_imbalance_confidence_bump": float(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP", 0.15)
-            ),
-            "side_imbalance_size_multiplier": float(
-                getattr(_fw_cfg, "FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER", 0.50)
             ),
             "canary_mode": bool(getattr(_fw_cfg, "FIREWALL_CANARY_MODE", False)),
             "canary_max_positions": int(getattr(_fw_cfg, "FIREWALL_CANARY_MAX_POSITIONS", 2)),
@@ -596,49 +372,12 @@ def build_subsystems(
     )
 
     # ─── V2.5 modules ────────────────────────────────────────
-    if "liquidation_strategy" in profile:
-        from src.analysis.liquidation_strategy import LiquidationStrategy
-        c.liquidation_strategy = _safe_init("liquidation_strategy", LiquidationStrategy, health)
-
     if "kelly_sizer" in profile:
         from src.signals.kelly_sizing import KellySizer
-        c.kelly_sizer = _safe_init("kelly_sizer", KellySizer, health)
+        c.kelly_sizer = _safe_init(
+            "kelly_sizer", lambda: KellySizer({"kelly_multiplier": config.KELLY_MULTIPLIER}), health,
+        )
         _wire_kelly_sizer_from_agent_scorer(c, health)
-
-    if "lstm_agent" in profile and getattr(config, "ENABLE_LSTM_AGENT", False):
-        from src.signals.lstm_agent import LSTMAgent
-        c.lstm_agent = _safe_init(
-            "lstm_agent",
-            lambda: LSTMAgent({
-                "sequence_length": getattr(config, "LSTM_SEQUENCE_LENGTH", 30),
-                "hidden_size": getattr(config, "LSTM_HIDDEN_SIZE", 64),
-                "retrain_interval": getattr(config, "LSTM_RETRAIN_INTERVAL", 21600),
-                "model_dir": getattr(config, "LSTM_MODEL_DIR", "models/lstm_direction"),
-            }),
-            health,
-            affects_trading=False,
-        )
-
-    if "rl_sizer" in profile and getattr(config, "ENABLE_RL_SIZER", False) and c.kelly_sizer:
-        from src.signals.rl_position_sizer import RLPositionSizer
-        c.rl_sizer = _safe_init(
-            "rl_sizer",
-            lambda: RLPositionSizer(c.kelly_sizer, {
-                "model_dir": getattr(config, "RL_SIZER_MODEL_DIR", "models/rl_sizer"),
-                "retrain_interval": getattr(config, "RL_SIZER_RETRAIN_INTERVAL", 43200),
-                "training_episodes": getattr(config, "RL_SIZER_TRAINING_EPISODES", 500),
-                "min_training_trades": getattr(
-                    config, "RL_SIZER_MIN_TRAINING_TRADES", 50
-                ),
-                "use_shadow_data": getattr(config, "RL_SIZER_USE_SHADOW_DATA", True),
-                "shadow_lookback_days": getattr(
-                    config, "RL_SIZER_SHADOW_LOOKBACK_DAYS", 90
-                ),
-                # shadow_tracker is wired after the shadow_tracker subsystem
-                # is built later in this profile.
-            }),
-            health,
-        )
 
     if "trade_memory" in profile:
         from src.trading.trade_memory import TradeMemory
@@ -649,30 +388,12 @@ def build_subsystems(
         c.calibration = _safe_init("calibration", CalibrationTracker, health, affects_trading=False)
         # Wire the calibration tracker into the firewall now that both
         # exist. The firewall is constructed earlier in the boot order
-        # (it doesn't *need* calibration -- treat it as optional). When
-        # present, the firewall uses it to quarantine miscalibrated
-        # sources at the source-policy gate.
+        # (it doesn't *need* calibration -- treat it as optional).
         if c.firewall is not None and c.calibration is not None:
             try:
                 c.firewall.calibration = c.calibration
             except Exception as exc:
                 logger.debug("Could not attach calibration to firewall: %s", exc)
-
-        # ★ Phase 1.3: optional boot-time calibration bootstrap.
-        # When CALIBRATION_BOOTSTRAP_ON_BOOT=1, seed empty bins from
-        # clean closed paper_trades so the EV gate's bucketed floor
-        # has realistic priors immediately.  Idempotent -- skips
-        # buckets that already have enough data.  Default OFF.
-        if c.calibration is not None:
-            try:
-                from src.learning.calibration_bootstrap import (
-                    bootstrap_calibration_from_history,
-                    bootstrap_enabled_on_boot,
-                )
-                if bootstrap_enabled_on_boot():
-                    bootstrap_calibration_from_history(c.calibration)
-            except Exception as exc:
-                logger.debug("Calibration bootstrap on boot skipped: %s", exc)
 
     if "llm_filter" in profile:
         from src.signals.llm_filter import LLMFilter
@@ -742,52 +463,27 @@ def build_subsystems(
         )
 
     if "signal_processor" in profile:
-        from src.signals.signal_processor import SignalProcessor, ArenaIncubator
-        c.signal_processor = _safe_init("signal_processor", SignalProcessor, health)
-        c.arena_incubator = _safe_init("arena_incubator", ArenaIncubator, health, affects_trading=False)
+        from src.signals.signal_processor import SignalProcessor
+        c.signal_processor = _safe_init(
+            "signal_processor",
+            lambda: SignalProcessor({"coin_phase": getattr(c.regime_detector, "detect_regime", None)}),
+            health,
+        )
 
     if "decision_engine" in profile:
         from src.signals.decision_engine import DecisionEngine
-        c.decision_engine = _safe_init("decision_engine", DecisionEngine, health)
-
-    if "alpha_arena" in profile:
-        from src.signals.alpha_arena import AlphaArena
-        c.arena = _safe_init(
-            "alpha_arena",
-            lambda: AlphaArena(
-                lstm_agent=c.lstm_agent,
-                risk_policy_engine=c.risk_policy_engine,
-            ),
+        c.decision_engine = _safe_init(
+            "decision_engine",
+            lambda: DecisionEngine({"coin_phase": getattr(c.regime_detector, "detect_regime", None)}),
             health,
-            affects_trading=False,
         )
 
     # ─── Options Flow ─────────────────────────────────────────
-    if "options_flow" in profile:
+    if "options_flow" in profile and _switched_on("options_flow", "OPTIONS_FLOW_ENABLED", health):
         from src.data.options_flow import OptionsFlowScanner
         c.options_scanner = _safe_init(
             "options_flow",
             lambda: OptionsFlowScanner(source_registry=c.data_source_registry),
-            health,
-        )
-
-    # ─── Polymarket ───────────────────────────────────────────
-    if "polymarket" in profile:
-        from src.data.polymarket_scanner import PolymarketScanner
-        c.polymarket = _safe_init(
-            "polymarket",
-            lambda: PolymarketScanner(
-                config={
-                    "min_volume_threshold": float(getattr(config, "POLYMARKET_MIN_VOLUME", 10_000.0)),
-                    "min_liquidity_threshold": float(
-                        getattr(config, "POLYMARKET_MIN_LIQUIDITY", 1_000.0)
-                    ),
-                    "max_markets_per_scan": int(
-                        getattr(config, "POLYMARKET_MAX_MARKETS_PER_SCAN", 100)
-                    ),
-                    "source_registry": c.data_source_registry,
-                }
-            ),
             health,
         )
 
@@ -807,8 +503,8 @@ def build_subsystems(
             health,
         )
 
-    # Structured event scanner (official macro / policy releases)
-    if "event_scanner" in profile and getattr(config, "EVENT_SCANNER_ENABLED", True):
+    # News calendar: US jobs and inflation figures, Fed decisions, exchange outages
+    if "event_scanner" in profile and _switched_on("event_scanner", "EVENT_SCANNER_ENABLED", health):
         from src.data.event_scanner import EventScanner
         c.event_scanner = _safe_init(
             "event_scanner",
@@ -817,16 +513,6 @@ def build_subsystems(
             affects_trading=False,
         )
         _wire_event_scanner(c, health)
-
-    # Macro regime overlay (external data → protective risk posture)
-    if "macro_regime" in profile and getattr(config, "MACRO_REGIME_ENABLED", True):
-        from src.data.macro_regime_scraper import MacroRegimeScraper
-        c.macro_regime = _safe_init(
-            "macro_regime",
-            lambda: MacroRegimeScraper({"source_registry": c.data_source_registry}),
-            health,
-            affects_trading=False,
-        )
 
     # ─── Copy trader ──────────────────────────────────────────
     if "copy_trader" in profile:
@@ -837,10 +523,8 @@ def build_subsystems(
                 firewall=c.firewall,
                 agent_scorer=c.agent_scorer,
                 kelly_sizer=c.kelly_sizer,
-                rl_sizer=c.rl_sizer,
                 trade_memory=c.trade_memory,
                 calibration=c.calibration,
-                regime_forecaster=c.predictive_forecaster,
                 risk_policy_engine=c.risk_policy_engine,
             ),
             health,
@@ -855,7 +539,6 @@ def build_subsystems(
             agent_scorer=c.agent_scorer,
             feature_engine=c.feature_engine,
             kelly_sizer=c.kelly_sizer,
-            rl_sizer=c.rl_sizer,
             trade_memory=c.trade_memory,
             calibration=c.calibration,
             llm_filter=c.llm_filter,
@@ -880,7 +563,6 @@ def build_subsystems(
                 max_daily_loss=float(getattr(config, "LIVE_MAX_DAILY_LOSS_USD", 100.0)),
                 max_position_size=float(getattr(config, "LIVE_MAX_POSITION_SIZE_USD", 100.0)),
                 max_order_usd=float(getattr(config, "LIVE_MAX_ORDER_USD", 100.0)),
-                regime_forecaster=c.predictive_forecaster,
                 risk_policy_engine=c.risk_policy_engine,
             ),
             health,
@@ -941,54 +623,6 @@ def build_subsystems(
                         startup_status="WAITING_FOR_DEPENDENCIES",
                     )
 
-    # ─── Cross-venue hedger ───────────────────────────────────
-    if "cross_venue_hedger" in profile:
-        from src.trading.cross_venue_hedger import CrossVenueHedger
-        c.cross_venue_hedger = _safe_init(
-            "cross_venue_hedger",
-            lambda: CrossVenueHedger({
-                # Signed hedging requires separate venue and inventory proof.
-                "dry_run": True,
-                "hedge_ratio": getattr(config, "HEDGER_HEDGE_RATIO", 0.5),
-                "crash_confidence": getattr(config, "HEDGER_CRASH_CONFIDENCE", 0.5),
-                "kraken_enabled": getattr(config, "HEDGER_KRAKEN_ENABLED", True),
-                "binance_enabled": getattr(config, "HEDGER_BINANCE_ENABLED", False),
-                "bybit_enabled": getattr(config, "HEDGER_BYBIT_ENABLED", False),
-                "kraken_symbol_template": getattr(
-                    config, "HEDGER_KRAKEN_SYMBOL_TEMPLATE", "PF_{COIN}USD"
-                ),
-                "kraken_order_type": getattr(config, "HEDGER_KRAKEN_ORDER_TYPE", "mkt"),
-                "rate_limit_ms": getattr(config, "HEDGER_RATE_LIMIT_MS", 100),
-            }),
-            health,
-        )
-
-    # ─── Shadow tracker ───────────────────────────────────────
-    if "shadow_tracker" in profile:
-        from src.analysis.shadow_tracker import ShadowTracker
-        c.shadow_tracker = _safe_init(
-            "shadow_tracker", ShadowTracker, health, affects_trading=False,
-        )
-        if c.paper_trader:
-            c.paper_trader.shadow_tracker = c.shadow_tracker
-        if c.copy_trader:
-            c.copy_trader.shadow_tracker = c.shadow_tracker
-        if getattr(c, "rl_sizer", None) is not None:
-            c.rl_sizer.shadow_tracker = c.shadow_tracker
-
-    # ─── Bot detector + regime filter ─────────────────────────
-    if "adaptive_bot_detector" in profile:
-        from src.discovery.adaptive_bot_detector import AdaptiveBotDetector
-        c.adaptive_bot_detector = _safe_init(
-            "adaptive_bot_detector", AdaptiveBotDetector, health, affects_trading=False,
-        )
-
-    if "regime_strategy_filter" in profile:
-        from src.analysis.regime_strategy_filter import RegimeStrategyFilter
-        c.regime_strategy_filter = _safe_init(
-            "regime_strategy_filter", RegimeStrategyFilter, health,
-        )
-
     # ─── Position monitor (WebSocket) ─────────────────────────
     # The fast cycle tells it which wallets to follow.
     if "position_monitor" in profile and c.copy_trader:
@@ -1007,81 +641,16 @@ def build_subsystems(
         logger.warning("  FAIL websocket_feed - %s (REST fallback active)", exc)
 
     # ─── Dashboard ────────────────────────────────────────────
-    dashboard_v2_primary = os.environ.get("DASHBOARD_V2_PRIMARY", "").strip().lower() in ("1", "true", "yes", "on")
-    legacy_opt_in = os.environ.get("DASHBOARD_LEGACY_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
-    from src.core.live_execution import get_live_trader
-    execution_trader = get_live_trader(c)
-    if "dashboard" in profile and (not dashboard_v2_primary or legacy_opt_in):
+    # A fault here never affects trading.
+    if "dashboard" in profile:
         try:
-            from src.ui.dashboard import start_dashboard, set_v2_components, set_live_trader
-            set_v2_components(
-                firewall=c.firewall,
-                regime_detector=c.regime_detector,
-                arena=c.arena,
-                agent_scorer=c.agent_scorer,
-                kelly_sizer=c.kelly_sizer,
-                trade_memory=c.trade_memory,
-                calibration=c.calibration,
-                llm_filter=c.llm_filter,
-                liquidation_strategy=c.liquidation_strategy,
-                signal_processor=c.signal_processor,
-                arena_incubator=c.arena_incubator,
-                decision_engine=c.decision_engine,
-                multi_scanner=c.multi_scanner,
-                event_scanner=c.event_scanner,
-                shadow_tracker=c.shadow_tracker,
-                health_registry=health,
-                copy_trader=c.copy_trader,
-            )
-            if execution_trader:
-                set_live_trader(execution_trader)
-            c.dashboard = start_dashboard(
-                port=int(os.environ.get("DASHBOARD_LEGACY_PORT", "8082")) if dashboard_v2_primary else None,
-                options_scanner=c.options_scanner,
-            )
+            from src.core.live_execution import get_live_trader
+            from src.ui.v2 import set_components, start_server
+            set_components(**{**vars(c), "live_trader": get_live_trader(c), "health_registry": health})
+            c.dashboard = start_server()
             logger.info("  OK dashboard")
         except Exception as exc:
             logger.warning("  FAIL dashboard - %s", exc)
-
-    # ─── Dashboard v2 (FastAPI + HTMX) ────────────────────────
-    # Opt-in. Coexists with v1 on a separate port so operators can
-    # try it without losing the existing UI. Failures here never
-    # affect trading.
-    if dashboard_v2_primary or os.environ.get("DASHBOARD_V2_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"):
-        try:
-            from src.ui.v2 import set_components as _set_v2_components
-            from src.ui.v2 import start_server as _start_v2_server
-            _set_v2_components(
-                firewall=c.firewall,
-                calibration=c.calibration,
-                agent_scorer=c.agent_scorer,
-                kelly_sizer=c.kelly_sizer,
-                regime_detector=c.regime_detector,
-                arena=c.arena,
-                arena_incubator=c.arena_incubator,
-                decision_engine=c.decision_engine,
-                signal_processor=c.signal_processor,
-                multi_scanner=c.multi_scanner,
-                event_scanner=c.event_scanner,
-                shadow_tracker=c.shadow_tracker,
-                trade_memory=c.trade_memory,
-                llm_filter=c.llm_filter,
-                liquidation_strategy=c.liquidation_strategy,
-                options_scanner=c.options_scanner,
-                copy_trader=c.copy_trader,
-                live_trader=execution_trader,
-                cross_venue_hedger=c.cross_venue_hedger,
-                health_registry=health,
-            )
-            if dashboard_v2_primary:
-                c.dashboard_v2 = _start_v2_server(
-                    port=int(os.environ.get("PORT", "8080")), host=os.environ.get("DASHBOARD_HOST", "127.0.0.1"),
-                )
-            else:
-                c.dashboard_v2 = _start_v2_server()
-            logger.info("  OK dashboard_v2")
-        except Exception as exc:
-            logger.warning("  FAIL dashboard_v2 - %s", exc)
 
     # ─── Telegram ─────────────────────────────────────────────
     try:
@@ -1115,35 +684,22 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "agent_scorer":           "agent_scorer",
     "feature_engine":         "feature_engine",
     "reporter":               "reporter",
-    "predictive_forecaster":  "predictive_forecaster",
     "firewall":               "decision_firewall",
-    "liquidation_strategy":   "liquidation_strategy",
     "kelly_sizer":            "kelly_sizer",
     "trade_memory":           "trade_memory",
     "calibration":            "calibration",
     "llm_filter":             "llm_filter",
     "risk_policy_engine":     "risk_policy_engine",
     "signal_processor":       "signal_processor",
-    "arena_incubator":        "arena_incubator",
     "decision_engine":        "decision_engine",
-    "arena":                  "alpha_arena",
     "options_scanner":        "options_flow",
-    "polymarket":             "polymarket",
     "multi_scanner":          "multi_scanner",
     "event_scanner":          "event_scanner",
-    "alpha_pipeline":         "alpha_pipeline",
     "copy_trader":            "copy_trader",
     "paper_trader":           "paper_trader",
     "live_trader":            "live_trader",
     "lighter_live_trader":    "lighter_live_trader",
-    "cross_venue_hedger":     "cross_venue_hedger",
-    "shadow_tracker":         "shadow_tracker",
-    "adaptive_bot_detector":  "adaptive_bot_detector",
-    "regime_strategy_filter": "regime_strategy_filter",
     "position_monitor":       "position_monitor",
-    "lstm_agent":             "lstm_agent",
-    "rl_sizer":               "rl_sizer",
-    "macro_regime":           "macro_regime",
 }
 
 

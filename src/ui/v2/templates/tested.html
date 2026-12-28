@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge %}
+{% macro move(points) %}{% set p = (points / 100)|round(2) %}{% if p %}<span class="{{ 'tone-text-good' if p > 0 else 'tone-text-bad' }}">{{ "{:+.2f}%".format(p) }}</span>{% else %}0.00%{% endif %}{% endmacro %}
+{% macro entry_rules(rows) %}<div class="desk-table-scroll" tabindex="0" aria-label="Entry rules">
+      <table class="desk-table desk-rules"><thead><tr><th scope="col">Rule</th><th scope="col">Share of hours</th><th scope="col">In these hours</th><th scope="col">In all others</th><th scope="col">Today</th></tr></thead>
+        <tbody>{% for r in rows %}
+          <tr><th scope="row">{{ r.name }}</th><td>{{ "{:.1%}".format(r.share) }}</td><td>{{ move(r.touched24) }}</td><td>{{ move(r.others24) }}</td><td>{{ badge(*used[r.used]) }}</td></tr>{% endfor %}
+        </tbody></table>
+    </div>{% endmacro %}
+{% block content %}
+{% set in_use = rules.rows|rejectattr("used", "in", ("dropped", "not built"))|list %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("chart", 15) }} Tests</div><h1>What was tested</h1>
+      <p class="desk-muted">On past prices, with all costs. A strategy passes if it earns money in years it was not made for, and more than luck would</p></div>
+    <div class="desk-actions"><a class="desk-text-link" href="/research">Studies still running {{ icon("arrow", 15) }}</a></div>
+  </header>
+  <section class="desk-kpis" aria-label="Tests at a glance">
+    <div><span>Strategy tests passed</span><strong>1 of 46</strong><small>The crash buyer</small></div>
+    <div><span>Entry rules in use</span><strong>{{ in_use|length }} of {{ rules.rows|length }}</strong><small>The others were removed or never built</small></div>
+    <div><span>Hours in which a side is refused</span><strong>{{ "{:.0%}".format(rules.refused.today.one) }}</strong><small>It was {{ "{:.0%}".format(rules.refused.before.one) }} before the test</small></div>
+    <div><span>Ideas recorded for later tests</span><strong>{{ "{:,}".format(recorded.ideas) if recorded and not recorded.broken else 0 if not recorded else "Not readable" }}</strong><small>{% if recorded and recorded.days %}In {{ recorded.days }} day{{ "" if recorded.days == 1 else "s" }}{% else %}The bot writes them down as they come{% endif %}</small></div>
+  </section>
+
+  <section class="desk-panel" id="strategies">
+    <div class="desk-panel-heading"><div><h2>Strategies</h2><p>The result is from the time each one had not been made for</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Strategies">
+      <table class="desk-table desk-parts"><thead><tr><th scope="col">Strategy</th><th scope="col">Result</th><th scope="col">Test</th></tr></thead>
+        <tbody>{% for name, tried, result, verdict, tone in (
+            ("Crash buyer", "474 coins, 2023 to November 2026", "+86% in almost four years, +12% in 2026. Lowest point: 25% below the start.", "Passed", "good"),
+            ("14 chart strategies, 4-hour candles", "Ten coins, December 2025 to November 2026", "From +3.8% (volume breakout, no better than luck) down to −41.7% (MACD histogram).", "Failed", "bad"),
+            ("14 chart strategies, 1-hour candles", "Ten coins, December 2025 to November 2026", "From −19.4% (supertrend) down to −76.7% (stochastic).", "Failed", "bad"),
+            ("The Arena: ten built-in strategies, the lately best may trade", "14 coins, 2020 to November 2026", "−0.20% per trade, a loss in every year. Those that had just earned money: −0.29%. It is no longer in the bot.", "Failed", "bad"),
+            ("Trading against forced sales", "14 coins, 2022 to November 2026", "−14% to −21%. It is no longer in the bot.", "Failed", "bad"),
+            ("The three strongest coins bought, the three weakest shorted", "14 coins, 2020 to November 2026", "−0.08% a day after costs, a loss in every year since 2022. It is no longer in the bot.", "Failed", "bad"),
+            ("A forecast that learned from past prices", "14 coins, 70 dates from 2021 to 2026", "−0.23% per trade, although it expected to be right in 61%. It is no longer in the bot.", "Failed", "bad"),
+            ("A forecast of the next hour that made other trades smaller", "14 coins, 2020 to November 2026", "Right in 37% of all hours. Always expecting no move would have been right in 73%. It is no longer in the bot.", "Failed", "bad"),
+            ("Copying other wallets", "613 wallets, 60 days to 27 December 2026", "−0.34% per copy. If the wallet's earlier copies had paid: −0.18%.", "Failed", "bad"),
+            ("Following fast moves of Polymarket's odds", "2,843 questions about four coins, November and December 2026", "In 94% of all cases the coin had moved the same way in the same ten minutes. Later moves paid less than the costs. It is no longer in the bot.", "Failed", "bad"),
+            ("Following single trades above $100,000", "218,522 such trades, October 2024 to November 2026", "The price did not follow: −0.01% after an hour, −0.03% after a day, before costs. It is no longer in the bot.", "Failed", "bad"),
+            ("Following large option trades", "Bitcoin and Ether, November 2024 to December 2026", "−0.11% per trade. Before costs the coin moved 0.07% their way in a day, which is no more than luck.", "Failed", "bad")) %}
+          <tr><th scope="row">{{ name }}<small>{{ tried }}</small></th><td>{{ result }}</td><td>{{ badge(verdict, tone) }}</td></tr>{% endfor %}
+        </tbody></table>
+    </div>
+    <p class="desk-decision-empty">Strategies and copies of other wallets and the ideas from options keep trading paper money, to collect results. They may not use real money.</p>
+  </section>
+
+  <section class="desk-panel" id="entry-rules">
+    <div class="desk-panel-heading"><div><h2>Rules that refuse an idea</h2><p>What a trade would have earned after 24 hours: opened in the hours that a rule speaks of, and opened in all other hours</p></div></div>
+    {{ entry_rules(in_use) }}
+    <p class="desk-decision-empty">{{ rules.coins|length }} coins, {{ rules.first[:4] }} to November {{ rules.last[:4] }}, {{ "{:,}".format(rules.coin_hours) }} hours. A refusal is right if its hours did worse. An average long earned {{ move(rules.average.long["24"]) }}, an average short {{ move(rules.average.short["24"]) }}: sorting out bad moments alone does not make a profit. The market score sums up trend, momentum and volume of a coin, from −1 to +1.</p>
+    <details class="desk-fold"><summary>{{ rules.rows|length - in_use|length }} rules that were removed or never built</summary>
+    {{ entry_rules(rules.rows|selectattr("used", "in", ("dropped", "not built"))) }}
+    </details>
+  </section>
+
+  {% if recorded %}
+  <section class="desk-panel" id="recorded">
+    <div class="desk-panel-heading"><div><h2>Recorded for later tests</h2><p>{{ "The file cannot be read" if recorded.broken else "Every idea with its price and time, traded or not" }}</p></div></div>
+    {% if recorded.sources %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Recorded ideas">
+      <table class="desk-table"><thead><tr><th scope="col">Source</th><th scope="col">Ideas to open</th><th scope="col">Ideas to close</th><th scope="col">Coins</th><th scope="col">Last 24 hours</th></tr></thead>
+        <tbody>{% for s in recorded.sources %}<tr><th scope="row">{{ s.name }}</th><td>{{ "{:,}".format(s.entries or 0) }}</td><td>{{ "{:,}".format(s.exits or 0) }}</td><td>{{ s.coins }}</td><td>{{ s.last_day or 0 }}</td></tr>{% endfor %}</tbody></table>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="desk-panel" id="new-test">
+    <div class="desk-panel-heading"><div><h2>Test something new</h2><p>On a computer, not on the server: the prices need some space, and a test runs for minutes</p></div></div>
+    <pre class="desk-command">python -m scripts.strategy_check download --from 2024-01 --to 2026-11
+python -m scripts.strategy_check run --strategies all --timeframe 4h --holdout 2025-12-24</pre>
+  </section>
+</div>
+{% endblock %}

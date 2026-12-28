@@ -62,15 +62,16 @@ For new-position signals only, the copy worker records the discovery receipt
 and reference prices before the normal gates run. Classification uses only
 the adaptive receipt available then, no more than seven days old. Except for
 explicit detector flags, capped, thin, or low-confidence history stays
-unverified. Golden-wallet signals, flips, scale-ins, and older signals are
+unverified. Flips, scale-ins, and older signals are
 not relabeled.
 
 - Wallet-to-mid measures adverse price drift from the source position's
   average entry to the observed mid, and only after a recent successful
   prior poll. Neither the source average nor the mid is a confirmed fill.
 - Mid-to-paper and detection-to-paper require an exact paper link. The delay
-  is internal processing time, not time since the source wallet traded. Paper
-  copy paths can book the input price with no explicit slippage.
+  is internal processing time, not time since the source wallet traded. Copies
+  pay the coin's spread since the end of December 2026; until then they were
+  booked at the middle price, without any slippage.
 - Net and stressed net require timely receipts, uniquely linked ordinary
   closes, and verified cost arithmetic and funding. Results are normalized
   to $75 entry notional and separately stressed by 16 basis points round

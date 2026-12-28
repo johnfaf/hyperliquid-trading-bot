@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge, money %}
+{% macro row(name, value) %}{% if value %}<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>{% endif %}{% endmacro %}
+{% macro yes(value) %}{{ "Yes" if value else "No" if value is not none else "" }}{% endmacro %}
+{% macro share(value) %}{{ "{:.0%}".format(value) if value is not none else "" }}{% endmacro %}
+{% macro away(price) %}{% if price and d.entry %}{{ price|price }} ({{ "{:+.1%}".format(price / d.entry - 1) }}){% endif %}{% endmacro %}
+{% block content %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><a href="/audit" class="desk-text-link">Every decision</a><h1>{{ d.coin }} {{ d.side }}</h1>
+      <p class="desk-muted">{{ d.source }}{% if d.which %} &middot; {{ d.which }}{% endif %} &middot; {{ d.at }} UTC</p></div>
+    <div class="desk-actions">{{ badge(*d.outcome) }}{% if d.trade %}<a class="desk-text-link" href="/trades/{{ d.trade }}">The trade {{ icon("arrow", 15) }}</a>{% endif %}</div>
+  </header>
+  {% if d.refusal %}
+  <section class="desk-panel" id="refusal">
+    <div class="desk-panel-heading"><div><h2>{{ d.refusal.title }}</h2><p>{{ d.refusal.meaning }}</p></div>{{ badge(d.refusal.kind) }}</div>
+    <p class="desk-decision-empty">{{ d.reason|plain }}</p>
+  </section>
+  {% endif %}
+  <div class="desk-grid desk-settings-grid" style="margin-top: 18px">
+    <section class="desk-panel">
+      <div class="desk-panel-heading"><div><h2>The idea</h2><p>{{ d.says or "It gave no reason" }}</p></div></div>
+      <dl class="desk-settings-list">
+        {{ row("Kind", d.kind) }}
+        {{ row("How sure it says it is", share(d.raw_sure)) }}
+        {{ row("How sure the bot was of it", share(d.sure)) }}
+        {{ row("Volume above average", yes(d.volume)) }}
+        {{ row("Options traders agree", yes(d.options)) }}
+        {{ row("Costs", "{:.2f}%".format(d.costs / 100) if d.costs is not none) }}
+        {{ row("Must win to pay them", "{:.0%} of the time, {:.0%} would be chance".format(d.must_win, d.by_chance) if d.must_win and d.by_chance) }}
+      </dl>
+    </section>
+    <section class="desk-panel">
+      {% if d.phase or d.market %}
+      <div class="desk-panel-heading"><div><h2>The market then</h2><p>As the bot read it</p></div></div>
+      <dl class="desk-settings-list">
+        {{ row(d.coin, d.phase ~ (", " ~ share(d.phase_sure) ~ " sure" if d.phase_sure is not none and d.phase else "")) }}
+        {{ row("The ten large coins together", d.market) }}
+      </dl>
+      {% endif %}
+      <div class="desk-panel-heading"{% if d.phase or d.market %} style="border-top: 1px solid var(--desk-line)"{% endif %}><div><h2>The plan</h2></div></div>
+      <dl class="desk-settings-list">
+        {{ row("Price", d.entry|price if d.entry) }}
+        {{ row("Stop loss", away(d.stop)) }}
+        {{ row("Take profit", away(d.target)) }}
+        {{ row("Own money", money(d["size"]) if d["size"]) }}
+        {{ row("Leverage", "{:g}×".format(d.leverage) if d.leverage) }}
+        {{ row("Time limit", "{:g} hours".format(d.hours) if d.hours) }}
+      </dl>
+    </section>
+  </div>
+  {% if d.steps %}
+  <section class="desk-panel" id="steps" style="margin-top: 18px">
+    <div class="desk-panel-heading"><div><h2>Step by step</h2></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Steps">
+      <table class="desk-table desk-decisions"><thead><tr><th scope="col">Time (UTC)</th><th scope="col">Step</th><th scope="col">Note</th><th scope="col">Result</th></tr></thead>
+        <tbody>{% for s in d.steps %}<tr><th scope="row">{{ s.at }}</th><td>{{ s.step }}</td><td>{{ s.reason }}</td><td>{{ s.result }}</td></tr>{% endfor %}</tbody></table>
+    </div>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

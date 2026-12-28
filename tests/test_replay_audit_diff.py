@@ -164,7 +164,7 @@ def test_diff_reject_reason_tracked(tmp_path):
     diagnostics = diff.diagnostics(min_live_match_rate=0.70, min_replay_match_rate=0.70)
     assert diagnostics["status"] == "replay_audit_empty"
     assert diagnostics["live_only_subsystem_hints"]["stateful_firewall"] == 1
-    assert diagnostics["live_only_subsystem_hints"]["regime_forecaster"] == 1
+    assert diagnostics["live_only_subsystem_hints"]["regime_detector"] == 1
 
 
 def test_diff_missing_audit_table_is_empty_not_crash(tmp_path):

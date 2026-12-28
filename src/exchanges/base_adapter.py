@@ -46,23 +46,6 @@ class NormalizedTrader:
 
 
 @dataclass
-class NormalizedFill:
-    """Uniform trade/fill representation."""
-    exchange: str
-    trader_address: str
-    coin: str                        # Normalized symbol (e.g., "BTC", "ETH")
-    side: str                        # "buy" or "sell"
-    size: float                      # In base asset units
-    price: float
-    notional_usd: float
-    fee: float = 0.0
-    realized_pnl: float = 0.0
-    timestamp: str = ""
-    trade_id: str = ""
-    is_liquidation: bool = False
-
-
-@dataclass
 class NormalizedPosition:
     """Uniform position representation."""
     exchange: str
@@ -128,28 +111,6 @@ class BaseExchangeAdapter(ABC):
     # ─── Required Methods ──────────────────────────────
 
     @abstractmethod
-    def get_top_traders(self, limit: int = 100) -> List[NormalizedTrader]:
-        """
-        Discover top traders on this exchange.
-
-        Implementation varies by exchange:
-          - Hyperliquid: leaderboard endpoint
-          - Lighter: volume leaders / top PnL
-          - Others: whatever discovery mechanism is available
-
-        Returns normalized trader objects sorted by relevance/PnL.
-        """
-        ...
-
-    @abstractmethod
-    def get_trader_fills(self, address: str, limit: int = 200) -> List[NormalizedFill]:
-        """
-        Fetch recent fills/trades for a specific trader.
-        Used for strategy identification and bot detection.
-        """
-        ...
-
-    @abstractmethod
     def get_trader_positions(self, address: str) -> List[NormalizedPosition]:
         """
         Fetch current open positions for a trader.
@@ -179,22 +140,6 @@ class BaseExchangeAdapter(ABC):
         ...
 
     # ─── Optional Methods (with defaults) ──────────────
-
-    def get_trader_pnl_history(self, address: str, days: int = 30) -> List[Dict]:
-        """
-        Fetch PnL history for a trader. Not all exchanges support this.
-        Returns list of {date, pnl, cumulative_pnl}.
-        """
-        self.logger.debug(f"PnL history not implemented for {self.name}")
-        return []
-
-    def get_funding_rates(self) -> Dict[str, float]:
-        """
-        Get current funding rates for all markets.
-        Returns {coin: rate}.
-        """
-        self.logger.debug(f"Funding rates not implemented for {self.name}")
-        return {}
 
     def health_check(self) -> bool:
         """

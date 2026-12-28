@@ -38,6 +38,17 @@ def _open_trade(trade_id: int, confidence: float, minutes_ago: int, side: str = 
     }
 
 
+def test_a_trade_with_its_coins_own_trend_is_worth_more():
+    """The bonus was always zero: it looked for names of market phases that the detector never gives."""
+    manager = PortfolioRotationManager({})
+    market = {"overall_regime": "trending_up", "per_coin": {"ETH": {"regime": "trending_down", "confidence": 0.8}}}
+    bonus = manager._regime_alignment_bonus
+    assert bonus > 0
+    assert manager._alignment_bonus("ETH", "short", market) == bonus
+    assert manager._alignment_bonus("ETH", "long", market) == -bonus
+    assert manager._alignment_bonus("SOL", "long", market) == manager._alignment_bonus("ETH", "long", None) == 0.0
+
+
 def test_rotation_uses_reserved_slots_for_high_conviction_only():
     manager = PortfolioRotationManager({
         "target_positions": 8,
@@ -117,9 +128,12 @@ def test_rotation_guardrail_caps_replacements_per_hour():
     victim = _open_trade(1, confidence=0.10, minutes_ago=200, coin="ARB")
     manager.register_replacement(victim, new_coin="ETH", new_side="long")
 
-    decision = manager.decide(MockSignal(confidence=0.95), [victim, _open_trade(2, confidence=0.5, minutes_ago=200)])
+    other = _open_trade(2, confidence=0.5, minutes_ago=200)
+    decision = manager.decide(MockSignal(confidence=0.95), [victim, other])
     assert decision.action == "reject"
     assert "cap hit" in decision.reason
+    # Nothing has to go for a free place, so the cap has no say there.
+    assert manager.decide(MockSignal(confidence=0.95), [other]).action == "open"
 
 
 def test_rotation_tracks_replacement_outcomes():

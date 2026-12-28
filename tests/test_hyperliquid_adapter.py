@@ -1,28 +1,6 @@
 from src.exchanges.hyperliquid_adapter import HyperliquidAdapter
 
 
-def test_get_top_traders_keeps_explicit_zero_account_value(monkeypatch):
-    adapter = HyperliquidAdapter()
-    monkeypatch.setattr(
-        "src.exchanges.hyperliquid_adapter.hl.get_leaderboard",
-        lambda: [
-            {
-                "ethAddress": "0x1234567890abcdef1234567890abcdef12345678",
-                "displayName": "Alice Trader",
-                "accountValue": "0",
-                "totalPnl": "9999",
-            }
-        ],
-    )
-
-    traders = adapter.get_top_traders(limit=10)
-
-    assert len(traders) == 1
-    assert traders[0].pnl_total == 0.0
-    assert traders[0].display_name == "A***r"
-    assert traders[0].raw_data["displayName"] == "A***r"
-
-
 def test_get_market_data_tolerates_missing_mark_price_without_falling_back_to_mid(monkeypatch):
     adapter = HyperliquidAdapter()
     monkeypatch.setattr(

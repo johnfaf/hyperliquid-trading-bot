@@ -1,8 +1,4 @@
-"""Login + logout endpoints.
-
-The form posts to ``/api/auth/login`` which mirrors the v1 contract,
-issues a revocable session cookie, and redirects back to the dashboard.
-"""
+"""Signing in and out."""
 from __future__ import annotations
 
 from urllib.parse import parse_qs
@@ -18,9 +14,9 @@ router = APIRouter()
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request):
     from src.ui.v2.app import get_templates
-    return get_templates().TemplateResponse(
-        request, "login.html", {"title": "Sign in", "error": None}
-    )
+    error = None if v2_auth.token_is_set() else (
+        "This dashboard has no access token yet. Set DASHBOARD_AUTH_TOKEN and start the bot again.")
+    return get_templates().TemplateResponse(request, "login.html", {"title": "Sign in", "error": error})
 
 
 @router.post("/api/auth/login")

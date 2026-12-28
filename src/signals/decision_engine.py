@@ -1,34 +1,24 @@
-"""
-Final Decision Engine
-=====================
-The missing layer identified from production log analysis.
+"""Puts the ideas of a round in order, best first, and logs what was chosen and why.
 
-Problem: SignalProcessor outputs 5 clean strategies, but they go into the
-paper trader loop with no priority ordering, no composite ranking, and no
-clear "FINAL_DECISION" log. This makes it impossible to audit what the
-system actually decided and why.
-
-Solution: Rank the 5 survivors on a composite score, execute in priority
-order up to available position slots, and produce clear decision logs.
-
-Pipeline position:
-  SignalProcessor (5 strategies) → DecisionEngine (ranked + logged) → Paper Trader (execute)
-
-NOT forcing to 1 trade (ChatGPT's suggestion) because:
-  - Portfolio diversification across uncorrelated positions is better risk mgmt
-  - We have 5 position slots, forcing to 1 wastes capacity
-  - The 5 signals are already on different coins after dedup/conflict resolution
-
-Instead: ranked execution with clear priority + decision logging.
+Its place: SignalProcessor (duplicates and opposites) -> DecisionEngine (order) -> PaperTrader (rules, then the trade).
 """
 import logging
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 from collections import deque
 
+from src.analysis.regime_detector import REGIME_STRATEGY_MAP, coin_phase, own_trend
 from src.core import clock_provider
+from src.core.coin_names import strategy_coins
+from src.signals.strategy_side import strategy_parameters, strategy_side, strategy_type
 
 logger = logging.getLogger(__name__)
+
+
+def trades_of(idea: Dict, trades: List[Dict]) -> List[Dict]:
+    """The trades that this strategy opened.  Copies and options trades have no strategy number and belong to none."""
+    number = idea.get("id")
+    return [trade for trade in trades if number is not None and trade.get("strategy_id") == number]
 
 
 class DecisionEngine:
@@ -39,6 +29,7 @@ class DecisionEngine:
 
     def __init__(self, config: Optional[Dict] = None):
         cfg = config or {}
+        self._detect_phase = cfg.get("coin_phase")  # asked for the phase of a coin that regime_data lacks
 
         # Weights for composite ranking score
         self.w_score = cfg.get("w_score", 0.35)          # Strategy score from scorer
@@ -86,8 +77,7 @@ class DecisionEngine:
         self._ic_max_w = float(cfg.get(
             "ic_max_weight", getattr(_gcfg, "MICROSTRUCTURE_IC_MAX_WEIGHT", 1.5)))
 
-        # Max trades to execute per cycle (independent of position slots)
-        self.max_trades_per_cycle = cfg.get("max_trades_per_cycle", 3)
+        # Only this many ideas go on to the rules, which cost requests to the exchange
         self.max_prescreen_candidates = cfg.get("max_prescreen_candidates", 8)
         self.max_positions = cfg.get("max_positions", 8)
 
@@ -105,63 +95,20 @@ class DecisionEngine:
             "total_missing_direction": 0,
         }
 
-    @staticmethod
-    def _normalise_params(params):
-        if isinstance(params, str):
-            import json
-            try:
-                return json.loads(params)
-            except (json.JSONDecodeError, TypeError):
-                return {}
-        return params if isinstance(params, dict) else {}
-
-    @staticmethod
-    def _extract_coins(params: Dict) -> List[str]:
-        coins = params.get("coins") or params.get("coins_traded") or params.get("coin") or []
-        if isinstance(coins, str):
-            coins = [coins]
-        return [str(coin).upper() for coin in coins if str(coin or "").strip()]
-
-    @staticmethod
-    def _normalise_direction(value) -> str:
-        direction = str(value or "").strip().lower()
-        if direction in {"buy", "long"}:
-            return "long"
-        if direction in {"sell", "short"}:
-            return "short"
-        return "neutral"
-
-    @classmethod
-    def _regime_default_direction(cls, params: Dict, regime_data: Optional[Dict]) -> str:
-        regime = str((regime_data or {}).get("overall_regime", "") or "").strip().lower()
-        try:
-            confidence = float((regime_data or {}).get("overall_confidence", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            confidence = 0.0
-        if confidence >= 0.60:
-            if regime in {"trending_down", "bearish", "crash"}:
-                return "short"
-            if regime in {"trending_up", "bullish"}:
-                return "long"
-        return cls._normalise_direction(params.get("direction") or params.get("bias"))
-
     def decide(self, strategies: List[Dict],
                regime_data: Optional[Dict] = None,
-               open_positions: Optional[List[Dict]] = None,
-               kelly_stats: Optional[Dict] = None) -> List[Dict]:
+               open_positions: Optional[List[Dict]] = None) -> List[Dict]:
         """
         Rank strategies and produce a prioritized execution list.
 
         Args:
             strategies: Cleaned strategies from SignalProcessor (max ~5)
-            regime_data: Current market regime
+            regime_data: The market phase of each coin
             open_positions: Currently open paper trades
-            kelly_stats: Kelly sizing stats per strategy type
 
         Returns:
-            Ranked list of strategies with composite scores and decision metadata.
-            Only includes strategies that should be executed (above threshold,
-            within cycle trade limit).
+            The ideas above the threshold, best first, without those that are open already.  They may be more
+            than the free places: the rules that follow refuse most, and then the next best has its turn.
         """
         self._cycle_count += 1
         open_positions = open_positions or []
@@ -185,36 +132,25 @@ class DecisionEngine:
         for s, ref in zip(strategies, refs):
             if ref:
                 s["_coverage_ticket"] = ref
-            params = self._normalise_params(s.get("parameters", {}))
+            params = strategy_parameters(s)
             # Persist parsed version so downstream doesn't re-parse
             s["parameters"] = params
 
-            coins = self._extract_coins(params)
+            coins = strategy_coins(params)
 
             # Fallback 1: extract from trader's current positions in metrics
             if not coins or (coins and coins[0].lower() == "unknown"):
-                metrics = s.get("metrics", {})
-                traded_coins = (
-                    metrics.get("coins")
-                    or metrics.get("coins_traded")
-                    or metrics.get("coin")
-                    or []
-                )
-                if isinstance(traded_coins, str):
-                    traded_coins = [traded_coins]
-                if traded_coins and isinstance(traded_coins, list):
-                    coins = [str(coin).upper() for coin in traded_coins if str(coin or "").strip()]
-                    params["coins"] = coins  # Persist so _compute_composite_score sees it
+                metrics = s.get("metrics")
+                coins = strategy_coins(metrics if isinstance(metrics, dict) else {}) or coins
 
             if not coins or (coins and coins[0].lower() == "unknown"):
-                strategy_type = s.get("strategy_type", s.get("type", ""))
                 s["_decision_skip_reason"] = "missing_asset"
                 decision_coverage.resolve(ref, "blocked", reason="missing_asset")
                 self.stats["total_missing_asset"] += 1
                 logger.info(
                     "Skipping non-executable strategy %s (%s): no asset in parameters/metrics",
                     s.get("name", s.get("id", "?")),
-                    strategy_type,
+                    strategy_type(s),
                 )
                 continue
 
@@ -234,7 +170,7 @@ class DecisionEngine:
         scored = []
         for s in strategies:
             composite = self._compute_composite_score(
-                s, regime_data, open_coins, kelly_stats
+                s, regime_data, open_coins
             )
             scored.append({
                 **s,
@@ -266,8 +202,14 @@ class DecisionEngine:
         ranked_refs = {s.get("_coverage_ticket") for s in qualified}
         qualified = self._apply_correlation_cap(qualified, open_positions)
 
-        # ─── Limit by cycle trade cap AND available slots ─
-        max_this_cycle = min(self.max_prescreen_candidates, available_slots)
+        # ─── An idea that is open already would only take the place of another ─
+        for s in qualified:
+            s["_already_open"] = any((t.get("coin"), t.get("side")) == (s["_decision_coin"], s["_decision_side"])
+                                     for t in trades_of(s, open_positions))
+        open_refs = {s.get("_coverage_ticket") for s in qualified if s["_already_open"]}
+        qualified = [s for s in qualified if not s["_already_open"]]
+
+        max_this_cycle = self.max_prescreen_candidates if available_slots else 0
         executions = qualified[:max_this_cycle]
         overflow = qualified[max_this_cycle:]
         qualified_refs = {s.get("_coverage_ticket") for s in qualified}
@@ -276,7 +218,10 @@ class DecisionEngine:
             ref = s.get("_coverage_ticket")
             if ref:
                 reason = ("ranked" if ref in execution_refs else "execution_capacity" if ref in qualified_refs
-                          else "portfolio_correlation_cap" if ref in ranked_refs else "below_ranking_threshold")
+                          else "matching_strategy_position_exists" if ref in open_refs
+                          else "portfolio_correlation_cap" if ref in ranked_refs
+                          else "missing_direction" if s["_decision_side"] not in {"long", "short"}
+                          else "below_ranking_threshold")
                 decision_coverage.resolve(ref, "ranked" if ref in execution_refs else "blocked", reason=reason)
 
         # ─── Aggregate directional analysis (ChatGPT's insight) ───
@@ -320,85 +265,36 @@ class DecisionEngine:
 
     def _compute_composite_score(self, strategy: Dict,
                                   regime_data: Optional[Dict],
-                                  open_coins: set,
-                                  kelly_stats: Optional[Dict]) -> Dict:
+                                  open_coins: set) -> Dict:
         """
         Compute a composite ranking score from multiple factors.
         Returns breakdown dict with individual component scores + total.
         """
-        strategy_type = strategy.get("strategy_type", strategy.get("type", ""))
+        kind = strategy_type(strategy)
         raw_score = strategy.get("current_score", 0)
 
         # 1. Base score (normalized 0-1)
         base = min(raw_score, 1.0)
 
-        # 2. Regime alignment bonus
-        regime_bonus = 0.0
-        if regime_data:
-            guidance = regime_data.get("strategy_guidance", {})
-            activate_list = guidance.get("activate", [])
-            pause_list = guidance.get("pause", [])
-
-            if strategy_type in activate_list:
-                regime_bonus = 1.0
-            elif strategy_type in pause_list:
-                regime_bonus = -0.5  # Penalize (should've been filtered, but safety net)
-            else:
-                regime_bonus = 0.3  # Neutral — neither activated nor paused
-
-        # 3. Diversification bonus — prefer coins we DON'T already have
-        params = self._normalise_params(strategy.get("parameters", "{}"))
-        coins = self._extract_coins(params)
+        params = strategy_parameters(strategy)
+        coins = strategy_coins(params)
         target_coin = coins[0] if coins else "unknown"
 
         # Store for logging
         strategy["_decision_coin"] = target_coin
 
-        # Infer direction — regime-aware for all non-explicitly-directional types
-        # Only momentum_long/short are unconditionally directional.
-        # breakout, trend_following, swing_trading follow the dominant trend direction
-        # (downside breakout = short in trending_down; upside breakout = long in trending_up).
-        long_types  = {"momentum_long"}
-        short_types = {"momentum_short", "contrarian"}
+        # 2. Does this kind of strategy suit the phase the coin is in?
+        phase, sure = coin_phase(target_coin, regime_data, self._detect_phase)
+        suits = REGIME_STRATEGY_MAP.get(phase, {}) if sure >= 0.55 else {}
+        regime_bonus = 1.0 if kind in suits.get("activate", ()) else -0.5 if kind in suits.get("pause", ()) else 0.3
 
-        # ★ H14 FIX: contrarian-class strategies must NOT follow the trend.
-        # Mean reversion buys dips in trending-down regimes; if we flip its
-        # direction to match the trend, we're trading it opposite to its
-        # documented edge. These types must use their params["direction"]
-        # (set by strategy_identifier) even if the regime is strongly trending.
-        contrarian_types = {"mean_reversion", "contrarian", "fade", "counter_trend"}
-
-        # Derive regime direction bias. If neither the regime nor strategy
-        # explicitly says long/short, stay neutral instead of hiding it as long.
-        regime_default = self._regime_default_direction(params, regime_data)
-
-        if strategy_type in long_types:
-            direction = "long"
-        elif strategy_type in short_types:
-            direction = "short"
-        elif strategy_type in contrarian_types:
-            # ★ H14: use the strategy's own direction, never the regime trend.
-            # Fall back to "long" only if direction missing (shouldn't happen
-            # after H17 fix ensures strategy_identifier sets direction).
-            direction = self._normalise_direction(params.get("direction") or params.get("bias"))
-            if direction == "neutral":
-                logger.warning(
-                    "Contrarian strategy %s missing direction param -- "
-                    "marking neutral/no-trade. Check strategy_identifier.",
-                    strategy_type,
-                )
-        else:
-            # breakout, trend_following, swing_trading, concentrated_bet,
-            # scalping, funding_arb, delta_neutral, etc.
-            # — follow the current regime when confident.  Stored direction
-            # is a fallback only, not a permanent long/short bias from an
-            # older market.
-            direction = regime_default
+        direction = strategy_side(strategy, lambda coin: own_trend(coin, regime_data, self._detect_phase))
         strategy["_decision_side"] = direction
         if direction not in {"long", "short"}:
             strategy["_decision_skip_reason"] = "missing_direction"
             self.stats["total_missing_direction"] += 1
 
+        # 3. Diversification bonus — prefer coins we DON'T already have
         diversity_bonus = 1.0 if target_coin not in open_coins else 0.0
 
         # 4. Freshness — prefer recently active strategies
@@ -453,7 +349,7 @@ class DecisionEngine:
                 _src = str(strategy.get("source", "") or "").lower()
                 if _src and not _src.startswith("copy"):
                     from src.analysis.signal_ic import source_ic_weight
-                    _sk = str(strategy.get("source_key") or _src or strategy_type)
+                    _sk = str(strategy.get("source_key") or _src or kind)
                     _w = source_ic_weight(
                         _sk, self._ic_db_path, min_n=self._ic_min_n,
                         gain=self._ic_gain, min_weight=self._ic_min_w,
@@ -568,7 +464,7 @@ class DecisionEngine:
             coin = s.get("_decision_coin", "?")
             side = s.get("_decision_side", "?")
             composite = s.get("_composite_score", 0)
-            marker = " <- PRESCREEN" if s in executions else ""
+            marker = " <- PRESCREEN" if s in executions else " (open already)" if s.get("_already_open") else ""
             logger.info("  #%d %s %s composite=%.4f%s", i + 1, side.upper(), coin, composite, marker)
 
         if executions:
@@ -576,7 +472,7 @@ class DecisionEngine:
         else:
             reason = "no candidates" if not scored else \
                      "below threshold" if not [s for s in scored if s.get("_composite_score", 0) >= self.min_decision_score] else \
-                     "no slots" if available_slots == 0 else "unknown"
+                     "no slots" if available_slots == 0 else "open already, or enough on that side"
             logger.info("-> NO TRADE this cycle (%s)", reason)
 
     def get_stats(self) -> Dict:
@@ -591,7 +487,3 @@ class DecisionEngine:
                              max(self.stats["total_decisions"], 1)),
             "recent_decisions": list(self._decision_history)[-10:],
         }
-
-    def get_decision_history(self, limit: int = 20) -> List[Dict]:
-        """Return recent decision history for dashboard."""
-        return list(self._decision_history)[-limit:]

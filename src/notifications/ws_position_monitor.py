@@ -201,6 +201,13 @@ class PositionMonitor:
             "feed_missed_changes": self._missed,
         }
 
+    def looks(self) -> Dict[str, Dict]:
+        """The last look at every followed wallet: when it was, and what the wallet held."""
+        with self._lock:
+            return {address: {"at": wallet.looked_ms / 1000, "positions": wallet.positions or {},
+                              "exits_only": bool(wallet.trader.get("exits_only"))}
+                    for address, wallet in self._wallets.items()}
+
     # --- looking at positions ---------------------------------------------------------------
 
     def _look_loop(self) -> None:

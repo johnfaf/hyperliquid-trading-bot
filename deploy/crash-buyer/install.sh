@@ -30,6 +30,7 @@ password_login() {
 main() {
     local version=main name=hyperliquid-crash-buyer flag="" money="on paper money" account=bot.crash_buyer.sqlite3
     local paper=/var/lib/hyperliquid-crash-buyer test=/var/lib/hyperliquid-crash-buyer-test real=/var/lib/hyperliquid-crash-buyer-real
+    local shown=/var/lib/hyperliquid-crash-status   # Read by the main bot's dashboard.  Holds results, never a key
     local guide=https://github.com/johnfaf/hyperliquid-trading-bot/blob/main/docs/crash-buyer.md
     local state work commit image started looked argument box alarm other shared locked=""
     for argument in "$@"; do
@@ -65,8 +66,10 @@ main() {
     docker build -q -t "$image" -f "$work/source/deploy/crash-buyer/Dockerfile" "$work/source" >/dev/null
 
     install -d -m 0700 -o 10001 -g 10001 "$state"
+    install -d -m 0755 -o 10001 -g 10001 "$shown"
     box=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m --cpus 0.5 --pids-limit 64
-        --tmpfs /tmp --mount "type=bind,src=$state,dst=/data")
+        --tmpfs /tmp --mount "type=bind,src=$state,dst=/data"
+        --mount "type=bind,src=$shown,dst=/status" -e CRASH_BUYER_STATUS_DIR=/status)
     if [[ "$flag" == --real-orders ]]; then   # The other two show whether real money may be used.  It can only read them
         install -d -m 0700 -o 10001 -g 10001 "$paper" "$test"
         box+=(--mount "type=bind,src=$paper,dst=/paper,readonly" -e CRASH_BUYER_PAPER_FILE=/paper/bot.crash_buyer.sqlite3

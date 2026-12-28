@@ -1,102 +1,82 @@
-"""EV gate tests."""
-from __future__ import annotations
-
-from dataclasses import dataclass
+"""The check that a trade's costs fit what it can win and lose."""
+from types import SimpleNamespace
 
 import pytest
 
 import config
-from src.signals.ev_gate import compute_expected_value, evaluate_signal_ev
+from src.data import database as db
+from src.signals.decision_firewall import DecisionFirewall
+from src.signals.ev_gate import check_costs
+from src.signals.signal_schema import RiskParams, SignalSide, SignalSource, TradeSignal
 
 
-@dataclass
-class _FakeRisk:
-    stop_loss_pct: float = 0.01   # 1% raw price stop
-    take_profit_pct: float = 0.03  # 3% raw price target
-    risk_basis: str = "price"
-
-    def resolve_roe_stop_loss_pct(self, leverage):
-        return self.stop_loss_pct * max(leverage, 1.0)
-
-    def resolve_roe_take_profit_pct(self, leverage):
-        return self.take_profit_pct * max(leverage, 1.0)
-
-
-class _FakeSide:
-    def __init__(self, v): self.value = v
-
-
-def _signal(*, confidence=0.55, leverage=2.0, side="long", live=False, ctx=None):
-    s = type("Sig", (), {})()
-    s.coin = "BTC"
-    s.side = _FakeSide(side)
-    s.confidence = confidence
-    s.leverage = leverage
-    s.risk = _FakeRisk()
-    s.context = ctx if ctx is not None else {"live_mirror": live}
-    return s
+def _signal(stop=0.02, target=0.05, leverage=3.0, coin="BTC", side=SignalSide.LONG, **kwargs):
+    risk = RiskParams(stop_loss_pct=stop, take_profit_pct=target, risk_basis="price", enforce_reward_to_risk=False)
+    return TradeSignal(coin=coin, side=side, confidence=0.5, source=SignalSource.STRATEGY, reason="test",
+                       strategy_type="trend_following", leverage=leverage, entry_price=100.0, risk=risk, **kwargs)
 
 
 @pytest.fixture(autouse=True)
-def _enable(monkeypatch):
-    monkeypatch.setattr(config, "EV_GATE_ENABLED", True, raising=False)
-    monkeypatch.setattr(config, "EV_GATE_MIN_BPS", 10.0, raising=False)
-    monkeypatch.setattr(config, "EV_GATE_MIN_COST_RATIO", 1.5, raising=False)
-    monkeypatch.setattr(config, "EV_GATE_LIVE_SIGMA_MULT", 2.0, raising=False)
+def limit(monkeypatch):
+    monkeypatch.setattr(config, "EV_GATE_ENABLED", True)
+    monkeypatch.setattr(config, "EV_GATE_MAX_COST_SHARE", 0.10)
 
 
-def test_gate_disabled_passes(monkeypatch):
-    monkeypatch.setattr(config, "EV_GATE_ENABLED", False, raising=False)
-    ok, reason, _ = evaluate_signal_ev(_signal())
-    assert ok and reason == "gate_disabled"
+def test_the_numbers_say_how_often_an_idea_must_win():
+    ok, why, numbers = check_costs(_signal(), {"total_bps": 21.0})
+    assert ok and why == ""
+    # 2% down or 5% up: by chance the target comes first in 2 of 7 cases; 0.21% of costs ask for three points more.
+    assert numbers["by_chance"] == pytest.approx(2 / 7, abs=1e-4)
+    assert numbers["must_win"] == pytest.approx(2 / 7 + 0.03, abs=1e-4)
+    assert (numbers["cost_bps"], numbers["stop_bps"], numbers["target_bps"]) == (21.0, 200.0, 500.0)
 
 
-def test_strong_edge_passes():
-    # 60% win prob, 6R win / 2R loss, low costs -> clearly positive EV
-    sig = _signal(confidence=0.60, leverage=2.0)
-    ok, reason, br = evaluate_signal_ev(
-        sig, costs={"total_bps": 20.0},
-    )
-    assert ok, f"expected pass, got: {reason} {br}"
-    assert br["ev_bps"] > 0
-
-
-def test_weak_edge_rejected():
-    # 45% win prob, symmetric 2R/2R, costs 30bps -> negative EV
-    sig = _signal(confidence=0.45, leverage=1.0)
-    ok, reason, br = evaluate_signal_ev(
-        sig, costs={"total_bps": 30.0},
-    )
-    assert not ok, f"expected reject, got: {reason} {br}"
-    assert "ev_below_threshold" in reason
-
-
-def test_live_lcb_can_block_at_modest_mean():
-    """Live trades require LCB > 0; a borderline-positive EV should fail
-    when the variance is large enough."""
-    # bucket_n=1 makes sigma_per_trade fully apply; with low p_win and
-    # high payoff spread, the live LCB easily goes negative.
-    sig = _signal(confidence=0.52, leverage=2.0, live=True)
-    ok, reason, br = evaluate_signal_ev(
-        sig, costs={"total_bps": 5.0}, bucket_n=1.0,
-    )
-    # Should reject live even though mean EV > threshold, because
-    # mean - 2*sigma <= 0 at small bucket_n.
+def test_a_trade_that_mostly_pays_costs_is_refused():
+    ok, why, _ = check_costs(_signal(), {"total_bps": 71.0})
     assert not ok
-    assert "live" in reason.lower() or "lcb" in reason.lower()
+    assert why == "Costs too high: 0.71% for a stop at 2.00% and a target at 5.00%, so 39% must win instead of 29%"
+    assert check_costs(_signal(), {"total_bps": 69.0})[0]
 
 
-def test_live_lcb_passes_with_large_bucket():
-    """Same signal, large bucket_n -> sigma collapses, live passes."""
-    sig = _signal(confidence=0.58, leverage=2.0, live=True)
-    ok, reason, br = evaluate_signal_ev(
-        sig, costs={"total_bps": 5.0}, bucket_n=400.0,
-    )
-    assert ok, f"expected pass with n=400, got: {reason} {br}"
+@pytest.mark.parametrize("confidence", [0.1, 0.34, 0.9])
+def test_neither_confidence_nor_a_low_win_rate_plays_a_part(confidence):
+    """With these stops and targets a third of the trades wins.  The old gate took that for a reason to refuse."""
+    signal = _signal()
+    signal.confidence = confidence
+    assert check_costs(signal, {"total_bps": 19.0})[0]
 
 
-def test_compute_ev_returns_breakdown():
-    br = compute_expected_value(_signal(), costs={"total_bps": 25.0})
-    for key in ("ev_bps", "sigma_bps", "p_win", "avg_win_bps", "avg_loss_bps", "cost_bps"):
-        assert key in br
-    assert br["cost_bps"] == 25.0
+@pytest.mark.parametrize("leverage", [1.0, 3.0, 10.0])
+def test_leverage_changes_nothing(leverage):
+    """Costs, stop and target are all moves of the price; leverage makes each of them larger alike."""
+    signal = _signal(leverage=leverage)
+    signal.risk = RiskParams(stop_loss_pct=0.02 * leverage, take_profit_pct=0.05 * leverage, risk_basis="roe",
+                             enforce_reward_to_risk=False)
+    _, _, numbers = check_costs(signal, {"total_bps": 21.0})
+    assert numbers["must_win"] == pytest.approx(2 / 7 + 0.03, abs=1e-4)
+
+
+def test_no_check_when_switched_off_or_without_a_stop(monkeypatch):
+    assert check_costs(SimpleNamespace(leverage=1, risk=RiskParams(stop_loss_pct=0.0)), {"total_bps": 900.0}) == (True, "", {})
+    monkeypatch.setattr(config, "EV_GATE_ENABLED", False)
+    assert check_costs(_signal(), {"total_bps": 900.0}) == (True, "", {})
+
+
+def _market(monkeypatch, bid=99.9, ask=100.1, funding=0.0):
+    monkeypatch.setattr("src.data.hyperliquid_client.get_asset_contexts",
+                        lambda: {"BTC": {"impactPxs": [str(bid), str(ask)], "funding": funding}})
+
+
+def test_the_firewall_refuses_a_coin_with_a_wide_spread(monkeypatch):
+    db.init_db()
+    monkeypatch.setattr(config, "DATA_READINESS_GATE_ENABLED", False)
+    firewall = DecisionFirewall({"min_confidence": 0.0, "event_risk_enabled": False})
+    _market(monkeypatch)
+    signal = _signal()
+    assert firewall.validate(signal, regime_data={}, open_positions=[], account_balance=10_000)[0] is True
+    assert signal.context["ev_breakdown"]["cost_bps"] == pytest.approx(29.0)      # fees 9, spread twice 10
+
+    _market(monkeypatch, bid=99.0, ask=101.0)
+    ok, why = firewall.validate(_signal(), regime_data={}, open_positions=[], account_balance=10_000)
+    assert not ok and why.startswith("Costs too high: 2.09%")
+    assert firewall.get_stats()["rejected_costs"] == 1

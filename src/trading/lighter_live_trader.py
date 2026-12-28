@@ -237,12 +237,6 @@ class LighterLiveTrader:
     def _to_int_amount(self, value: float, decimals: int) -> int:
         return int(round(float(value) * (10 ** int(decimals))))
 
-    def _from_int_amount(self, value: Any, decimals: int) -> float:
-        try:
-            return float(value) / (10 ** int(decimals))
-        except Exception:
-            return 0.0
-
     def get_account_value(self) -> Optional[float]:
         snapshot = self._account_snapshot()
         for key in ("account_value", "accountValue", "collateral", "total_collateral"):

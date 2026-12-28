@@ -8,7 +8,7 @@ import pytest
 
 from scripts import daily_paper_report as report
 from scripts import run_paper_pilot as pilot
-from src.trading.paper_trader import PaperTrader
+from src.trading.paper_risk import slippage_cost
 
 
 B = 100000 * pilot.HOUR
@@ -80,7 +80,7 @@ def test_fresh_cross_opens_once_and_caps_notional(monkeypatch):
 
 @pytest.mark.parametrize(("side", "filled"), [("long", 98), ("short", 102)])
 def test_exit_slippage_is_adverse_in_the_correct_direction(side, filled):
-    assert PaperTrader._slippage_cost(side, 100, filled, 2, 1, is_entry=False) == 4
+    assert slippage_cost(side, 100, filled, 2, 1, is_entry=False) == 4
 
 
 def test_report_costs_drawdown_and_tainted_and_other_day_filters(tmp_path):

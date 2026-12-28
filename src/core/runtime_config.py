@@ -23,49 +23,8 @@ logger = logging.getLogger(__name__)
 RUNTIME_OVERRIDE_SPECS: Dict[str, Dict[str, Any]] = {
     "FIREWALL_MIN_CONFIDENCE": {"type": "float", "min": 0.0, "max": 1.0},
     "FIREWALL_MAX_SIGNALS_PER_SOURCE_PER_DAY": {"type": "int", "min": 0, "max": 100_000},
-    "SHORT_HARDENING_ENABLED": {"type": "bool"},
-    "SHORT_HARDENING_LOOKBACK_TRADES": {"type": "int", "min": 10, "max": 5_000},
-    "SHORT_HARDENING_MIN_CLOSED_TRADES": {"type": "int", "min": 1, "max": 1_000},
-    "SHORT_HARDENING_DEGRADE_WIN_RATE": {"type": "float", "min": 0.0, "max": 1.0},
-    "SHORT_HARDENING_BLOCK_WIN_RATE": {"type": "float", "min": 0.0, "max": 1.0},
-    "SHORT_HARDENING_BLOCK_NET_PNL": {
-        "type": "float",
-        "min": -1_000_000.0,
-        "max": 1_000_000.0,
-    },
-    "SHORT_HARDENING_CONFIDENCE_MULTIPLIER": {"type": "float", "min": 0.0, "max": 1.0},
-    "SHORT_HARDENING_SIZE_MULTIPLIER": {"type": "float", "min": 0.0, "max": 1.0},
-    "SHORT_HARDENING_BLOCK_OVERRIDE_ENABLED": {"type": "bool"},
-    "SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE": {"type": "float", "min": 0.0, "max": 1.0},
-    "SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE": {"type": "float", "min": 0.0, "max": 1.0},
-    "SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER": {"type": "float", "min": 0.0, "max": 1.0},
-    "SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED": {"type": "bool"},
-    "SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM": {"type": "float", "min": 0.0, "max": 1.0},
-    "SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER": {
-        "type": "float",
-        "min": 0.0,
-        "max": 1.0,
-    },
-    "SHORT_HARDENING_SOURCE_GUARD_ENABLED": {"type": "bool"},
-    "SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES": {"type": "int", "min": 1, "max": 1_000},
-    "SHORT_HARDENING_SOURCE_BLOCK_NET_PNL": {
-        "type": "float",
-        "min": -1_000_000.0,
-        "max": 1_000_000.0,
-    },
-    "SHORT_HARDENING_COIN_GUARD_ENABLED": {"type": "bool"},
-    "SHORT_HARDENING_COIN_MIN_CLOSED_TRADES": {"type": "int", "min": 1, "max": 1_000},
-    "SHORT_HARDENING_COIN_BLOCK_NET_PNL": {
-        "type": "float",
-        "min": -1_000_000.0,
-        "max": 1_000_000.0,
-    },
     "FIREWALL_MARKET_SIDE_GUARD_ENABLED": {"type": "bool"},
     "FIREWALL_MARKET_SIDE_GUARD_MIN_CONFIDENCE": {"type": "float", "min": 0.0, "max": 1.0},
-    "BTC_MARKET_LEADER_GUARD_ENABLED": {"type": "bool"},
-    "BTC_MARKET_LEADER_MIN_CONFIDENCE": {"type": "float", "min": 0.0, "max": 1.0},
-    "BTC_MARKET_LEADER_MIN_MOMENTUM": {"type": "float", "min": 0.0, "max": 1.0},
-    "BTC_MARKET_LEADER_MIN_VOLUME_RATIO": {"type": "float", "min": 0.0, "max": 100.0},
     "EVENT_RISK_ENABLED": {"type": "bool"},
 }
 
@@ -122,9 +81,6 @@ class RuntimeConfigManager:
         else:
             logger.info("Runtime config overrides cleared; reverted to base values")
         return True
-
-    def current_overrides(self) -> Dict[str, Any]:
-        return dict(self._last_applied_overrides)
 
     def _load_overrides(self) -> Dict[str, Any]:
         if not self.path or not os.path.exists(self.path):

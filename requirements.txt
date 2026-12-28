@@ -1,22 +1,18 @@
 # ─── Production Core ──────────────────────────────────────────
-# These are REQUIRED for the bot to start.  The boot-time dependency
-# validator will refuse to launch if any of these are missing.
+# The bot does not start while a package named in this file is missing (src/core/boot.py).
 python-dotenv>=1.0.0
 requests>=2.32.0
-pandas>=2.1.4,<3.0
 numpy>=1.26.4,<3.0
-pyarrow>=24.0.0,<25.0
 websocket-client>=1.7.0,<2.0
 eth_account>=0.10.0,<1.0
 msgpack>=1.2.3
 boto3>=1.34.0
 psycopg[binary]>=3.1.0
 psycopg_pool>=3.1.0
+tzdata>=2026.2    # US time for the calendar and the stock parts; Windows and small images have no list of time zones
 
 # ─── Dashboard ────────────────────────────────────────────────
-# v1 dashboard uses stdlib http.server. v2 dashboard (src/ui/v2)
-# is a FastAPI app with HTMX/Jinja templates and WebSocket live
-# updates. Both coexist; v2 is opt-in via DASHBOARD_V2_ENABLED.
+# src/ui/v2: FastAPI with Jinja templates, a script of its own and a WebSocket.
 fastapi>=0.110.0
 uvicorn[standard]>=0.27.0
 jinja2>=3.1.0
@@ -32,36 +28,7 @@ starlette>=1.3.1
 anyio>=4.14.2
 certifi>=2026.10.18
 urllib3>=2.8.0
-filelock>=4.3.0
-fsspec>=2026.6.0
-
-# ─── XGBoost Regime Forecaster ────────────────────────────────
-# ML-powered regime prediction (walk-forward trained on bot history).
-# Use xgboost-cpu (the official CPU-only build) instead of plain
-# xgboost.  Plain xgboost wheels on Linux bundle NVIDIA NCCL
-# (nvidia-nccl-cu12) for multi-GPU training — both 2.x and 3.x lines.
-# xgboost-cpu exposes the same `import xgboost` API with no NVIDIA
-# deps, keeping the image small per the CPU-only build intent.
-xgboost-cpu>=2.0.0
-scikit-learn>=1.3.0
 
 # ─── Claude API LLM Filter ────────────────────────────────────
 # Semantic trade reasoning via Claude (falls back to rules if no API key)
 anthropic>=0.39.0
-
-# ─── LSTM Alpha Agent + RL Position Sizer ─────────────────────
-# PyTorch for LSTM direction forecaster and DQN sizer
-# (graceful fallback to rule-based/Kelly if not installed).
-# CPU-only build keeps the image small (~200MB vs ~2GB for CUDA).
-#
-# Why the explicit +cpu pin instead of `torch>=2.1.0`?
-# pip-compile picks the highest version available across all indices,
-# and the default PyPI torch (e.g. 2.12.0) is "higher" than any +cpu
-# variant on PyTorch's CPU index — so `--extra-index-url` alone gets
-# overridden.  Pin to a known CPU wheel to force the resolver's hand.
-# Upgrade by editing this version + re-running the regen workflow.
---extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.6.0+cpu
-
-# ─── Optional extras (see requirements-optional.txt) ──────────
-# Install separately:  pip install -r requirements-optional.txt

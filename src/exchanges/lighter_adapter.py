@@ -36,7 +36,6 @@ from enum import Enum
 from .base_adapter import (
     BaseExchangeAdapter,
     NormalizedTrader,
-    NormalizedFill,
     NormalizedPosition,
     NormalizedMarketData,
 )
@@ -318,36 +317,6 @@ class LighterAdapter(BaseExchangeAdapter):
                           f"keys={list(data.keys()) if isinstance(data, dict) else 'list'}, "
                           f"sample_market_keys={sample_keys}")
 
-    def _resolve_account_index(self, address: str) -> Optional[int]:
-        """
-        Resolve an ETH address to a Lighter account_index.
-        Some Lighter endpoints need account_index, not the raw address.
-        """
-        if address in self._account_index_cache:
-            return self._account_index_cache[address]
-
-        # Try /account endpoint with l1_address
-        data = self._get("/account", params={"by": "l1_address", "value": address}, quiet=True)
-        if data and isinstance(data, dict):
-            idx = data.get("account_index", data.get("accountIndex"))
-            if idx is not None:
-                self._account_index_cache[address] = int(idx)
-                return int(idx)
-
-        # Try /accountsByL1Address
-        data = self._get("/accountsByL1Address", params={"l1_address": address}, quiet=True)
-        if data:
-            accounts = data if isinstance(data, list) else data.get("accounts", [])
-            if accounts and isinstance(accounts, list) and len(accounts) > 0:
-                acct = accounts[0]
-                idx = acct.get("account_index", acct.get("accountIndex"))
-                if idx is not None:
-                    self._account_index_cache[address] = int(idx)
-                    return int(idx)
-
-        self._account_index_cache[address] = None
-        return None
-
     # ─── Required: Trader Discovery ────────────────────────
 
     def get_top_traders(self, limit: int = 100) -> List[NormalizedTrader]:
@@ -466,67 +435,6 @@ class LighterAdapter(BaseExchangeAdapter):
         return traders
 
     # ─── Required: Fills ───────────────────────────────────
-
-    def get_trader_fills(self, address: str, limit: int = 200) -> List[NormalizedFill]:
-        """Fetch trade history for a specific address."""
-        if self.state == VenueState.DOWN:
-            return []
-
-        self._ensure_markets_loaded()
-
-        # Lighter may need account_index for the trades endpoint
-        account_idx = self._resolve_account_index(address)
-        if account_idx is not None:
-            data = self._get("/trades", params={"account_index": account_idx, "limit": limit})
-        else:
-            # Fallback: try with raw address
-            data = self._get("/trades", params={"account": address, "limit": limit}, quiet=True)
-
-        if not data:
-            return []
-
-        fill_list = data if isinstance(data, list) else (
-            data.get("trades") or data.get("fills") or data.get("data") or []
-        )
-        fills = []
-
-        for f in fill_list[:limit]:
-            market_id = str(f.get("order_book_index",
-                                   f.get("order_book_id",
-                                          f.get("market_id",
-                                                 f.get("orderBookId", "")))))
-            coin = self._symbol_map.get(market_id, "UNKNOWN")
-
-            size = float(f.get("size", 0) or f.get("base_amount", 0) or
-                        f.get("amount", 0) or 0)
-            price = float(f.get("price", 0) or 0)
-            usd_amount = float(f.get("usd_amount", 0) or 0)
-            if not usd_amount and size and price:
-                usd_amount = size * price
-
-            # Determine side
-            side_raw = str(f.get("side", f.get("type", f.get("is_ask", "")))).lower()
-            if side_raw in ("true", "1", "ask", "sell", "short"):
-                side = "sell"
-            else:
-                side = "buy"
-
-            fills.append(NormalizedFill(
-                exchange="lighter",
-                trader_address=address,
-                coin=coin,
-                side=side,
-                size=size,
-                price=price,
-                notional_usd=usd_amount,
-                fee=float(f.get("fee", 0) or 0),
-                realized_pnl=float(f.get("realized_pnl", 0) or f.get("pnl", 0) or 0),
-                timestamp=str(f.get("timestamp", f.get("time", f.get("created_at", "")))),
-                trade_id=str(f.get("trade_id", f.get("id", f.get("trade_index", "")))),
-                is_liquidation="liquidat" in str(f.get("type", "")).lower(),
-            ))
-
-        return fills
 
     # ─── Required: Positions ───────────────────────────────
 
@@ -720,11 +628,6 @@ class LighterAdapter(BaseExchangeAdapter):
         return s
 
     # ─── Optional: Funding Rates ───────────────────────────
-
-    def get_funding_rates(self) -> Dict[str, float]:
-        """Get current funding rates from market details."""
-        market_data = self.get_market_data()
-        return {m.coin: m.funding_rate for m in market_data if m.funding_rate != 0}
 
     # ─── Stats ─────────────────────────────────────────────
 

@@ -9,7 +9,7 @@ It enforces:
   2. Risk limits (per-trade, per-coin, portfolio-wide)
   3. Regime alignment (does the strategy fit current market conditions?)
   4. Conflict detection (no opposing positions on same coin)
-  5. Source accuracy check (has this signal source been reliable?)
+  5. Track record (have the finished trades of this source clearly lost money?)
   6. Cooldown enforcement (no revenge trading)
 
 Flow: Signal Source → TradeSignal → DecisionFirewall → Execution
@@ -21,20 +21,12 @@ from src.core import clock_provider
 from typing import List, Dict, Optional, Tuple
 from collections import defaultdict
 
-from src.analysis.trade_analytics import (
-    evaluate_long_side_policy,
-    evaluate_short_side_policy,
-    evaluate_side_source_policy,
-)
+from src.analysis.regime_detector import REGIME_STRATEGY_MAP, coin_phase, phase_side
+from src.analysis.trade_analytics import may_try_again
+from src.signals.calibration import bucket_regime, compose_calibration_key
+from src.signals.ev_gate import check_costs
 from src.signals.signal_schema import TradeSignal
 from src.data import database as db
-
-# Optional: predictive regime forecaster for dynamic de-risking
-try:
-    from src.signals.predictive_regime_forecaster import PredictiveRegimeForecaster
-    HAS_FORECASTER = True
-except ImportError:
-    HAS_FORECASTER = False
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +52,6 @@ class DecisionFirewall:
         # blocking truly garbage signals.  Raise back to 0.25-0.30 once the
         # strategy DB has 50+ scored strategies with >10 trades each.
         self.min_confidence = cfg.get("min_confidence", 0.15)
-        self.min_source_accuracy = cfg.get("min_source_accuracy", 0.0)  # 0 = no filter
         # Block signals whose source_key resolves to a known-untagged bucket
         # (``unknown``, ``strategy:unknown``, ``strategy:untagged``). These rows
         # dominate the calibration table when upstream signal generators fail
@@ -69,22 +60,9 @@ class DecisionFirewall:
         # gap surfaces as a clear rejection rather than silently shipping
         # uncalibratable trades to live.
         self.block_unknown_sources = bool(cfg.get("block_unknown_sources", True))
-        # When enabled and a calibration tracker is wired in, derive a
-        # per-(source, side, regime) min-confidence floor from observed
-        # ECE/sample-size instead of using only the global ``min_confidence``.
-        # Asymmetric: only raises the floor, never lowers it.
-        self.use_bucketed_thresholds = bool(cfg.get("use_bucketed_thresholds", True))
-        # Cold-start leverage clamp. When a (source|side|regime) bucket
-        # has fewer than ``coldstart_calibration_min_samples`` real
-        # calibration outcomes, the EV gate is running on the assumed
-        # p_win=0.50 prior -- the trade is not proven. Don't let an
-        # unproven bucket run high leverage: it over-concentrates
-        # capital-at-risk AND (because the aggregate-exposure cap is
-        # measured in *leveraged* notional) a single high-leverage
-        # cold-start trade saturates the cap and locks out hours of
-        # diversified signals (observed in the 6h prod scan: one 8x SOL
-        # short → 23 exposure rejections / 6h). Clamp leverage to a
-        # conservative ceiling until the bucket earns it.
+        # Cold-start leverage clamp: until enough trades of a source, side and market phase have finished, no trade of
+        # it runs a high leverage.  One would take up the whole exposure limit, which counts leverage, and lock out
+        # every other idea for hours (one 8x short once refused 23 others within six hours).
         self.coldstart_leverage_clamp_enabled = bool(
             cfg.get("coldstart_leverage_clamp_enabled", True)
         )
@@ -98,112 +76,12 @@ class DecisionFirewall:
             cfg.get("max_signals_per_source_per_day", 0)
         )
         self.agent_scorer = cfg.get("agent_scorer")
-        # Calibration tracker — when wired in, sources whose calibration
-        # has gone off the rails get gated as if they were "warmup" by
-        # the source allocator. Optional; the firewall behaves the same
-        # as before when this is None.
+        # How many trades of a source, side and market phase have finished, for the cold-start clamp. Optional.
         self.calibration = cfg.get("calibration")
         self.event_scanner = cfg.get("event_scanner")
         self.event_risk_enabled = bool(cfg.get("event_risk_enabled", True))
-        self.short_hardening_enabled = bool(cfg.get("short_hardening_enabled", True))
-        self.short_hardening_lookback_trades = max(
-            10, int(cfg.get("short_hardening_lookback_trades", 120))
-        )
-        self.short_hardening_min_closed_trades = max(
-            1, int(cfg.get("short_hardening_min_closed_trades", 12))
-        )
-        self.short_hardening_degrade_win_rate = float(
-            cfg.get("short_hardening_degrade_win_rate", 0.48)
-        )
-        self.short_hardening_block_win_rate = float(
-            cfg.get("short_hardening_block_win_rate", 0.40)
-        )
-        self.short_hardening_block_net_pnl = float(
-            cfg.get("short_hardening_block_net_pnl", -0.5)
-        )
-        self.short_hardening_confidence_multiplier = float(
-            cfg.get("short_hardening_confidence_multiplier", 0.80)
-        )
-        self.short_hardening_size_multiplier = float(
-            cfg.get("short_hardening_size_multiplier", 0.50)
-        )
-        self.short_hardening_block_override_enabled = bool(
-            cfg.get("short_hardening_block_override_enabled", True)
-        )
-        self.short_hardening_block_override_min_confidence = float(
-            cfg.get("short_hardening_block_override_min_confidence", 0.70)
-        )
-        self.short_hardening_block_override_min_regime_confidence = float(
-            cfg.get("short_hardening_block_override_min_regime_confidence", 0.60)
-        )
-        self.short_hardening_block_override_size_multiplier = float(
-            cfg.get("short_hardening_block_override_size_multiplier", 0.35)
-        )
-        self.short_hardening_market_adaptive_override_enabled = bool(
-            cfg.get("short_hardening_market_adaptive_override_enabled", True)
-        )
-        self.short_hardening_market_adaptive_min_momentum = float(
-            cfg.get("short_hardening_market_adaptive_min_momentum", 0.003)
-        )
-        self.short_hardening_market_adaptive_scoped_size_multiplier = min(
-            1.0,
-            max(
-                0.05,
-                float(cfg.get("short_hardening_market_adaptive_scoped_size_multiplier", 0.25)),
-            ),
-        )
-        self.short_hardening_source_guard_enabled = bool(
-            cfg.get("short_hardening_source_guard_enabled", True)
-        )
-        self.short_hardening_source_min_closed_trades = max(
-            1, int(cfg.get("short_hardening_source_min_closed_trades", 3))
-        )
-        self.short_hardening_source_block_net_pnl = float(
-            cfg.get("short_hardening_source_block_net_pnl", -0.25)
-        )
-        self.short_hardening_coin_guard_enabled = bool(
-            cfg.get("short_hardening_coin_guard_enabled", True)
-        )
-        self.short_hardening_coin_min_closed_trades = max(
-            1, int(cfg.get("short_hardening_coin_min_closed_trades", 4))
-        )
-        self.short_hardening_coin_block_net_pnl = float(
-            cfg.get("short_hardening_coin_block_net_pnl", -0.25)
-        )
-        # ── long_hardening: structural mirror of short_hardening ──
-        # Previously only the short side was gated against recent losses, which
-        # combined with naturally long-leaning signal sources (copy traders,
-        # bullish-regime size boost, alpha_arena trend_following bug, etc.)
-        # to push 88-90% of executed trades to the long side. Adding the same
-        # gate against long history breaks that asymmetry — losing longs now
-        # block/degrade new long entries the same way losing shorts do.
-        self.long_hardening_enabled = bool(cfg.get("long_hardening_enabled", True))
-        self.long_hardening_lookback_trades = max(
-            10, int(cfg.get("long_hardening_lookback_trades", 120))
-        )
-        self.long_hardening_min_closed_trades = max(
-            1, int(cfg.get("long_hardening_min_closed_trades", 12))
-        )
-        self.long_hardening_degrade_win_rate = float(
-            cfg.get("long_hardening_degrade_win_rate", 0.48)
-        )
-        self.long_hardening_block_win_rate = float(
-            cfg.get("long_hardening_block_win_rate", 0.40)
-        )
-        self.long_hardening_block_net_pnl = float(
-            cfg.get("long_hardening_block_net_pnl", -0.5)
-        )
-        self.long_hardening_confidence_multiplier = float(
-            cfg.get("long_hardening_confidence_multiplier", 0.80)
-        )
-        self.long_hardening_size_multiplier = float(
-            cfg.get("long_hardening_size_multiplier", 0.50)
-        )
-        # #1 recent-side block deadlock escape. The hardening lookback is
-        # count-based; a blocked side stops trading so the window never
-        # refreshes -> permanent block. After this many continuous hours
-        # blocked, downgrade hard-block -> degraded (reduced-size probe)
-        # so the sample can refresh. 0 disables (legacy permanent block).
+        # A paused source may try one small paper trade after this many hours without a trade (see _on_trial).
+        # 0 = never.
         try:
             import config as _cfg_mod
             _rsb_default = float(
@@ -214,69 +92,18 @@ class DecisionFirewall:
         self.recent_side_block_max_hours = float(
             cfg.get("recent_side_block_max_hours", _rsb_default)
         )
-        self._side_block_since: Dict[str, float] = {}
-        # #2 copy-source-floor synthetic relaxation. DEFAULT OFF: the bulk
-        # of "Source allocator requires 45% confidence for copy_trade" is
-        # the AgentScorer correctly down-weighting UNPROVEN copy sources
-        # (a legitimate control). This optional lever only relaxes the
-        # floor for signals whose confidence was capped by a synthetic /
-        # non-authoritative regime read, and only when an operator opts in.
-        try:
-            import config as _cfg_mod2
-            self.copy_source_floor_synthetic_relax_enabled = bool(
-                cfg.get(
-                    "copy_source_floor_synthetic_relax_enabled",
-                    getattr(_cfg_mod2, "COPY_SOURCE_FLOOR_SYNTHETIC_RELAX_ENABLED", False),
-                )
-            )
-            self.copy_source_floor_synthetic_relax = float(
-                cfg.get(
-                    "copy_source_floor_synthetic_relax",
-                    getattr(_cfg_mod2, "COPY_SOURCE_FLOOR_SYNTHETIC_RELAX", 0.07),
-                )
-            )
-        except Exception:
-            self.copy_source_floor_synthetic_relax_enabled = bool(
-                cfg.get("copy_source_floor_synthetic_relax_enabled", False)
-            )
-            self.copy_source_floor_synthetic_relax = float(
-                cfg.get("copy_source_floor_synthetic_relax", 0.07)
-            )
-        # #1 (default ON): synthetic-capped copy signals are a structural
-        # dead-zone (cap flattens all to 0.50 -> blend pins to a constant
-        # 0.43 < 0.45 floor -> 100% rejected). Exempt them from the source-
-        # confidence floor entirely. Supersedes the #2 relax lever when on.
-        try:
-            import config as _cfg_mod3
-            self.copy_source_floor_synthetic_exempt_enabled = bool(
-                cfg.get(
-                    "copy_source_floor_synthetic_exempt_enabled",
-                    getattr(_cfg_mod3, "COPY_SOURCE_FLOOR_SYNTHETIC_EXEMPT_ENABLED", True),
-                )
-            )
-        except Exception:
-            self.copy_source_floor_synthetic_exempt_enabled = bool(
-                cfg.get("copy_source_floor_synthetic_exempt_enabled", True)
-            )
         self.market_side_guard_enabled = bool(
             cfg.get("market_side_guard_enabled", True)
         )
         self.market_side_guard_min_confidence = float(
             cfg.get("market_side_guard_min_confidence", 0.60)
         )
-        # Market-read inputs (fix: lone regime label vetoing high-conviction
-        # counter-regime entries -- bullish options flow shown, LONG blocked).
+        self._detect_phase = cfg.get("coin_phase")  # asked for the market phase of a coin that regime_data lacks
         self.market_read_uses_options_flow = bool(
             cfg.get("market_read_uses_options_flow", True)
         )
         self.options_flow_read_min_conviction = float(
             cfg.get("options_flow_read_min_conviction", 0.70)
-        )
-        self.options_flow_override_max_regime_conf = float(
-            cfg.get("options_flow_override_max_regime_conf", 0.85)
-        )
-        self.forecaster_synthetic_weight = float(
-            cfg.get("forecaster_synthetic_weight", 0.5)
         )
         # Only enforce strategy-level regime pauses when the regime call itself
         # is confident enough. A 49%-confidence "ranging" call shouldn't pause
@@ -284,12 +111,6 @@ class DecisionFirewall:
         # candidates and just paying infra to do nothing.
         self.regime_pause_min_confidence = float(
             cfg.get("regime_pause_min_confidence", 0.55)
-        )
-        # Tolerance band on confidence-vs-threshold comparisons. A signal at
-        # 0.4499 vs threshold 0.45 should not be rejected by an off-by-one-bp
-        # rounding artefact.
-        self.confidence_threshold_tolerance = max(
-            0.0, float(cfg.get("confidence_threshold_tolerance", 0.005))
         )
         self.canary_mode = bool(cfg.get("canary_mode", False))
         self.canary_max_positions = max(1, int(cfg.get("canary_max_positions", 2)))
@@ -307,37 +128,15 @@ class DecisionFirewall:
         self.entry_location_filter_enabled = bool(
             cfg.get("entry_location_filter_enabled", True)
         )
-        self.entry_max_atr_extension = float(
-            cfg.get("entry_max_atr_extension", 1.8)
-        )
         self.entry_max_price_extension_pct = float(
             cfg.get("entry_max_price_extension_pct", 0.035)
-        )
-        self.side_imbalance_guard_enabled = bool(
-            cfg.get("side_imbalance_guard_enabled", True)
-        )
-        self.side_imbalance_lookback_trades = max(
-            10, int(cfg.get("side_imbalance_lookback_trades", 60))
-        )
-        self.side_imbalance_min_samples = max(
-            5, int(cfg.get("side_imbalance_min_samples", 12))
-        )
-        self.side_imbalance_max_share = min(
-            0.98, max(0.50, float(cfg.get("side_imbalance_max_share", 0.80)))
-        )
-        self.side_imbalance_confidence_bump = max(
-            0.0, float(cfg.get("side_imbalance_confidence_bump", 0.15))
-        )
-        self.side_imbalance_size_multiplier = min(
-            1.0, max(0.05, float(cfg.get("side_imbalance_size_multiplier", 0.50)))
         )
         self.daily_loss_limit_pct = cfg.get("daily_loss_limit_pct", 0.03)
         if self.canary_mode:
             self.max_positions = min(self.max_positions, self.canary_max_positions)
 
         # Portfolio-level aggregate exposure limit
-        # With 2000 traders scanned and golden wallets auto-connected,
-        # we need a hard cap on total notional exposure across ALL positions
+        # A hard cap on total notional exposure across ALL positions
         # Exposure cap: 8% position × 5x leverage = 40% notional per trade.
         # Two concurrent trades = 80%.  60% cap allows 1–2 leveraged positions.
         # Raised from 0.80 → 1.50: for paper trading, the 80% cap combined
@@ -384,13 +183,6 @@ class DecisionFirewall:
             0.0, float(cfg.get("aggregate_exposure_floor_usd", 0.0) or 0.0)
         )
 
-        # Predictive regime forecaster for dynamic de-risking
-        self.enable_predictive_derisk = cfg.get("enable_predictive_derisk", True)
-        self.crash_confidence_threshold = cfg.get("crash_confidence_threshold", 0.4)
-        self.crash_size_multiplier = cfg.get("crash_size_multiplier", 0.20)    # 80% reduction
-        self.crash_exposure_cap = cfg.get("crash_exposure_cap", 0.25)          # 25% vs normal 60%
-        self._normal_exposure_cap = self.max_aggregate_exposure_pct            # Save default for reset
-
         # Funding rate risk: block new longs when funding is deeply negative
         # (means longs pay shorts → holding longs is expensive)
         self.funding_risk_enabled = cfg.get("funding_risk_enabled", True)
@@ -400,16 +192,6 @@ class DecisionFirewall:
         self._funding_cache_ts: float = 0.0
         self._funding_cache_ttl = 120  # 2 minutes
 
-        self._forecaster = cfg.get("forecaster", None)
-        if self._forecaster is None and self.enable_predictive_derisk and HAS_FORECASTER:
-            try:
-                self._forecaster = PredictiveRegimeForecaster()
-                logger.info("DecisionFirewall: predictive de-risking ENABLED")
-            except Exception as e:
-                logger.debug(f"Could not init forecaster: {e}")
-        elif self._forecaster is not None:
-            logger.info("DecisionFirewall: using externally-provided forecaster")
-
         # State tracking (protected by _lock for thread safety)
         self._lock = threading.RLock()
         self._recent_trades: Dict[str, float] = {}  # coin -> last trade timestamp
@@ -417,13 +199,6 @@ class DecisionFirewall:
         self._daily_losses: float = 0.0
         self._daily_reset_date: str = ""
         self._source_signal_counts: Dict[str, int] = defaultdict(int)
-        self._side_policy_cache: Dict[str, object] = {
-            "ts": 0.0,
-            "closed": [],
-            "short": {},
-            "scoped": {},
-        }
-        self._side_policy_cache_ttl_s = 300.0
 
         # Stats
         self.stats = {
@@ -436,24 +211,17 @@ class DecisionFirewall:
             "rejected_conflict": 0,
             "rejected_cooldown": 0,
             "rejected_pyramiding": 0,
-            "rejected_accuracy": 0,
             "rejected_source_cap": 0,
             "rejected_source_policy": 0,
             "rejected_drawdown": 0,
             "rejected_exposure": 0,
             "rejected_funding": 0,
-            "rejected_funding_divergence": 0,
             "rejected_event_risk": 0,
             "rejected_side_policy": 0,
             "rejected_entry_location": 0,
-            "rejected_side_imbalance": 0,
             "rejected_unknown_source": 0,
-            "rejected_bucketed_confidence": 0,
             "rejected_data_readiness": 0,
-            "rejected_ev_gate": 0,
-            # signal #3: confluence gate (min independent confirmations).
-            "rejected_confluence": 0,
-            # ★ AUDIT FIX (2026-05-26): per-coin-side blocklist counter.
+            "rejected_costs": 0,
             "rejected_coin_side_blocklist": 0,
             # LOW-FIX LOW-1: count audit-log write failures so ops can detect
             # when the audit trail is silently broken (DB full, locked, etc.)
@@ -547,11 +315,6 @@ class DecisionFirewall:
                     "FIREWALL_BLOCK_UNKNOWN_SOURCES", self.block_unknown_sources
                 )
             )
-            self.use_bucketed_thresholds = bool(
-                overrides.get(
-                    "FIREWALL_USE_BUCKETED_THRESHOLDS", self.use_bucketed_thresholds
-                )
-            )
             self.coldstart_leverage_clamp_enabled = bool(
                 overrides.get(
                     "COLDSTART_LEVERAGE_CLAMP_ENABLED",
@@ -567,147 +330,6 @@ class DecisionFirewall:
                 overrides.get(
                     "COLDSTART_CALIBRATION_MIN_SAMPLES",
                     self.coldstart_calibration_min_samples,
-                )
-            )
-            self.short_hardening_enabled = bool(
-                overrides.get("SHORT_HARDENING_ENABLED", self.short_hardening_enabled)
-            )
-            self.short_hardening_lookback_trades = max(
-                10,
-                int(
-                    overrides.get(
-                        "SHORT_HARDENING_LOOKBACK_TRADES",
-                        self.short_hardening_lookback_trades,
-                    )
-                ),
-            )
-            self.short_hardening_min_closed_trades = max(
-                1,
-                int(
-                    overrides.get(
-                        "SHORT_HARDENING_MIN_CLOSED_TRADES",
-                        self.short_hardening_min_closed_trades,
-                    )
-                ),
-            )
-            self.short_hardening_degrade_win_rate = float(
-                overrides.get(
-                    "SHORT_HARDENING_DEGRADE_WIN_RATE",
-                    self.short_hardening_degrade_win_rate,
-                )
-            )
-            self.short_hardening_block_win_rate = float(
-                overrides.get(
-                    "SHORT_HARDENING_BLOCK_WIN_RATE",
-                    self.short_hardening_block_win_rate,
-                )
-            )
-            self.short_hardening_block_net_pnl = float(
-                overrides.get(
-                    "SHORT_HARDENING_BLOCK_NET_PNL",
-                    self.short_hardening_block_net_pnl,
-                )
-            )
-            self.short_hardening_confidence_multiplier = float(
-                overrides.get(
-                    "SHORT_HARDENING_CONFIDENCE_MULTIPLIER",
-                    self.short_hardening_confidence_multiplier,
-                )
-            )
-            self.short_hardening_size_multiplier = float(
-                overrides.get(
-                    "SHORT_HARDENING_SIZE_MULTIPLIER",
-                    self.short_hardening_size_multiplier,
-                )
-            )
-            self.short_hardening_block_override_enabled = bool(
-                overrides.get(
-                    "SHORT_HARDENING_BLOCK_OVERRIDE_ENABLED",
-                    self.short_hardening_block_override_enabled,
-                )
-            )
-            self.short_hardening_block_override_min_confidence = float(
-                overrides.get(
-                    "SHORT_HARDENING_BLOCK_OVERRIDE_MIN_CONFIDENCE",
-                    self.short_hardening_block_override_min_confidence,
-                )
-            )
-            self.short_hardening_block_override_min_regime_confidence = float(
-                overrides.get(
-                    "SHORT_HARDENING_BLOCK_OVERRIDE_MIN_REGIME_CONFIDENCE",
-                    self.short_hardening_block_override_min_regime_confidence,
-                )
-            )
-            self.short_hardening_block_override_size_multiplier = float(
-                overrides.get(
-                    "SHORT_HARDENING_BLOCK_OVERRIDE_SIZE_MULTIPLIER",
-                    self.short_hardening_block_override_size_multiplier,
-                )
-            )
-            self.short_hardening_market_adaptive_override_enabled = bool(
-                overrides.get(
-                    "SHORT_HARDENING_MARKET_ADAPTIVE_OVERRIDE_ENABLED",
-                    self.short_hardening_market_adaptive_override_enabled,
-                )
-            )
-            self.short_hardening_market_adaptive_min_momentum = float(
-                overrides.get(
-                    "SHORT_HARDENING_MARKET_ADAPTIVE_MIN_MOMENTUM",
-                    self.short_hardening_market_adaptive_min_momentum,
-                )
-            )
-            self.short_hardening_market_adaptive_scoped_size_multiplier = min(
-                1.0,
-                max(
-                    0.05,
-                    float(
-                        overrides.get(
-                            "SHORT_HARDENING_MARKET_ADAPTIVE_SCOPED_SIZE_MULTIPLIER",
-                            self.short_hardening_market_adaptive_scoped_size_multiplier,
-                        )
-                    ),
-                ),
-            )
-            self.short_hardening_source_guard_enabled = bool(
-                overrides.get(
-                    "SHORT_HARDENING_SOURCE_GUARD_ENABLED",
-                    self.short_hardening_source_guard_enabled,
-                )
-            )
-            self.short_hardening_source_min_closed_trades = max(
-                1,
-                int(
-                    overrides.get(
-                        "SHORT_HARDENING_SOURCE_MIN_CLOSED_TRADES",
-                        self.short_hardening_source_min_closed_trades,
-                    )
-                ),
-            )
-            self.short_hardening_source_block_net_pnl = float(
-                overrides.get(
-                    "SHORT_HARDENING_SOURCE_BLOCK_NET_PNL",
-                    self.short_hardening_source_block_net_pnl,
-                )
-            )
-            self.short_hardening_coin_guard_enabled = bool(
-                overrides.get(
-                    "SHORT_HARDENING_COIN_GUARD_ENABLED",
-                    self.short_hardening_coin_guard_enabled,
-                )
-            )
-            self.short_hardening_coin_min_closed_trades = max(
-                1,
-                int(
-                    overrides.get(
-                        "SHORT_HARDENING_COIN_MIN_CLOSED_TRADES",
-                        self.short_hardening_coin_min_closed_trades,
-                    )
-                ),
-            )
-            self.short_hardening_coin_block_net_pnl = float(
-                overrides.get(
-                    "SHORT_HARDENING_COIN_BLOCK_NET_PNL",
-                    self.short_hardening_coin_block_net_pnl,
                 )
             )
             self.market_side_guard_enabled = bool(
@@ -732,18 +354,6 @@ class DecisionFirewall:
                 overrides.get(
                     "FIREWALL_OPTIONS_FLOW_READ_MIN_CONVICTION",
                     self.options_flow_read_min_conviction,
-                )
-            )
-            self.options_flow_override_max_regime_conf = float(
-                overrides.get(
-                    "FIREWALL_OPTIONS_FLOW_OVERRIDE_MAX_REGIME_CONF",
-                    self.options_flow_override_max_regime_conf,
-                )
-            )
-            self.forecaster_synthetic_weight = float(
-                overrides.get(
-                    "FIREWALL_FORECASTER_SYNTHETIC_WEIGHT",
-                    self.forecaster_synthetic_weight,
                 )
             )
             self.cooldown_seconds = int(
@@ -782,85 +392,20 @@ class DecisionFirewall:
                     self.entry_location_filter_enabled,
                 )
             )
-            self.entry_max_atr_extension = float(
-                overrides.get(
-                    "FIREWALL_ENTRY_MAX_ATR_EXTENSION",
-                    self.entry_max_atr_extension,
-                )
-            )
             self.entry_max_price_extension_pct = float(
                 overrides.get(
                     "FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT",
                     self.entry_max_price_extension_pct,
                 )
             )
-            self.side_imbalance_guard_enabled = bool(
-                overrides.get(
-                    "FIREWALL_SIDE_IMBALANCE_GUARD_ENABLED",
-                    self.side_imbalance_guard_enabled,
-                )
-            )
-            self.side_imbalance_lookback_trades = max(
-                10,
-                int(
-                    overrides.get(
-                        "FIREWALL_SIDE_IMBALANCE_LOOKBACK_TRADES",
-                        self.side_imbalance_lookback_trades,
-                    )
-                ),
-            )
-            self.side_imbalance_min_samples = max(
-                5,
-                int(
-                    overrides.get(
-                        "FIREWALL_SIDE_IMBALANCE_MIN_SAMPLES",
-                        self.side_imbalance_min_samples,
-                    )
-                ),
-            )
-            self.side_imbalance_max_share = min(
-                0.98,
-                max(
-                    0.50,
-                    float(
-                        overrides.get(
-                            "FIREWALL_SIDE_IMBALANCE_MAX_SHARE",
-                            self.side_imbalance_max_share,
-                        )
-                    ),
-                ),
-            )
-            self.side_imbalance_confidence_bump = max(
-                0.0,
-                float(
-                    overrides.get(
-                        "FIREWALL_SIDE_IMBALANCE_CONFIDENCE_BUMP",
-                        self.side_imbalance_confidence_bump,
-                    )
-                ),
-            )
-            self.side_imbalance_size_multiplier = min(
-                1.0,
-                max(
-                    0.05,
-                    float(
-                        overrides.get(
-                            "FIREWALL_SIDE_IMBALANCE_SIZE_MULTIPLIER",
-                            self.side_imbalance_size_multiplier,
-                        )
-                    ),
-                ),
-            )
-            self._side_policy_cache = {"ts": 0.0, "closed": [], "short": {}, "scoped": {}}
 
         logger.info(
             "DecisionFirewall runtime overrides applied: min_confidence=%s, source_cap=%s, "
-            "short_hardening=%s, event_risk=%s, coin_cooldown=%ss, "
+            "event_risk=%s, coin_cooldown=%ss, "
             "same_side_cooldown=%ss, block_losing_averaging=%s, entry_location_filter=%s, "
             "market_side_guard=%s",
             f"{self.min_confidence:.0%}",
             self.max_signals_per_source_per_day,
-            self.short_hardening_enabled,
             self.event_risk_enabled,
             self.cooldown_seconds,
             self.same_side_cooldown_seconds,
@@ -869,162 +414,24 @@ class DecisionFirewall:
             self.market_side_guard_enabled,
         )
 
-    def _get_short_policy_cache(self) -> Dict[str, object]:
-        now = clock_provider.unix_now()
-        cached_ts = float(self._side_policy_cache.get("ts", 0.0) or 0.0)
-        if (
-            self._side_policy_cache.get("short")
-            and (now - cached_ts) < self._side_policy_cache_ttl_s
-        ):
-            return dict(self._side_policy_cache)
+    def _on_trial(self, signal: TradeSignal, source_key: str) -> bool:
+        """Let one paper trade of a paused source pass, once the source has rested.
 
-        try:
-            closed = db.get_paper_trade_history(
-                limit=self.short_hardening_lookback_trades,
-                mode=db._resolve_history_mode_for_runtime(),
-            )
-            policy = evaluate_short_side_policy(
-                closed,
-                min_trades=self.short_hardening_min_closed_trades,
-                degrade_win_rate=self.short_hardening_degrade_win_rate,
-                block_win_rate=self.short_hardening_block_win_rate,
-                block_net_pnl=self.short_hardening_block_net_pnl,
-            )
-        except Exception as exc:
-            logger.debug("Short-side policy lookup failed: %s", exc)
-            closed = []
-            policy = {
-                "status": "policy_error",
-                "reason": str(exc),
-                "metrics": {"count": 0, "win_rate": 0.0, "net_pnl": 0.0},
-            }
-
-        self._side_policy_cache = {
-            "ts": now,
-            "closed": list(closed or []),
-            "short": dict(policy),
-            "scoped": {},
-        }
-        return dict(self._side_policy_cache)
-
-    def _get_short_side_policy(self) -> Dict:
-        if not self.short_hardening_enabled:
-            return {
-                "status": "disabled",
-                "reason": "Short hardening disabled",
-                "metrics": {"count": 0, "win_rate": 0.0, "net_pnl": 0.0},
-            }
-        return dict((self._get_short_policy_cache().get("short") or {}))
-
-    def _get_long_policy_cache(self) -> Dict[str, object]:
-        """Mirror of _get_short_policy_cache that evaluates the long side.
-
-        Cached on the same _side_policy_cache structure under the "long" key
-        so the dual evaluation only re-fetches the trade history once per TTL.
+        A paused source closes no more trades, so it would be judged on the same losses for ever.  The rest is read
+        from the stored trades: neither a restart nor a dry run uses it up, and an open trial stops the next one.
         """
-        now = clock_provider.unix_now()
-        cached_ts = float(self._side_policy_cache.get("ts", 0.0) or 0.0)
-        if (
-            self._side_policy_cache.get("long")
-            and (now - cached_ts) < self._side_policy_cache_ttl_s
-        ):
-            return dict(self._side_policy_cache)
-
+        hours = float(self.recent_side_block_max_hours or 0.0)
         try:
-            closed = db.get_paper_trade_history(
-                limit=self.long_hardening_lookback_trades,
-                mode=db._resolve_history_mode_for_runtime(),
-            )
-            policy = evaluate_long_side_policy(
-                closed,
-                min_trades=self.long_hardening_min_closed_trades,
-                degrade_win_rate=self.long_hardening_degrade_win_rate,
-                block_win_rate=self.long_hardening_block_win_rate,
-                block_net_pnl=self.long_hardening_block_net_pnl,
-            )
+            if not may_try_again(db, hours=hours, source=source_key):
+                return False
         except Exception as exc:
-            logger.debug("Long-side policy lookup failed: %s", exc)
-            closed = []
-            policy = {
-                "status": "policy_error",
-                "reason": str(exc),
-                "metrics": {"count": 0, "win_rate": 0.0, "net_pnl": 0.0},
-            }
-
-        # Update only the long slot (and ``closed`` if we actually re-fetched)
-        # so a same-cycle short-side fetch and long-side fetch share a single
-        # round-trip when both keys land in the same TTL window.
-        prev = dict(self._side_policy_cache)
-        prev["ts"] = now
-        if not prev.get("closed"):
-            prev["closed"] = list(closed or [])
-        prev["long"] = dict(policy)
-        prev.setdefault("short", prev.get("short") or {})
-        prev.setdefault("scoped", prev.get("scoped") or {})
-        self._side_policy_cache = prev
-        return dict(self._side_policy_cache)
-
-    def _get_long_side_policy(self) -> Dict:
-        if not self.long_hardening_enabled:
-            return {
-                "status": "disabled",
-                "reason": "Long hardening disabled",
-                "metrics": {"count": 0, "win_rate": 0.0, "net_pnl": 0.0},
-            }
-        return dict((self._get_long_policy_cache().get("long") or {}))
-
-    def _get_scoped_short_policies(self, signal: TradeSignal) -> List[Dict]:
-        if not self.short_hardening_enabled:
-            return []
-
-        cache = self._get_short_policy_cache()
-        closed = list(cache.get("closed") or [])
-        scoped_cache = dict(cache.get("scoped") or {})
-        policies: List[Dict] = []
-        source_key = self._source_key(signal)
-        coin = str(getattr(signal, "coin", "") or "").strip().upper()
-
-        def _lookup(scope_key: str, **kwargs) -> Dict:
-            if scope_key in scoped_cache:
-                return dict(scoped_cache[scope_key])
-            policy = evaluate_side_source_policy(
-                closed,
-                side="short",
-                degrade_win_rate=self.short_hardening_degrade_win_rate,
-                block_win_rate=self.short_hardening_block_win_rate,
-                **kwargs,
-            )
-            scoped_cache[scope_key] = dict(policy)
-            self._side_policy_cache["scoped"] = scoped_cache
-            return dict(policy)
-
-        if self.short_hardening_source_guard_enabled and source_key:
-            try:
-                policies.append(
-                    _lookup(
-                        f"source:{source_key}",
-                        source_key=source_key,
-                        min_trades=self.short_hardening_source_min_closed_trades,
-                        block_net_pnl=self.short_hardening_source_block_net_pnl,
-                    )
-                )
-            except Exception as exc:
-                logger.debug("Scoped short source policy lookup failed for %s: %s", source_key, exc)
-
-        if self.short_hardening_coin_guard_enabled and coin:
-            try:
-                policies.append(
-                    _lookup(
-                        f"coin:{coin}",
-                        coin=coin,
-                        min_trades=self.short_hardening_coin_min_closed_trades,
-                        block_net_pnl=self.short_hardening_coin_block_net_pnl,
-                    )
-                )
-            except Exception as exc:
-                logger.debug("Scoped short coin policy lookup failed for %s: %s", coin, exc)
-
-        return policies
+            logger.warning("Could not look up earlier trades for a trial: %s", exc)
+            return False
+        if isinstance(getattr(signal, "context", None), dict):
+            signal.context["trial"] = f"{source_key} is paused"
+        logger.info("Trial of %s %s at a reduced size after %.0f h without such a trade",
+                    source_key, signal.coin, hours)
+        return True
 
     def _current_market_side_alignment(
         self,
@@ -1032,532 +439,56 @@ class DecisionFirewall:
         side: str,
         regime_data: Optional[Dict] = None,
     ) -> Dict:
-        """Return whether the requested side agrees with the current market read."""
-        side = str(side or "").strip().lower()
-        regime_payload = regime_data if isinstance(regime_data, dict) else {}
-        context = getattr(signal, "context", {}) if isinstance(getattr(signal, "context", {}), dict) else {}
-        coin = str(getattr(signal, "coin", "") or "").strip().upper()
+        """Which way the coin itself trends now, and whether that agrees with this side.
 
-        bearish_regimes = {
-            "bear",
-            "bearish",
-            "downtrend",
-            "trend_down",
-            "trending_down",
-            "crash",
-            "panic",
-            "risk_off",
-        }
-        bullish_regimes = {
-            "bull",
-            "bullish",
-            "uptrend",
-            "trend_up",
-            "trending_up",
-            "risk_on",
-        }
+        Only the coin's own trend counts.  Refusing shorts in every coin while Bitcoin, or most coins, trended up
+        refused entries that did no worse than the others (docs/entry-rules.md).
+        """
+        phase, sure = coin_phase(signal.coin, regime_data, self._detect_phase)
+        read = {"aligned": False, "direction": phase_side(phase), "source": f"coin:{signal.coin}", "regime": phase,
+                "confidence": sure, "reason": f"{signal.coin} is {phase or 'unknown'} ({sure:.0%} sure)"}
+        if read["direction"] == side and sure >= self.market_side_guard_min_confidence:
+            return {**read, "aligned": True}
 
-        def _float(value: object, default: float = 0.0) -> float:
-            try:
-                out = float(value)
-                return out if out == out else default
-            except (TypeError, ValueError):
-                return default
+        # What options traders pay is independent evidence, so a clear lean may satisfy this check for its own signal.
+        source = getattr(signal, "source", None)
+        if (self.market_read_uses_options_flow
+                and str(getattr(source, "value", source) or "").strip().lower() == "options_flow"
+                and signal.confidence >= self.options_flow_read_min_conviction):
+            return {**read, "aligned": True, "direction": side, "source": "options_flow", "confidence": signal.confidence,
+                    "reason": f"options traders clearly lean {side} ({signal.confidence:.0%})"}
+        return read
 
-        def _item_to_dict(value: object) -> Dict:
-            if isinstance(value, dict):
-                return dict(value)
-            to_dict = getattr(value, "to_dict", None)
-            if callable(to_dict):
-                try:
-                    return dict(to_dict() or {})
-                except Exception:
-                    return {}
-            return {}
+    def _below_average(self, signal: TradeSignal) -> float:
+        """How far the price is below the average of the last 20 hours: 0.05 is 5% below.  0 when that is not known."""
+        average = self._float_or_none((self._signal_context(signal).get("features") or {}).get("average_price"))
+        price = self._signal_reference_price(signal)
+        return max(0.0, 1 - price / average) if average and price else 0.0
 
-        candidates: List[Dict] = []
-        per_coin = regime_payload.get("per_coin", {})
-        if isinstance(per_coin, dict) and coin:
-            coin_payload = _item_to_dict(per_coin.get(coin))
-            if coin_payload:
-                candidates.append(
-                    {
-                        "source": f"coin:{coin}",
-                        "regime": str(coin_payload.get("regime", "") or "").strip().lower(),
-                        "confidence": _float(
-                            coin_payload.get("confidence", coin_payload.get("regime_confidence")),
-                            0.0,
-                        ),
-                        "momentum": _float(coin_payload.get("momentum"), 0.0),
-                        "trend_direction": _float(coin_payload.get("trend_direction"), 0.0),
-                    }
-                )
-
-        candidates.append(
-            {
-                "source": "overall",
-                "regime": str(
-                    regime_payload.get("overall_regime", "") or regime_payload.get("regime", "") or ""
-                ).strip().lower(),
-                "confidence": _float(
-                    regime_payload.get("overall_confidence", regime_payload.get("regime_confidence")),
-                    0.0,
-                ),
-                "momentum": _float(regime_payload.get("momentum"), 0.0),
-                "trend_direction": _float(regime_payload.get("trend_direction"), 0.0),
-            }
-        )
-
-        override = regime_payload.get("global_momentum_override")
-        if isinstance(override, dict):
-            direction = str(override.get("direction", "") or "").strip().lower()
-            if direction in {"up", "down"}:
-                candidates.append(
-                    {
-                        "source": "global_momentum",
-                        "regime": "trending_down" if direction == "down" else "trending_up",
-                        "confidence": max(
-                            self.short_hardening_block_override_min_regime_confidence,
-                            0.65,
-                        ),
-                        "momentum": -self.short_hardening_market_adaptive_min_momentum
-                        if direction == "down"
-                        else self.short_hardening_market_adaptive_min_momentum,
-                        "trend_direction": -1.0 if direction == "down" else 1.0,
-                    }
-                )
-
-        forecaster_regime = str(regime_payload.get("forecaster_regime", "") or "").strip().lower()
-        forecaster_conf = _float(regime_payload.get("forecaster_confidence"), 0.0)
-        forecaster_synthetic = bool(regime_payload.get("forecaster_synthetic_warm_start", False))
-        if forecaster_regime:
-            # A synthetic warm-start forecaster is no longer discarded
-            # outright (that silently removed fresh bullish/bearish
-            # evidence and let a lone regime label veto it).  It now
-            # contributes at a reduced weight so it can help *align* a
-            # counter-regime entry but is not strong enough, alone, to
-            # *block* the opposite side past the guard threshold.
-            if forecaster_synthetic:
-                fc_source = "forecaster_synthetic"
-                fc_conf = forecaster_conf * self.forecaster_synthetic_weight
-            else:
-                fc_source = "forecaster"
-                fc_conf = forecaster_conf
-            candidates.append(
-                {
-                    "source": fc_source,
-                    "regime": forecaster_regime,
-                    "confidence": fc_conf,
-                    "momentum": 0.0,
-                    "trend_direction": 0.0,
-                }
-            )
-
-        context_regime = str(context.get("regime", "") or context.get("overall_regime", "") or "").strip().lower()
-        if context_regime:
-            candidates.append(
-                {
-                    "source": "signal_context",
-                    "regime": context_regime,
-                    "confidence": _float(
-                        context.get("regime_confidence", context.get("overall_confidence")),
-                        0.0,
-                    ),
-                    "momentum": _float(context.get("momentum"), 0.0),
-                    "trend_direction": _float(context.get("trend_direction"), 0.0),
-                }
-            )
-
-        # Options-flow conviction is independent market evidence the guard
-        # otherwise ignored entirely.  A strong fresh net-flow print should
-        # be allowed to satisfy the "current market read" instead of being
-        # silently vetoed by a lone regime label (the bullish-LONG-blocked
-        # bug).  The injected candidate carries the signal's own conviction
-        # side; it is gated by a conviction floor and a hard crash/panic
-        # carve-out so one print can never buy into a confirmed crash.
-        if self.market_read_uses_options_flow:
-            sig_source = getattr(signal, "source", None)
-            sig_source = (
-                sig_source.value if hasattr(sig_source, "value")
-                else str(sig_source or "")
-            ).strip().lower()
-            if sig_source == "options_flow":
-                of_conf = _float(getattr(signal, "confidence", 0.0), 0.0)
-                if of_conf >= self.options_flow_read_min_conviction:
-                    opposite = "short" if side == "long" else "long"
-                    crash_block = False
-                    if opposite == "short":
-                        # Never let one bullish print override a confirmed
-                        # crash/panic.  (A crash regime can't endanger a
-                        # short, so the carve-out is long-only by design.)
-                        for c in candidates:
-                            c_reg = str(c.get("regime", "") or "").strip().lower()
-                            c_cf = _float(c.get("confidence"), 0.0)
-                            if c_reg in {"crash", "panic"} and (
-                                c_cf >= self.options_flow_override_max_regime_conf
-                            ):
-                                crash_block = True
-                                break
-                    if not crash_block:
-                        candidates.append(
-                            {
-                                "source": "options_flow",
-                                "regime": (
-                                    "trending_up" if side == "long"
-                                    else "trending_down"
-                                ),
-                                "confidence": of_conf,
-                                "momentum": 0.0,
-                                "trend_direction": 0.0,
-                            }
-                        )
-
-        min_conf = self.short_hardening_block_override_min_regime_confidence
-        min_momentum = abs(self.short_hardening_market_adaptive_min_momentum)
-        best = {
-            "aligned": False,
-            "direction": "unknown",
-            "source": "",
-            "regime": "",
-            "confidence": 0.0,
-            "momentum": 0.0,
-            "reason": "no current market alignment found",
-        }
-
-        for candidate in candidates:
-            regime = str(candidate.get("regime", "") or "").strip().lower()
-            confidence = _float(candidate.get("confidence"), 0.0)
-            momentum = _float(candidate.get("momentum"), 0.0)
-            trend_direction = _float(candidate.get("trend_direction"), 0.0)
-            direction = "unknown"
-            if regime in bearish_regimes or momentum <= -min_momentum or trend_direction < -min_momentum:
-                direction = "short"
-            elif regime in bullish_regimes or momentum >= min_momentum or trend_direction > min_momentum:
-                direction = "long"
-
-            aligned = direction == side and confidence >= min_conf
-            if aligned:
-                return {
-                    "aligned": True,
-                    "direction": direction,
-                    "source": candidate.get("source", ""),
-                    "regime": regime or direction,
-                    "confidence": confidence,
-                    "momentum": momentum,
-                    "reason": (
-                        f"{candidate.get('source', 'market')} confirms {direction} "
-                        f"(regime={regime or 'momentum'}, confidence={confidence:.0%})"
-                    ),
-                }
-            if confidence > float(best.get("confidence", 0.0) or 0.0):
-                best = {
-                    "aligned": False,
-                    "direction": direction,
-                    "source": candidate.get("source", ""),
-                    "regime": regime,
-                    "confidence": confidence,
-                    "momentum": momentum,
-                    "reason": (
-                        f"best current read is {direction or 'unknown'} from "
-                        f"{candidate.get('source', 'market')} "
-                        f"(regime={regime or 'unknown'}, confidence={confidence:.0%})"
-                    ),
-                }
-
-        return best
-
-    def _short_block_override(
-        self,
-        signal: TradeSignal,
-        blocking_policies: List[Dict],
-        regime_data: Optional[Dict] = None,
-    ) -> Tuple[bool, str, Dict]:
-        """Allow strong regime-aligned shorts through a global-only block."""
-        if not self.short_hardening_block_override_enabled:
-            return False, "short block override disabled", {}
-
-        scoped_block = next(
-            (
-                policy for policy in blocking_policies
-                if policy.get("scope")
-                or policy.get("coin")
-                or str(policy.get("source", "") or "").strip().lower() not in {"", "all"}
-            ),
-            None,
-        )
-
-        try:
-            confidence = float(getattr(signal, "confidence", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            confidence = 0.0
-        if confidence < self.short_hardening_block_override_min_confidence:
-            return (
-                False,
-                f"short confidence {confidence:.0%} below override threshold "
-                f"{self.short_hardening_block_override_min_confidence:.0%}",
-                {},
-            )
-
-        alignment = self._current_market_side_alignment(
-            signal,
-            "short",
-            regime_data=regime_data,
-        )
-        if not alignment.get("aligned"):
-            if scoped_block:
-                return False, scoped_block.get("reason", "Scoped short-side policy is blocked"), {}
-            return False, f"short block override requires current bearish alignment: {alignment.get('reason')}", {}
-
-        if scoped_block and not self.short_hardening_market_adaptive_override_enabled:
-            return False, scoped_block.get("reason", "Scoped short-side policy is blocked"), {}
-
-        size_multiplier = self.short_hardening_block_override_size_multiplier
-        if scoped_block:
-            size_multiplier = min(
-                size_multiplier,
-                self.short_hardening_market_adaptive_scoped_size_multiplier,
-            )
-
-        meta = {
-            "status": "override",
-            "regime": alignment.get("regime", ""),
-            "regime_confidence": alignment.get("confidence", 0.0),
-            "confidence": confidence,
-            "size_multiplier": size_multiplier,
-            "scope": "scoped" if scoped_block else "global",
-            "market_alignment": dict(alignment),
-            "reason": (
-                "Short-side history block overridden by current bearish market alignment"
-                if scoped_block
-                else "Global short-side block overridden by current bearish market alignment"
-            ),
-        }
-        return True, meta["reason"], meta
+    def _after_steep_fall(self, signal: TradeSignal) -> bool:
+        """Far enough below its average that the price rather recovers: no shorts, and longs even against the trend."""
+        return self._below_average(signal) > self.entry_max_price_extension_pct
 
     def _apply_market_side_guard(
         self,
         signal: TradeSignal,
-        side: str,
         regime_data: Optional[Dict] = None,
     ) -> Tuple[bool, str]:
-        """Block entries that fight a strong current market-side read."""
+        """Refuse entries against a clear trend of the coin itself, except longs after a steep fall."""
         if not self.market_side_guard_enabled:
             return True, ""
 
-        side = str(side or "").strip().lower()
-        if side not in {"long", "short"}:
-            return True, ""
-
+        side = str(getattr(signal.side, "value", signal.side) or "").strip().lower()
         alignment = self._current_market_side_alignment(signal, side, regime_data=regime_data)
         if isinstance(getattr(signal, "context", None), dict):
             signal.context["market_side_alignment"] = dict(alignment)
 
-        if alignment.get("aligned"):
+        opposite = {"long": "short", "short": "long"}.get(side)
+        if (alignment["aligned"] or not opposite or alignment["direction"] != opposite
+                or alignment["confidence"] < self.market_side_guard_min_confidence
+                or (side == "long" and self._after_steep_fall(signal))):
             return True, ""
-
-        market_side = str(alignment.get("direction", "") or "").strip().lower()
-        try:
-            market_conf = float(alignment.get("confidence", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            market_conf = 0.0
-
-        opposite = "short" if side == "long" else "long"
-        if market_side == opposite and market_conf >= self.market_side_guard_min_confidence:
-            return (
-                False,
-                f"Current market read blocks {side}: {alignment.get('reason')}",
-            )
-        return True, ""
-
-    def _recent_side_block_escape(self, side: str, status: str) -> str:
-        """#1 deadlock escape for the recent-side hardening block.
-
-        The hardening lookback is count-based (last N closed trades). A
-        blocked side stops trading, so its window never refreshes and the
-        block is permanent (observed: 0 trades in 6h, "Recent longs are
-        underperforming x35"). After a side has been *continuously*
-        blocked ``recent_side_block_max_hours``, downgrade the hard block
-        to ``degraded`` (a reduced-size probe via the existing degrade
-        path) so the sample can refresh and the gate re-evaluates on
-        fresh data. The timer resets on each escape -> roughly one
-        reduced probe per cooldown, never an unbounded re-open. 0 hours
-        disables the escape (legacy permanent block).
-        """
-        max_h = float(self.recent_side_block_max_hours or 0.0)
-        if max_h <= 0.0:
-            return status
-        now = clock_provider.unix_now()
-        if status != "blocked":
-            self._side_block_since[side] = 0.0
-            return status
-        since = float(self._side_block_since.get(side, 0.0) or 0.0)
-        if since <= 0.0:
-            self._side_block_since[side] = now
-            return status
-        blocked_h = (now - since) / 3600.0
-        if blocked_h >= max_h:
-            self._side_block_since[side] = now  # ~one probe per cooldown
-            logger.warning(
-                "Recent-%s-block escape: continuously blocked %.1fh >= "
-                "%.1fh cap -> downgrading hard-block to degraded "
-                "(reduced-size probe to refresh the count-based lookback "
-                "and break the self-reinforcing deadlock)",
-                side, blocked_h, max_h,
-            )
-            return "degraded"
-        return status
-
-    def _apply_long_hardening(self, signal: TradeSignal) -> Tuple[bool, str]:
-        """Mirror of the short_hardening core gate against the long side.
-
-        Same block / degrade thresholds as the short side. We don't (yet)
-        replicate the short_hardening_block_override / market_adaptive /
-        scoped source+coin variants here — the core gate alone closes the
-        single biggest asymmetry that produces 88-90% long executions.
-        Operators can re-enable longs entirely via LONG_HARDENING_ENABLED=
-        false if they have an outside reason to allow losing longs.
-        """
-        if not self.long_hardening_enabled:
-            return True, ""
-
-        policy = self._get_long_side_policy()
-        status = str(policy.get("status", "") or "").strip().lower()
-        status = self._recent_side_block_escape("long", status)
-
-        if status == "blocked":
-            if isinstance(getattr(signal, "context", None), dict):
-                signal.context["long_side_policy"] = {
-                    "status": status,
-                    "reason": policy.get("reason"),
-                    "metrics": policy.get("metrics", {}),
-                }
-            return False, policy.get("reason", "Long-side guardrail blocked the signal")
-
-        if status == "degraded":
-            original_confidence = float(signal.confidence)
-            signal.confidence *= self.long_hardening_confidence_multiplier
-            signal.position_pct *= self.long_hardening_size_multiplier
-            if signal.size > 0:
-                signal.size *= self.long_hardening_size_multiplier
-            if isinstance(getattr(signal, "context", None), dict):
-                signal.context["long_side_policy"] = {
-                    "status": status,
-                    "reason": policy.get("reason"),
-                    "metrics": policy.get("metrics", {}),
-                }
-            logger.warning(
-                "Long hardening de-risked %s: confidence %.0f%% -> %.0f%%, "
-                "size *= %.2f (%s)",
-                signal.coin,
-                original_confidence * 100,
-                signal.confidence * 100,
-                self.long_hardening_size_multiplier,
-                policy.get("reason", "recent long underperformance"),
-            )
-
-        return True, ""
-
-    def _apply_side_policy(
-        self,
-        signal: TradeSignal,
-        regime_data: Optional[Dict] = None,
-    ) -> Tuple[bool, str]:
-        side_val = signal.side.value if hasattr(signal.side, "value") else str(signal.side)
-        side_val = str(side_val or "").strip().lower()
-
-        market_ok, market_reason = self._apply_market_side_guard(
-            signal,
-            side_val,
-            regime_data=regime_data,
-        )
-        if not market_ok:
-            return False, market_reason
-
-        if side_val == "long":
-            return self._apply_long_hardening(signal)
-
-        if side_val != "short":
-            return True, ""
-
-        policies = [self._get_short_side_policy(), *self._get_scoped_short_policies(signal)]
-        blocking_policies = [
-            policy for policy in policies
-            if str(policy.get("status", "")).lower() == "blocked"
-        ]
-        if blocking_policies:
-            override_allowed, override_reason, override_meta = self._short_block_override(
-                signal,
-                blocking_policies,
-                regime_data=regime_data,
-            )
-            if not override_allowed:
-                blocking = blocking_policies[0]
-                return False, blocking.get("reason", "Short-side guardrail blocked the signal")
-
-            original_confidence = float(signal.confidence)
-            size_multiplier = float(
-                override_meta.get(
-                    "size_multiplier",
-                    self.short_hardening_block_override_size_multiplier,
-                )
-                or self.short_hardening_block_override_size_multiplier
-            )
-            signal.confidence *= self.short_hardening_confidence_multiplier
-            signal.position_pct *= size_multiplier
-            if signal.size > 0:
-                signal.size *= size_multiplier
-            if isinstance(getattr(signal, "context", None), dict):
-                signal.context["short_side_policies"] = [
-                    {
-                        "status": p.get("status"),
-                        "reason": p.get("reason"),
-                        "metrics": p.get("metrics", {}),
-                        "scope": p.get("scope", "global_short"),
-                    }
-                    for p in policies
-                ]
-                signal.context["short_side_policy_override"] = dict(override_meta)
-            logger.warning(
-                "Short hardening override allowed %s: confidence %.0f%% -> %.0f%%, "
-                "size *= %.2f (%s)",
-                signal.coin,
-                original_confidence * 100,
-                signal.confidence * 100,
-                size_multiplier,
-                override_reason,
-            )
-            return True, ""
-
-        degraded_policies = [
-            policy for policy in policies
-            if str(policy.get("status", "")).lower() == "degraded"
-        ]
-        if degraded_policies:
-            policy = degraded_policies[0]
-            original_confidence = float(signal.confidence)
-            signal.confidence *= self.short_hardening_confidence_multiplier
-            signal.position_pct *= self.short_hardening_size_multiplier
-            if signal.size > 0:
-                signal.size *= self.short_hardening_size_multiplier
-            if isinstance(getattr(signal, "context", None), dict):
-                signal.context["short_side_policies"] = [
-                    {
-                        "status": p.get("status"),
-                        "reason": p.get("reason"),
-                        "metrics": p.get("metrics", {}),
-                        "scope": p.get("scope", "global_short"),
-                    }
-                    for p in policies
-                ]
-            logger.warning(
-                "Short hardening de-risked %s: confidence %.0f%% -> %.0f%%, size *= %.2f (%s)",
-                signal.coin,
-                original_confidence * 100,
-                signal.confidence * 100,
-                self.short_hardening_size_multiplier,
-                policy.get("reason", "recent short underperformance"),
-            )
-        return True, ""
+        return False, f"Current market read blocks {side}: {alignment['reason']}"
 
     @staticmethod
     def _float_or_none(value: object) -> Optional[float]:
@@ -1673,237 +604,54 @@ class DecisionFirewall:
             )
         return True, ""
 
-    @staticmethod
-    def _normalize_side(side: object) -> str:
-        value = str(side or "").strip().lower()
-        if value in {"buy", "b", "long"}:
-            return "long"
-        if value in {"sell", "s", "a", "ask", "short"}:
-            return "short"
-        return value
+    def _apply_entry_location_filter(self, signal: TradeSignal) -> Tuple[bool, str]:
+        """No short far below the average of the last 20 hours: after such a fall prices rather recover.
 
-    def _apply_side_imbalance_guard(
-        self,
-        signal: TradeSignal,
-        side_value: str,
-        positions: List[Dict],
-    ) -> Tuple[bool, str]:
-        """Avoid runaway same-side books without forcing junk countertrades.
-
-        If the recent paper book is already overwhelmingly one-sided, new
-        same-side entries must clear a higher confidence bar. Strong signals
-        can still pass, but they get size-derisked so the bot does not keep
-        compounding a long-only or short-only tape.
+        Longs far above that average did better than other longs, so nothing stops them (docs/entry-rules.md).
         """
-        if not self.side_imbalance_guard_enabled:
+        side = signal.side.value if hasattr(signal.side, "value") else str(signal.side)
+        if not self.entry_location_filter_enabled or side.strip().lower() != "short":
             return True, ""
-
-        side_value = self._normalize_side(side_value)
-        if side_value not in {"long", "short"}:
+        if not self._after_steep_fall(signal):
             return True, ""
-
-        sides: List[str] = []
-        for pos in positions or []:
-            side = self._normalize_side(pos.get("side"))
-            if side in {"long", "short"}:
-                sides.append(side)
-        try:
-            recent = db.get_paper_trade_history(
-                limit=self.side_imbalance_lookback_trades,
-                mode=db._resolve_history_mode_for_runtime(),
-            )
-        except Exception as exc:
-            logger.debug("Side imbalance history lookup failed: %s", exc)
-            recent = []
-        for trade in recent or []:
-            side = self._normalize_side(trade.get("side"))
-            if side in {"long", "short"}:
-                sides.append(side)
-
-        total = len(sides)
-        if total < self.side_imbalance_min_samples:
-            return True, ""
-        same = sides.count(side_value)
-        share = same / total if total else 0.0
-        if share < self.side_imbalance_max_share:
-            return True, ""
-
-        required_confidence = min(
-            0.95,
-            float(self.min_confidence or 0.0) + self.side_imbalance_confidence_bump,
-        )
-        if float(getattr(signal, "confidence", 0.0) or 0.0) < required_confidence:
-            return (
-                False,
-                f"Side imbalance guard: {same}/{total} recent/open trades are {side_value}; "
-                f"requires {required_confidence:.0%} confidence for another {side_value} "
-                f"(got {signal.confidence:.0%})",
-            )
-
-        if self.side_imbalance_size_multiplier < 1.0:
-            signal.position_pct *= self.side_imbalance_size_multiplier
-            if signal.size > 0:
-                signal.size *= self.side_imbalance_size_multiplier
-            logger.info(
-                "Side imbalance derisked %s %s: share=%.0f%% size*=%.2f",
-                signal.coin,
-                side_value,
-                share * 100,
-                self.side_imbalance_size_multiplier,
-            )
-        return True, ""
-
-    def _apply_entry_location_filter(
-        self,
-        signal: TradeSignal,
-        regime_data: Optional[Dict] = None,
-    ) -> Tuple[bool, str]:
-        if not self.entry_location_filter_enabled:
-            return True, ""
-
-        side_value = (
-            signal.side.value if hasattr(signal.side, "value") else str(signal.side)
-        ).strip().lower()
-        ctx = self._signal_context(signal)
-        features = ctx.get("features", {})
-        if not isinstance(features, dict):
-            features = {}
-        coin_regime = {}
-        if regime_data and isinstance(regime_data.get("per_coin"), dict):
-            coin_regime = dict(regime_data.get("per_coin", {}).get(signal.coin, {}) or {})
-
-        atr_pct = (
-            self._float_or_none(ctx.get("atr_pct"))
-            or self._float_or_none(features.get("atr_pct"))
-            or self._float_or_none(coin_regime.get("atr_pct"))
-            or self._float_or_none(ctx.get("volatility"))
-            or 0.0
-        )
-        threshold = max(
-            float(self.entry_max_price_extension_pct or 0.0),
-            float(atr_pct or 0.0) * float(self.entry_max_atr_extension or 0.0),
-        )
-        if threshold <= 0:
-            return True, ""
-
-        distances = []
-        for key in (
-            "distance_from_vwap_pct",
-            "vwap_distance_pct",
-            "distance_from_ma_pct",
-            "ma_distance_pct",
-            "ema_distance_pct",
-            "price_extension_pct",
-        ):
-            value = self._float_or_none(ctx.get(key))
-            if value is None:
-                value = self._float_or_none(features.get(key))
-            if value is not None:
-                distances.append((key, value))
-
-        current_price = self._signal_reference_price(signal)
-        if current_price and current_price > 0:
-            for key in ("vwap", "moving_average", "ma", "ema", "sma"):
-                anchor = self._float_or_none(ctx.get(key))
-                if anchor is None:
-                    anchor = self._float_or_none(features.get(key))
-                if anchor and anchor > 0:
-                    distances.append((f"price_vs_{key}", (current_price - anchor) / anchor))
-                    break
-
-        zscore = self._float_or_none(ctx.get("zscore"))
-        if zscore is None:
-            zscore = self._float_or_none(features.get("zscore"))
-        if zscore is not None:
-            z_limit = max(1.0, float(self.entry_max_atr_extension or 0.0))
-            if side_value == "long" and zscore > z_limit:
-                return False, f"Entry too extended for long: zscore={zscore:.2f} > {z_limit:.2f}"
-            if side_value == "short" and zscore < -z_limit:
-                return False, f"Entry too extended for short: zscore={zscore:.2f} < -{z_limit:.2f}"
-
-        for key, distance in distances:
-            if side_value == "long" and distance > threshold:
-                return (
-                    False,
-                    f"Entry too extended for long: {key}={distance:.2%} "
-                    f"> {threshold:.2%}",
-                )
-            if side_value == "short" and distance < -threshold:
-                return (
-                    False,
-                    f"Entry too extended for short: {key}={distance:.2%} "
-                    f"< -{threshold:.2%}",
-                )
-
-        return True, ""
+        return False, f"Entry too extended for short: {self._below_average(signal):.1%} below the 20-hour average"
 
     def _apply_event_risk(self, signal: TradeSignal, dry_run: bool = False) -> Tuple[bool, str]:
         if not self.event_risk_enabled or not self.event_scanner:
             return True, ""
 
-        try:
-            risk = self.event_scanner.get_risk_state(signal.coin)
-        except Exception as exc:
-            logger.debug("Event risk lookup failed for %s: %s", signal.coin, exc)
-            return True, ""
+        risk = self.event_scanner.get_risk_state()
+        reasons = "; ".join(risk["reasons"])
+        if risk["block_new_entries"]:
+            return False, f"Event risk: {reasons}"
 
-        reasons = "; ".join(risk.get("reasons", []) or [])
-        if risk.get("block_new_entries"):
-            return False, reasons or f"Event risk blocks new {signal.coin} entries"
-
-        if risk.get("degrade"):
-            conf_mult = float(risk.get("confidence_multiplier", 1.0) or 1.0)
-            size_mult = float(risk.get("size_multiplier", 1.0) or 1.0)
-            original_confidence = float(signal.confidence)
-            signal.confidence *= conf_mult
-            if size_mult < 1.0:
-                signal.position_pct *= size_mult
-                if signal.size > 0:
-                    signal.size *= size_mult
-            logger.warning(
-                "Event risk de-risking %s: confidence %.0f%% -> %.0f%%, size *= %.2f (%s)",
-                signal.coin,
-                original_confidence * 100,
-                signal.confidence * 100,
-                size_mult,
-                reasons or "scheduled event window",
-            )
+        size_mult = risk["size_multiplier"]
+        if size_mult < 1.0:
+            signal.position_pct *= size_mult
+            if signal.size > 0:
+                signal.size *= size_mult
+            logger.warning("Event risk: %s gets %.0f%% of its size (%s)", signal.coin, size_mult * 100, reasons)
         return True, ""
 
-    def _apply_source_policy(
-        self,
-        signal: TradeSignal,
-        source_key: str,
-        dry_run: bool = False,
-        regime_data: Optional[Dict] = None,
-    ) -> Tuple[bool, str, Dict]:
-        # Calibration-quality gate. A source above the auto-quarantine
-        # ECE bar is treated as paused for live entries — its outcomes
-        # still flow into the calibrator (paper continues), so it can
-        # rejoin once the calibration recovers.
-        if self.calibration is not None:
-            try:
-                side_bucket = (signal.side or "").lower() if hasattr(signal, "side") else None
-                regime_bucket = None
-                if isinstance(getattr(signal, "regime", None), str):
-                    from src.signals.calibration import bucket_regime
-                    regime_bucket = bucket_regime(signal.regime)
-                if self.calibration.is_quarantined(
-                    source_key, side=side_bucket, regime=regime_bucket
-                ):
-                    return False, (
-                        f"Calibration quarantine for {source_key} "
-                        f"(side={side_bucket or 'any'}, regime={regime_bucket or 'any'}): "
-                        "ECE above auto-quarantine threshold"
-                    ), {
-                        "source_key": source_key,
-                        "status": "calibration_quarantine",
-                        "max_signals_per_day": 0,
-                        "size_multiplier": 0.0,
-                    }
-            except Exception as exc:
-                logger.debug("Calibration quarantine check failed for %s: %s", source_key, exc)
+    def _clamp_new_leverage(self, signal: TradeSignal, source_key: str, regime_data: Optional[Dict]) -> None:
+        """No high leverage before enough trades of this source, side and market phase have finished."""
+        if not self.coldstart_leverage_clamp_enabled or signal.leverage <= self.coldstart_max_leverage:
+            return
+        phase = bucket_regime(str((regime_data or {}).get("overall_regime") or signal.regime or ""))
+        side = getattr(signal.side, "value", signal.side)
+        finished = self.calibration.get_sample_size(compose_calibration_key(source_key, side, phase)) if self.calibration else 0
+        if finished >= self.coldstart_calibration_min_samples:
+            return
+        signal.context["coldstart_leverage_clamped"] = {
+            "from": signal.leverage, "to": self.coldstart_max_leverage,
+            "bucket_n": finished, "min_samples": self.coldstart_calibration_min_samples,
+        }
+        logger.info("Leverage of %s %s [%s|%s] %.1fx -> %.1fx: %.0f of %d trades finished", signal.coin, side, source_key,
+                    phase, signal.leverage, self.coldstart_max_leverage, finished, self.coldstart_calibration_min_samples)
+        signal.leverage = self.coldstart_max_leverage
 
+    def _apply_source_policy(self, signal: TradeSignal, source_key: str) -> Tuple[bool, str, Dict]:
+        """What the finished trades of the source allow: full size, a smaller one, or a pause."""
         if not self.agent_scorer:
             return True, "", {
                 "source_key": source_key,
@@ -1924,91 +672,22 @@ class DecisionFirewall:
         if not isinstance(policy, dict):
             return False, f"Invalid source policy for {source_key}", {"status": "policy_error"}
         status = str(policy.get("status", "unknown") or "unknown")
-        if policy.get("blocked"):
-            return False, f"Source allocator paused {source_key} ({status})", policy
+        if policy.get("blocked") and not self._on_trial(signal, source_key):
+            return False, (f"Source allocator paused {source_key}: its last {int(policy.get('completed_trades') or 0)} "
+                           f"trades returned {float(policy.get('avg_return') or 0):+.2%} each on average"), policy
 
         try:
-            min_conf = float(policy.get("min_confidence", 0.0))
             size_mult = float(policy.get("size_multiplier", 1.0))
-            if not math.isfinite(min_conf) or not 0 <= min_conf <= 1 or not math.isfinite(size_mult) or not 0 < size_mult <= 1:
+            if not math.isfinite(size_mult) or not 0 < size_mult <= 1:
                 raise ValueError("invalid source policy bounds")
         except (ValueError, TypeError):
             return False, f"Invalid or zero allocation for {source_key}", policy
-        # #1/#2 synthetic-capped copy handling. copy_trader's synthetic-
-        # regime cap flattens EVERY copy signal's confidence to one value,
-        # which then blends to a constant ~0.43 sitting deterministically
-        # under the 0.45 source floor -> 100% of copy rejected while the
-        # forecaster is synthetic (a structural dead-zone, NOT the
-        # AgentScorer grading merit -- merit was erased upstream). Detect
-        # it authoritatively from regime_data.forecaster_synthetic_warm_
-        # start (always passed on the copy validate path); fall back to
-        # the signal-context marker. (The prior #2 lever gated only on
-        # signal.context, which signal_from_copy_trade never sets -> it
-        # was dead in production; regime_data detection fixes that too.)
-        _is_copy = str(source_key or "").strip().lower().startswith("copy_trade")
-        _synthetic_capped = False
-        if _is_copy and min_conf > 0.0:
-            _rp = regime_data if isinstance(regime_data, dict) else {}
-            if bool(_rp.get("forecaster_synthetic_warm_start")):
-                _synthetic_capped = True
-            else:
-                _ctx = getattr(signal, "context", None)
-                if (
-                    isinstance(_ctx, dict)
-                    and str(_ctx.get("regime_data_quality") or "").strip().lower()
-                    == "synthetic_warm_start"
-                ):
-                    _synthetic_capped = True
-        _floor_exempt = False
-        if _synthetic_capped:
-            if self.copy_source_floor_synthetic_exempt_enabled:
-                # #1 (default ON): the floor cannot meaningfully assess a
-                # signal whose merit the synthetic cap already erased ->
-                # skip it. All other source-policy checks still apply.
-                _floor_exempt = True
-                logger.debug(
-                    "Source-floor exempt: synthetic-capped copy %s "
-                    "(conf=%.0f%%, floor=%.0f%%) -- floor bypassed",
-                    source_key, signal.confidence * 100.0, min_conf * 100.0,
-                )
-            elif self.copy_source_floor_synthetic_relax_enabled:
-                # #2 fallback when exemption disabled: relax, don't skip.
-                min_conf = max(0.0, min_conf - float(self.copy_source_floor_synthetic_relax))
-        if (not _floor_exempt) and signal.confidence + self.confidence_threshold_tolerance < min_conf:
-            # Surface confidence_inputs (if any) so operators can diagnose a
-            # stuck-rejection pattern without having to grep the source code.
-            # Copy-trader signals carry these via signal.context.confidence_inputs.
-            ctx = getattr(signal, "context", None) or {}
-            ci = ctx.get("confidence_inputs") if isinstance(ctx, dict) else None
-            extra = ""
-            if isinstance(ci, dict) and ci:
-                stype = ci.get("signal_type", "?")
-                wr = ci.get("win_rate")
-                tc = ci.get("trade_count")
-                if wr is not None:
-                    try:
-                        wr_text = f"{float(wr):.2%}"
-                    except (TypeError, ValueError):
-                        wr_text = str(wr)
-                    extra = f" [signal_type={stype}, trader_win_rate={wr_text}, trades={tc}]"
-            return (
-                False,
-                f"Source allocator requires {min_conf:.0%} confidence for {source_key} "
-                f"(got {signal.confidence:.0%}){extra}",
-                policy,
-            )
 
         if size_mult < 1.0:
             signal.position_pct *= size_mult
             if signal.size > 0:
                 signal.size *= size_mult
-            logger.info(
-                "Source allocator de-risked %s: size *= %.2f (status=%s, weight=%.2f)",
-                source_key,
-                size_mult,
-                status,
-                float(policy.get("dynamic_weight", 0.0) or 0.0),
-            )
+            logger.info("Source allocator: %s gets %.0f%% of its size (%s)", source_key, size_mult * 100, status)
 
         return True, "", policy
 
@@ -2143,6 +822,19 @@ class DecisionFirewall:
                 require_live_balance=require_live_balance,
             )
 
+    def _release(self, signal: TradeSignal) -> None:
+        with self._lock:
+            held = signal.__dict__.pop("_approval", None)
+            if held is None:
+                return
+            coin, side, at, coin_before, side_before, source_key = held
+            if self._recent_trades.get(coin) == at:
+                self._recent_trades[coin] = coin_before
+            if self._recent_side_trades.get((coin, side)) == at:
+                self._recent_side_trades[(coin, side)] = side_before
+            if source_key and self._source_signal_counts.get(source_key, 0) > 0:
+                self._source_signal_counts[source_key] -= 1
+
     def _validate_locked(self, signal: TradeSignal, regime_data: Optional[Dict] = None,
                          open_positions: Optional[List[Dict]] = None,
                          ignore_position_limit: bool = False,
@@ -2154,6 +846,8 @@ class DecisionFirewall:
         # (execution, fill verification, SL/TP placement) includes it.
         if hasattr(signal, "activate_trace"):
             signal.activate_trace()
+        if isinstance(getattr(signal, "context", None), dict):
+            signal.context.pop("trial", None)  # left by an earlier check of this signal; this one decides anew
 
         if not dry_run:
             self._journal_record(
@@ -2205,45 +899,6 @@ class DecisionFirewall:
                     )
                 except Exception:
                     self.stats["audit_log_failures"] += 1
-                # A7: emit Prometheus counter so rejection rate is visible
-                # in real time, not just in the next forensic audit.
-                try:
-                    from src.notifications.metrics import signal_rejection_total
-                    source_str = (
-                        signal.source.value if hasattr(getattr(signal, "source", None), "value")
-                        else str(getattr(signal, "source", "unknown"))
-                    )
-                    signal_rejection_total.labels(
-                        stage=reason_key,
-                        reason=reason_msg[:80],   # bound label cardinality
-                        source=source_str,
-                    ).inc()
-                except Exception:
-                    pass
-
-            # ★ Shadow mode: sample a fraction of rejected signals into
-            # a side table so calibration can rebuild on synthetic-but-
-            # clean outcomes.  Default OFF
-            # (FIREWALL_SHADOW_MODE_FRACTION=0).  Fail-open by design --
-            # if shadow recording errors, it must not block the
-            # firewall's hot path.
-            if not dry_run:
-                try:
-                    from src.signals.firewall_shadow import record_shadow_signal
-                    _regime_str = None
-                    if isinstance(regime_data, dict):
-                        _regime_str = str(
-                            regime_data.get("overall_regime")
-                            or regime_data.get("regime")
-                            or ""
-                        ) or None
-                    record_shadow_signal(
-                        signal,
-                        rejection_reason=reason_msg,
-                        regime=_regime_str,
-                    )
-                except Exception:
-                    pass
 
             return False, reason_msg
 
@@ -2251,29 +906,7 @@ class DecisionFirewall:
         if not signal.validate():
             return _reject("rejected_schema", f"Invalid signal schema: {signal.coin} {signal.side.value}")
 
-        # 1b. Confluence gate (signal #3, default OFF): a non-copy entry must
-        # have >= N independent confirmations (options flow / multi-exchange
-        # volume / regime / cross-venue). Lone low-quality signals don't trade;
-        # copy_trade is exempt (the proven edge). No-op when the threshold is 0.
-        try:
-            import config as _cfg
-            _min_conf = int(getattr(_cfg, "FIREWALL_CONFLUENCE_MIN_CONFIRMATIONS", 0) or 0)
-            if _min_conf > 0:
-                from src.signals.confluence import confluence_ok
-                _ok, _why = confluence_ok(signal, _min_conf, regime_data=regime_data)
-                if not _ok:
-                    return _reject("rejected_confluence", _why)
-        except Exception:
-            pass
-
-        # 1a. ★ AUDIT FIX (2026-05-26): per-coin-side blocklist for
-        # empirically lost-on combinations.  Production wallet history
-        # 2026-04-05 -> 2026-05-26 showed HYPE long was 0/6 wins,
-        # -$2.89 net -- a hard-to-shake pattern that the source
-        # allocator's per-source tracking can't catch when the same
-        # coin/side comes through multiple source keys.  Blocklist is
-        # comma-separated COIN:SIDE pairs from
-        # ``PER_COIN_SIDE_BLOCKLIST`` env (default ``HYPE:long``).
+        # 1a. Coins the owner does not want on one side (PER_COIN_SIDE_BLOCKLIST, empty by default).
         try:
             import config as _bl_cfg
             raw_blocklist = str(
@@ -2315,36 +948,15 @@ class DecisionFirewall:
         except Exception as exc:
             logger.debug("Data-readiness check failed (fail-open): %s", exc)
 
-        predictive_regime = None
-        if self._forecaster and self.enable_predictive_derisk:
-            try:
-                predictive_regime = self._forecaster.predict_regime(signal.coin)
-            except Exception as e:
-                logger.debug(f"Forecaster check failed: {e}")
-
-        if predictive_regime and predictive_regime.get("partial_signal"):
-            original_confidence = float(signal.confidence)
-            signal.confidence = original_confidence * 0.5
-            logger.warning(
-                "Partial predictive inputs for %s (%s) - halving confidence %.0f%% -> %.0f%%",
-                signal.coin,
-                ", ".join(predictive_regime.get("partial_inputs", [])) or "unknown",
-                original_confidence * 100,
-                signal.confidence * 100,
-            )
-
         event_risk_ok, event_risk_reason = self._apply_event_risk(signal, dry_run=dry_run)
         if not event_risk_ok:
             return _reject("rejected_event_risk", event_risk_reason)
 
-        side_policy_ok, side_policy_reason = self._apply_side_policy(signal, regime_data=regime_data)
-        if not side_policy_ok:
-            return _reject("rejected_side_policy", side_policy_reason)
+        market_ok, market_reason = self._apply_market_side_guard(signal, regime_data=regime_data)
+        if not market_ok:
+            return _reject("rejected_side_policy", market_reason)
 
-        entry_location_ok, entry_location_reason = self._apply_entry_location_filter(
-            signal,
-            regime_data=regime_data,
-        )
+        entry_location_ok, entry_location_reason = self._apply_entry_location_filter(signal)
         if not entry_location_ok:
             return _reject("rejected_entry_location", entry_location_reason)
 
@@ -2371,150 +983,19 @@ class DecisionFirewall:
                 "tag strategy_type/source, blocking from execution",
             )
 
-        # 2a-bis. Per-bucket min-confidence floor.
-        # The global ``min_confidence`` already filtered obvious garbage
-        # above. Now consult the calibration tracker for the most-specific
-        # (source, side, regime) bucket -- if that bucket is thin or
-        # miscalibrated, raise the floor for *this* trade. Never lowers
-        # below the global floor; can only tighten.
-        if self.use_bucketed_thresholds and self.calibration is not None:
-            try:
-                side_val = (
-                    signal.side.value if hasattr(signal.side, "value") else str(signal.side)
-                )
-                from src.signals.calibration import bucket_regime as _bucket_regime
-                raw_regime = ""
-                if regime_data and isinstance(regime_data, dict):
-                    raw_regime = str(regime_data.get("overall_regime", "") or "")
-                if not raw_regime:
-                    raw_regime = str(getattr(signal, "regime", "") or "")
-                bucket = _bucket_regime(raw_regime)
-                threshold, threshold_reason = self.calibration.get_bucketed_min_confidence(
-                    source_key,
-                    side=side_val,
-                    regime=bucket,
-                    global_min=self.min_confidence,
-                )
-                if signal.confidence + self.confidence_threshold_tolerance < threshold:
-                    return _reject(
-                        "rejected_bucketed_confidence",
-                        f"Confidence {signal.confidence:.0%} below bucket floor "
-                        f"{threshold:.0%} ({threshold_reason})",
-                    )
-            except Exception as exc:
-                logger.debug("Bucketed-threshold check failed (fail-open): %s", exc)
-
-        # 2c. Expected-value gate: positive-EV after fees + slippage +
-        # funding. The single most disciplined check on the signal --
-        # bucketed-threshold above gates on confidence; this gates on
-        # the dollars-after-costs question.
+        # 2b. What it costs against what it can win
         try:
-            from src.signals.ev_gate import evaluate_signal_ev
-            from src.signals.calibration import bucket_regime as _ev_bucket_regime
-            ev_raw_regime = ""
-            if regime_data and isinstance(regime_data, dict):
-                ev_raw_regime = str(regime_data.get("overall_regime", "") or "")
-            if not ev_raw_regime:
-                ev_raw_regime = str(getattr(signal, "regime", "") or "")
-            ev_regime = _ev_bucket_regime(ev_raw_regime)
-            bucket_n = 1.0
-            if self.calibration is not None:
-                try:
-                    side_v = signal.side.value if hasattr(signal.side, "value") else str(signal.side)
-                    composed = None
-                    try:
-                        from src.signals.calibration import compose_calibration_key
-                        composed = compose_calibration_key(source_key, side_v, ev_regime)
-                    except Exception:
-                        composed = source_key
-                    bucket_n = float(self.calibration.get_sample_size(composed))
-                except Exception:
-                    bucket_n = 1.0
-            accept_ev, ev_reason, ev_breakdown = evaluate_signal_ev(
-                signal,
-                calibration=self.calibration,
-                source_key=source_key,
-                regime=ev_regime,
-                bucket_n=bucket_n,
-            )
-            # Per-signal "why entered / why rejected" EV line. Fires for
-            # both outcomes so production logs show the math directly:
-            # grep ``EV-DECISION`` to audit every signal's edge calc.
-            if ev_breakdown:
-                _side_v = (
-                    signal.side.value if hasattr(signal.side, "value")
-                    else str(signal.side)
-                )
-                logger.info(
-                    "EV-DECISION %s %s [%s|%s]: p_win=%.3f (%s) win=%.0fbps "
-                    "loss=%.0fbps cost=%.0fbps -> ev=%.1fbps sigma=%.1fbps "
-                    "n=%.0f -> %s%s",
-                    signal.coin,
-                    _side_v.upper(),
-                    source_key,
-                    ev_regime,
-                    ev_breakdown.get("p_win", 0.0),
-                    ev_breakdown.get("p_win_source", "?"),
-                    ev_breakdown.get("avg_win_bps", 0.0),
-                    ev_breakdown.get("avg_loss_bps", 0.0),
-                    ev_breakdown.get("cost_bps", 0.0),
-                    ev_breakdown.get("ev_bps", 0.0),
-                    ev_breakdown.get("sigma_bps", 0.0),
-                    ev_breakdown.get("bucket_n", 0.0),
-                    "ACCEPT" if accept_ev else "REJECT",
-                    "" if accept_ev else f" ({ev_reason})",
-                )
-            if not accept_ev:
-                return _reject("rejected_ev_gate", ev_reason)
-            # Attach EV breakdown to signal context so downstream
-            # logging / dashboards can show the "why entered" math.
-            try:
-                if isinstance(getattr(signal, "context", None), dict):
-                    signal.context["ev_breakdown"] = ev_breakdown
-            except Exception:
-                pass
-            # Cold-start leverage clamp (see __init__ rationale). bucket_n
-            # is the real calibration sample count for this exact
-            # (source|side|regime) bucket, computed just above.
-            if self.coldstart_leverage_clamp_enabled:
-                try:
-                    cur_lev = float(getattr(signal, "leverage", 1.0) or 1.0)
-                    if (
-                        bucket_n < self.coldstart_calibration_min_samples
-                        and cur_lev > self.coldstart_max_leverage
-                    ):
-                        _cs_side = (
-                            signal.side.value if hasattr(signal.side, "value")
-                            else str(signal.side)
-                        )
-                        signal.leverage = self.coldstart_max_leverage
-                        if isinstance(getattr(signal, "context", None), dict):
-                            signal.context["coldstart_leverage_clamped"] = {
-                                "from": cur_lev,
-                                "to": self.coldstart_max_leverage,
-                                "bucket_n": bucket_n,
-                                "min_samples": self.coldstart_calibration_min_samples,
-                            }
-                        logger.info(
-                            "COLDSTART-CLAMP %s %s [%s|%s]: bucket n=%.0f < %d "
-                            "-> leverage %.1fx -> %.1fx (EV is assumption-"
-                            "driven; de-risking until calibration matures)",
-                            signal.coin, _cs_side, source_key, ev_regime,
-                            bucket_n, self.coldstart_calibration_min_samples,
-                            cur_lev, self.coldstart_max_leverage,
-                        )
-                except Exception as exc:
-                    logger.debug("Cold-start leverage clamp skipped: %s", exc)
+            affordable, why, numbers = check_costs(signal)
         except Exception as exc:
-            logger.debug("EV gate check failed (fail-open): %s", exc)
+            logger.warning("Costs of %s %s not checked: %s", signal.coin, signal.side, exc)
+        else:
+            if not affordable:
+                return _reject("rejected_costs", why)
+            signal.context["ev_breakdown"] = numbers
+        self._clamp_new_leverage(signal, source_key, regime_data)
 
-        # 2b. Per-source/day throughput cap (approved signals).
-        policy_ok, policy_reason, source_policy = self._apply_source_policy(
-            signal,
-            source_key,
-            dry_run=dry_run,
-            regime_data=regime_data,
-        )
+        # 2c. Track record of the source, and how many trades a day it may open
+        policy_ok, policy_reason, source_policy = self._apply_source_policy(signal, source_key)
         if not policy_ok:
             return _reject("rejected_source_policy", policy_reason)
 
@@ -2574,14 +1055,6 @@ class DecisionFirewall:
         #   (2) max_aggregate_margin_pct against *margin actually locked*
         #       (leverage-agnostic capital-at-risk view).
         # A signal must pass BOTH to be approved.
-        side_imbalance_ok, side_imbalance_reason = self._apply_side_imbalance_guard(
-            signal,
-            side_value,
-            positions,
-        )
-        if not side_imbalance_ok:
-            return _reject("rejected_side_imbalance", side_imbalance_reason)
-
         balance = account_balance
         if require_live_balance:
             # Live entry path: the exposure/margin caps MUST be measured
@@ -2667,54 +1140,26 @@ class DecisionFirewall:
         now = clock_provider.unix_now()
         last_trade_ts = self._recent_trades.get(signal.coin, 0)
         if now - last_trade_ts < self.cooldown_seconds:
-            remaining = int(self.cooldown_seconds - (now - last_trade_ts))
             return _reject("rejected_cooldown",
-                          f"Cooldown: {signal.coin} traded {remaining}s ago")
+                          f"Cooldown: {signal.coin} traded {now - last_trade_ts:.0f}s ago, "
+                          f"the wait is {self.cooldown_seconds:.0f}s")
         last_same_side_ts = self._recent_side_trades.get((signal.coin, side_value), 0)
         if now - last_same_side_ts < self.same_side_cooldown_seconds:
-            remaining = int(self.same_side_cooldown_seconds - (now - last_same_side_ts))
             return _reject(
                 "rejected_pyramiding",
-                f"Pyramiding cooldown: {signal.coin} {side_value} traded {remaining}s ago",
+                f"Pyramiding cooldown: {signal.coin} {side_value} traded {now - last_same_side_ts:.0f}s ago, "
+                f"the wait is {self.same_side_cooldown_seconds}s",
             )
 
-        # 8. Regime alignment check
+        # 8. A strategy rests while the coin's own market phase does not suit it, unless it buys after a steep fall
+        kind = (signal.strategy_type or "").strip().lower()
+        phase, sure = coin_phase(signal.coin, regime_data, self._detect_phase)
+        if (sure >= self.regime_pause_min_confidence and kind in REGIME_STRATEGY_MAP.get(phase, {}).get("pause", ())
+                and not (side_value == "long" and self._after_steep_fall(signal))):
+            return _reject("rejected_regime", f"Regime pauses {kind}: {signal.coin} is {phase} (conf {sure:.0%})")
+
         if regime_data:
             guidance = regime_data.get("strategy_guidance", {})
-            paused = set(guidance.get("pause", []))
-            # Only enforce regime-driven pauses when the regime call is
-            # confident. A low-confidence "ranging" read shouldn't kill all
-            # momentum strategies — that produces the 5/5-rejected gridlock.
-            try:
-                regime_conf = float(
-                    regime_data.get("overall_confidence",
-                        regime_data.get("regime_confidence", 0.0)) or 0.0
-                )
-            except (TypeError, ValueError):
-                regime_conf = 0.0
-            if regime_conf >= self.regime_pause_min_confidence:
-                if "all" in paused:
-                    return _reject("rejected_regime",
-                                  f"Regime {regime_data.get('overall_regime', '?')} pauses all trading "
-                                  f"(conf {regime_conf:.0%})")
-                if signal.strategy_type and signal.strategy_type.lower() in paused:
-                    return _reject("rejected_regime",
-                                  f"Regime pauses {signal.strategy_type} "
-                                  f"(regime={regime_data.get('overall_regime', '?')}, conf {regime_conf:.0%})")
-            elif paused and (
-                "all" in paused
-                or (signal.strategy_type and signal.strategy_type.lower() in paused)
-            ):
-                # Low-confidence regime: don't block, just leave a breadcrumb
-                # so we can see in logs that a pause was suppressed.
-                logger.info(
-                    "Regime pause suppressed for %s (regime=%s, conf %.0f%% < %.0f%%)",
-                    signal.strategy_type or "?",
-                    regime_data.get("overall_regime", "?"),
-                    regime_conf * 100,
-                    self.regime_pause_min_confidence * 100,
-                )
-
             # Apply size modifier from regime
             size_mod = float(guidance.get("size_modifier", 1.0) or 1.0)
             signal.regime_size_modifier = size_mod
@@ -2724,37 +1169,7 @@ class DecisionFirewall:
                 if getattr(signal, "position_pct", None):
                     signal.position_pct *= size_mod
 
-            # Apply macro regime confidence drag (protective overlay)
-            macro_conf_drag = float(regime_data.get("macro_confidence_drag", 0.0) or 0.0)
-            if macro_conf_drag < 0 and signal.confidence > 0:
-                signal.confidence = max(0.05, signal.confidence + macro_conf_drag)
-
-            # Block new entries if macro regime says so
-            if regime_data.get("macro_block_new_entries"):
-                macro_reasons = regime_data.get("macro_reasons", [])
-                reason_str = macro_reasons[0] if macro_reasons else "extreme macro risk"
-                return _reject("rejected_macro_regime",
-                              f"Macro regime blocks new entries: {reason_str}")
-
-            countertrend_block_side = str(
-                regime_data.get("countertrend_block_side", "") or ""
-            ).strip().lower()
-            if countertrend_block_side and side_value == countertrend_block_side:
-                return _reject(
-                    "rejected_regime",
-                    f"Regime disagreement blocks countertrend {side_value} entries "
-                    f"(detector={regime_data.get('detector_regime', regime_data.get('overall_regime', '?'))}, "
-                    f"forecaster={regime_data.get('forecaster_regime', '?')})",
-                )
-
-        # 9. Source accuracy check (if we have history)
-        if self.min_source_accuracy > 0 and signal.source_accuracy > 0:
-            if signal.source_accuracy < self.min_source_accuracy:
-                return _reject("rejected_accuracy",
-                              f"Source accuracy {signal.source_accuracy:.0%} < "
-                              f"{self.min_source_accuracy:.0%}")
-
-        # 10. Daily drawdown circuit breaker
+        # 9. Daily drawdown circuit breaker
         if not require_live_balance:
             import config as runtime_config
             if runtime_config.PAPER_PORTFOLIO_GUARD_ENABLED:
@@ -2773,7 +1188,7 @@ class DecisionFirewall:
                               f"Daily loss limit hit ({self._daily_losses / drawdown_balance:.1%} > "
                               f"{self.daily_loss_limit_pct:.0%})")
 
-        # 11. Funding rate risk check
+        # 10. Funding rate risk check
         # Positive funding is paid by longs; negative funding is paid by shorts.
         if self.funding_risk_enabled:
             try:
@@ -2790,46 +1205,11 @@ class DecisionFirewall:
             except Exception as e:
                 logger.debug(f"Funding rate check failed: {e}")
 
-        # 11b. Funding-vs-price divergence (cross-market BTC/ETH read).
-        #      Different from the per-coin funding check above: this one
-        #      blocks longs when the broader market shows crowded longs
-        #      paying premium into a selloff (and symmetric for shorts).
-        try:
-            from src.signals.funding_divergence import should_block_side
-
-            side_val = signal.side.value if hasattr(signal.side, "value") else str(signal.side)
-            divergence_block, divergence_reason = should_block_side(side_val)
-            if divergence_block:
-                return _reject("rejected_funding_divergence", divergence_reason)
-        except Exception as exc:
-            logger.debug("Funding divergence check failed (fail-open): %s", exc)
-
-        # 12. Predictive regime de-risking
-        #     If forecaster detects crash with high confidence, dynamically reduce
-        #     position size and tighten exposure cap instead of outright blocking.
-        #     NOTE: We do NOT mutate self.max_aggregate_exposure_pct here —
-        #     that was a thread-safety bug (one thread's crash detection affected
-        #     all other threads). Instead, the size reduction is per-signal only.
-        if predictive_regime:
-            try:
-                if (predictive_regime["regime"] == "crash" and
-                        predictive_regime["confidence"] > self.crash_confidence_threshold):
-                    # De-risk: cut position size dramatically
-                    if getattr(signal, "size", None):
-                        signal.size *= self.crash_size_multiplier  # 80% reduction
-                    if getattr(signal, "position_pct", None):
-                        signal.position_pct *= self.crash_size_multiplier
-                    logger.warning(
-                        f"CRASH REGIME detected for {signal.coin} "
-                        f"(conf={predictive_regime['confidence']:.2f}) -- "
-                        f"de-risking: size *= {self.crash_size_multiplier}"
-                    )
-            except Exception as e:
-                logger.debug(f"Forecaster check failed: {e}")
-
         # All checks passed
         if not dry_run:
             self.stats["passed"] += 1
+            signal._approval = (signal.coin, side_value, now, last_trade_ts, last_same_side_ts,
+                                source_key if effective_source_cap > 0 else None)
             self._recent_trades[signal.coin] = now
             self._recent_side_trades[(signal.coin, side_value)] = now
             if effective_source_cap > 0:
@@ -2867,85 +1247,14 @@ class DecisionFirewall:
                     ),
                 },
             )
-            # A7: emit acceptance + confidence histogram. Pairs with the
-            # rejection counter so accept-rate-per-source is a derived
-            # PromQL query (accepts / (accepts + rejects)).
-            try:
-                from src.notifications.metrics import (
-                    signal_accept_total,
-                    confidence_distribution,
-                )
-                source_str = (
-                    signal.source.value if hasattr(getattr(signal, "source", None), "value")
-                    else str(getattr(signal, "source", "unknown"))
-                )
-                signal_accept_total.labels(source=source_str, symbol=signal.coin).inc()
-                confidence_distribution.labels(source=source_str).observe(
-                    float(getattr(signal, "confidence", 0.0) or 0.0)
-                )
-            except Exception:
-                pass
 
         return True, "approved"
-
-    def validate_batch(self, signals: List[TradeSignal],
-                        regime_data: Optional[Dict] = None) -> List[Tuple[TradeSignal, bool, str]]:
-        """
-        Validate a batch of signals. Returns list of (signal, passed, reason).
-        Processes in order of confidence (highest first).
-        Thread-safe: holds _lock for the entire batch to prevent interleaving.
-        """
-        with self._lock:
-            positions = db.get_open_paper_trades()
-            account = db.get_paper_account()
-            balance = account.get("balance", 10000) if account else None
-
-            # Sort by confidence descending
-            sorted_signals = sorted(signals, key=lambda s: s.confidence, reverse=True)
-
-            results = []
-            for signal in sorted_signals:
-                passed, reason = self._validate_locked(
-                    signal,
-                    regime_data,
-                    positions,
-                    account_balance=balance,
-                )
-                results.append((signal, passed, reason))
-
-                # If signal passed, add to positions for subsequent checks.
-                # CRIT-FIX CRIT-3: include size/entry_price/leverage so the aggregate
-                # exposure check inside _validate_locked sees real notional for within-batch
-                # approvals — without these fields pos.get("size", 0) returns 0 and a burst
-                # of concurrent signals can all pass the exposure cap simultaneously.
-                if passed:
-                    resolved_size = self._resolve_signal_size_units(signal, balance)
-                    positions.append({
-                        "coin": signal.coin,
-                        "side": signal.side.value,
-                        "status": "open",
-                        "entry_price": float(getattr(signal, "entry_price", 0) or 0),
-                        "size": float(resolved_size or 0),
-                        "leverage": float(getattr(signal, "leverage", 1) or 1),
-                        "projected_notional": self._estimate_signal_notional(signal, balance),
-                        # AUDIT M1 — carry projected_margin too so the
-                        # margin-based cap sees within-batch accumulated
-                        # margin for burst signal sequences.
-                        "projected_margin": self._estimate_signal_margin(signal, balance),
-                    })
-
-            approved = sum(1 for _, p, _ in results if p)
-            rejected = sum(1 for _, p, _ in results if not p)
-            logger.info(f"Firewall batch: {approved} approved, {rejected} rejected out of {len(signals)}")
-
-            return results
 
     def record_trade_outcome(self, coin: str, pnl: float):
         """Record a trade outcome for daily drawdown tracking."""
         with self._lock:
             if pnl < 0:
                 self._daily_losses += abs(pnl)
-            self._side_policy_cache["ts"] = 0.0
 
     def set_daily_losses(self, loss_amount: float):
         """Set the current day's realized loss snapshot directly."""
@@ -3014,12 +1323,16 @@ class DecisionFirewall:
             "block_losing_averaging": bool(self.block_losing_averaging),
             "averaging_max_loss_roe_pct": float(self.averaging_max_loss_roe_pct),
             "entry_location_filter_enabled": bool(self.entry_location_filter_enabled),
-            "entry_max_atr_extension": float(self.entry_max_atr_extension),
             "entry_max_price_extension_pct": float(self.entry_max_price_extension_pct),
             "max_signals_per_source_per_day": int(self.max_signals_per_source_per_day),
             "source_signal_counts": dict(self._source_signal_counts),
             "source_policies": self.agent_scorer.get_scorecard() if self.agent_scorer else [],
-            "short_side_policy": self._get_short_side_policy(),
             "market_side_guard_enabled": bool(self.market_side_guard_enabled),
             "market_side_guard_min_confidence": float(self.market_side_guard_min_confidence),
         }
+
+
+def release(firewall, signal) -> None:
+    """The approved signal did not become a position: it must not hold back the next one of its coin or source."""
+    if isinstance(firewall, DecisionFirewall) and isinstance(signal, TradeSignal):
+        firewall._release(signal)

@@ -70,8 +70,7 @@ def test_index_serves_dashboard_with_operator_session(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "Paper performance" in r.text
-    assert "/static/dashboard.css" in r.text
-    assert "cdn.tailwindcss.com" not in r.text
+    assert "/static/desk.css" in r.text and "/static/desk.js" in r.text
     assert 'id="page-main"' in r.text
     assert 'href="/settings"' in r.text
 
@@ -152,7 +151,7 @@ def test_trade_quality_renders_populated_funnels(client, monkeypatch, tmp_path):
     })
     response = client.get("/trade-quality")
     assert response.status_code == 200
-    for label in ("Outside trading window", "Direct strategy", "+3.50 USD", "Incomplete modeled cost evidence", "Quote unavailable"):
+    for label in ("Outside trading window", "Direct strategy", "+3.50 USD", "Incomplete modeled cost evidence", 'href="/refusals"'):
         assert label in response.text
     assert "Unmeasured" not in response.text
 
@@ -225,9 +224,9 @@ def test_research_ledger_is_private_and_renders_rejections(client, monkeypatch):
     assert "quotes unmeasured" in response.text and "<script>blocked</script>" not in response.text
 
 
-def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, monkeypatch):
+def test_learning_coverage_is_private(client, monkeypatch):
     from src.learning import promotion_review, strategy_evidence
-    from src.ui.v2.routers import pages, traders
+    from src.ui.v2.routers import pages
 
     monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "learning-test")
     monkeypatch.setattr(pages, "host_status", lambda *_: {"forward_shadow": {
@@ -242,12 +241,7 @@ def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, 
     }})
     monkeypatch.setattr(strategy_evidence, "scorecard", lambda *a, **k: {"available": False})
     monkeypatch.setattr(promotion_review, "review", lambda *_: [])
-    monkeypatch.setattr(traders, "_summary_payload", lambda: {"available": True, "totals": {}, "rows": [{
-        "bot_tone": "human", "bot_score": 0, "address": "0x" + "1" * 40, "address_short": "0x111",
-        "trade_count": 14, "win_rate": .5, "total_pnl": 10., "account_value": 100., "roi_pct": 10.,
-    }]})
     assert client.get("/research", follow_redirects=False).status_code == 303
-    assert client.get("/traders", follow_redirects=False).status_code == 303
     assert client.post("/api/auth/login", data={"token": "learning-test"}, follow_redirects=False).status_code == 303
     page = client.get("/research")
     assert page.status_code == 200
@@ -256,9 +250,6 @@ def test_learning_coverage_is_private_and_legacy_wallets_are_unverified(client, 
     assert 'id="copy-execution-review"' in page.text
     assert "No point-in-time wallet receipts." in page.text
     assert "Blocked by performance guard" in page.text
-    directory = client.get("/traders")
-    assert directory.status_code == 200 and "Automation evidence" in directory.text
-    assert "Unverified" in directory.text and ">HUMAN<" not in directory.text
 
 
 def test_dashboard_responses_include_timing_header(client):
@@ -276,27 +267,13 @@ def test_calibration_data_returns_summary(client):
     assert any(row["source"] == "strategy:m" for row in payload["sources"])
 
 
-def test_calibration_curve_returns_bins(client):
-    r = client.get("/api/calibration/curve?key=global")
-    assert r.status_code == 200
-    payload = r.json()
-    assert payload["key"] == "global"
-    assert isinstance(payload["curve"], list)
-    assert len(payload["curve"]) == 10  # N_BINS
-
-
-def test_calibration_timeline_endpoint_smoke(client):
-    r = client.get("/api/calibration/timeline?days=7&top_sources=3")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "sources" in payload
-    assert "points" in payload
-
-
-def test_calibration_page_renders(client):
+def test_calibration_page_compares_how_sure_ideas_were_with_how_often_they_won(client):
     r = client.get("/calibration")
     assert r.status_code == 200
-    assert "Per-source calibration" in r.text
+    assert "70 to 80% sure" in r.text and "left: 75.0%" in r.text and "50%" in r.text    # 20 of 40 ideas at 0.7 won
+    assert "25 points" in r.text and "New" in r.text and "With a trend" in r.text
+    assert "With fewer than 30 finished trades, a group trades with at most 3&times; leverage" in r.text
+    assert "Blocked</span>" not in r.text and "live entries" not in r.text
 
 
 def test_dashboard_summary_fragments_render_without_full_layout(client):
@@ -327,7 +304,7 @@ def test_microstructure_endpoint_reports_ic_and_subbook(client, tmp_path, monkey
                  "side TEXT, time_ms REAL, closed_pnl REAL)")
     now = time.time() * 1000
     conn.executemany("INSERT INTO wallet_fills VALUES (?,?,?,?,?)",
-                     [("0xA", "ETH", "long", now - (i + 1) * 3_600_000, 5.0)
+                     [("0xA", "ETH", "sell", now - (i + 1) * 3_600_000, 5.0)
                       for i in range(8)])
     conn.commit()
     conn.close()
@@ -452,16 +429,36 @@ def test_calibration_unavailable_when_component_not_set(monkeypatch, tmp_path, o
     assert r.json()["error"] == "calibration_unavailable"
 
 
-def test_subsystem_registry_imports_cleanly():
-    """Regression for the missing-``import os`` bug.
+def test_starting_the_dashboard_leaves_the_log_alone(monkeypatch):
+    """It used to take away the log file and the blanking of keys, five seconds after every start."""
+    import logging
 
-    The v2 dashboard wiring lives in src.core.subsystem_registry. Even
-    when v2 is disabled, simply importing the module must succeed --
-    last week a typo there crash-looped every boot.
-    """
-    import importlib
-    mod = importlib.import_module("src.core.subsystem_registry")
-    assert hasattr(mod, "boot_subsystems") or hasattr(mod, "BootContext") or mod is not None
+    import uvicorn
+    from src.ui.v2 import start_server
+
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self: None)
+    root = logging.getLogger()
+    own = logging.NullHandler()
+    root.addHandler(own)
+    try:
+        before = list(root.handlers), root.level
+        start_server().join(5)
+        assert (list(root.handlers), root.level) == before
+    finally:
+        root.removeHandler(own)
+
+
+def test_the_bot_starts_the_dashboard_only_with_the_full_set_of_parts(monkeypatch):
+    from src.core import subsystem_registry as registry
+    from src.ui import v2
+
+    started = []
+    monkeypatch.setattr(v2, "start_server", lambda: started.append(True))
+    monkeypatch.setattr("src.data.hyperliquid_client.start_websocket", lambda **_: None)
+    registry.build_subsystems(registry.SubsystemHealthRegistry(), {"database"})
+    assert started == []
+    registry.build_subsystems(registry.SubsystemHealthRegistry(), {"database", "dashboard"})
+    assert started == [True]
 
 
 def test_positions_endpoint_no_live_trader(client):
@@ -582,7 +579,6 @@ def test_sources_endpoint_no_agent_scorer(client):
     payload = r.json()
     assert payload["available"] is False
     assert payload["rows"] == []
-    assert "strategies" in payload
 
 
 def test_sources_endpoint_aggregates_calibration(monkeypatch, tmp_path, operator_session):
@@ -598,13 +594,13 @@ def test_sources_endpoint_aggregates_calibration(monkeypatch, tmp_path, operator
         cal.record("strategy:m", 0.7, False, side="short", regime="trend")
 
     class _Scorer:
+        judge_after = 30
+
         def get_scorecard(self):
             return [{
-                "source_key": "strategy:m",
-                "rank": 1, "status": "active",
+                "source_key": "strategy:m", "status": "active",
                 "completed_trades": 40, "win_rate": 0.5,
-                "weighted_accuracy": 0.5, "dynamic_weight": 0.5,
-                "sharpe": 0.0, "avg_return": 0.0,
+                "dynamic_weight": 0.5, "avg_return": 0.0, "error": 0.001,
                 "recent_pnl": 0.0, "total_pnl": 0.0,
                 "last_trade_at": None,
             }]
@@ -627,107 +623,7 @@ def test_sources_endpoint_aggregates_calibration(monkeypatch, tmp_path, operator
 def test_sources_page_renders(client):
     r = client.get("/sources")
     assert r.status_code == 200
-    # Renders the "agent scorer not initialised" banner when no scorer is wired.
-    assert "Agent scorer is not initialised" in r.text or "Source scoreboard" in r.text
-
-
-def test_traders_endpoint_smoke(client):
-    r = client.get("/api/traders")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "rows" in payload
-    assert "totals" in payload
-
-
-def test_trader_detail_rejects_invalid_address(client):
-    r = client.get("/api/traders/not-an-address")
-    assert r.status_code == 400
-    assert r.json()["error"] == "invalid_address"
-
-
-def test_traders_page_renders(client):
-    r = client.get("/traders")
-    assert r.status_code == 200
-    assert "Trader directory" in r.text or "Trader database is not initialised" in r.text
-
-
-def test_audit_endpoint_smoke(client):
-    r = client.get("/api/audit")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "kill_switch_log" in payload
-    assert "calibration_quarantines" in payload
-    assert "decisions" in payload
-    assert "counts" in payload
-
-
-def test_audit_endpoint_accepts_filters(client):
-    r = client.get("/api/audit?status=executed&decision_id=abc123&days=3&limit=10")
-    assert r.status_code == 200
-    payload = r.json()
-    assert payload["filters"]["status"] == "executed"
-    assert payload["filters"]["decision_id"] == "abc123"
-    assert payload["filters"]["days"] == 3
-    assert payload["filters"]["limit"] == 10
-
-
-def test_audit_page_renders(client):
-    r = client.get("/audit")
-    assert r.status_code == 200
-    assert "Audit" in r.text or "Decision snapshots" in r.text
-
-
-def test_backtest_status_endpoint(client):
-    r = client.get("/api/backtest/status")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "running" in payload
-    assert "recent_results" in payload
-
-
-def test_replay_status_endpoint(client):
-    r = client.get("/api/replay/status")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "running" in payload
-    assert "recent_results" in payload
-
-
-def test_auto_backtest_status_endpoint(client):
-    r = client.get("/api/auto-backtest/status")
-    assert r.status_code == 200
-    payload = r.json()
-    assert "enabled" in payload
-    assert "recent_results" in payload
-    assert payload["safety"] == "offline_only_no_live_config_mutation"
-
-
-def test_dashboard_runs_research_only_in_an_isolated_worker(client):
-    for path in ("/api/replay/run", "/api/backtest/run"):
-        response = client.post(path)
-        assert response.status_code == 409
-        assert response.json()["error"] == "isolated_research_worker_required"
-
-
-def test_replay_run_requires_auth_when_token_set(monkeypatch, app):
-    monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "secret")
-    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
-    r = client.post("/api/replay/run", data={"coins": "BTC"})
-    assert r.status_code == 401
-
-
-def test_backtest_run_requires_auth_when_token_set(monkeypatch, app):
-    monkeypatch.setenv("DASHBOARD_AUTH_TOKEN", "secret")
-    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
-    r = client.post("/api/backtest/run", data={"max_wallets": 5})
-    assert r.status_code == 401
-
-
-def test_backtest_page_renders(client):
-    r = client.get("/backtest")
-    assert r.status_code == 200
-    assert "Replay validation status" in r.text
-    assert 'hx-post="/api/backtest/run"' not in r.text
+    assert "This part of the bot does not run" in r.text and "No source has had an idea yet." in r.text
 
 
 def test_health_strip_returns_a_tone(client):
@@ -754,40 +650,6 @@ def test_http_readiness_uses_snapshot_only(monkeypatch, client):
     assert client.get("/api/health/strip").json()["label"] == "paper only"
 
 
-def test_why_not_trading_endpoint(monkeypatch, client):
-    from src.ui.v2.routers import health as health_router
-
-    monkeypatch.setattr(
-        health_router,
-        "_cached_why_not_trading",
-        lambda hours: {
-            "window_hours": hours,
-            "total": 20,
-            "executed": 3,
-            "rejected": 17,
-            "execution_rate": 0.15,
-            "top_reasons": [{"reason": "ev_below_threshold", "count": 2}],
-        },
-    )
-    r = client.get("/api/why_not_trading?hours=6")
-    assert r.status_code == 200
-    d = r.json()
-    assert d["total"] == 20 and d["executed"] == 3 and d["rejected"] == 17
-    assert d["top_reasons"][0]["reason"] == "ev_below_threshold"
-
-
-def test_why_not_trading_endpoint_degrades(monkeypatch, client):
-    from src.ui.v2.routers import health as health_router
-
-    def boom(hours):
-        raise RuntimeError("db down")
-
-    monkeypatch.setattr(health_router, "_cached_why_not_trading", boom)
-    r = client.get("/api/why_not_trading")
-    assert r.status_code == 503
-    assert "error" in r.json()
-
-
 def test_runtime_readiness_expires(monkeypatch, app):
     import time
     from src.core import readiness
@@ -796,59 +658,6 @@ def test_runtime_readiness_expires(monkeypatch, app):
         "ready": True, "live_ready": True,
     }))
     assert TestClient(app).get("/api/ready").status_code == 503
-
-
-def test_clear_quarantine_requires_audit_reason(client):
-    r = client.post(
-        "/api/sources/clear_quarantine",
-        data={"key": "strategy:m|long|trend", "audit_reason": "x"},
-    )
-    assert r.status_code == 400
-    assert r.json()["error"] == "audit_reason_required"
-
-
-def test_clear_quarantine_requires_calibration(client):
-    v2_state.reset_components()
-    r = client.post(
-        "/api/sources/clear_quarantine",
-        data={"key": "strategy:m|long|trend", "audit_reason": "post-incident review"},
-    )
-    assert r.status_code == 503
-    assert r.json()["error"] == "calibration_unavailable"
-
-
-def test_clear_quarantine_drops_records(monkeypatch, tmp_path, operator_session):
-    monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
-    v2_state.reset_components()
-    cal = CalibrationTracker(
-        db_path=str(tmp_path / "cal.db"),
-        quarantine_min_samples=15,
-        quarantine_ece=0.20,
-    )
-    for _ in range(30):
-        cal.record("strategy:m", 0.9, False, side="long", regime="trend")
-    v2_state.set_components(calibration=cal)
-    app = create_app()
-    client = TestClient(app, base_url="https://testserver", headers={"Origin": "https://testserver"})
-    operator_session(client)
-    r = client.post(
-        "/api/sources/clear_quarantine",
-        data={"key": "strategy:m|long|trend", "audit_reason": "data quality fix"},
-    )
-    assert r.status_code == 200
-    body = r.json()
-    assert body["ok"] is True
-    assert body["result"]["cleared"] is True
-    # Source no longer tracked after clear.
-    assert cal._source_total("strategy:m|long|trend") == 0
-
-
-def test_recent_fills_endpoint_no_live_trader(client):
-    r = client.get("/api/fills/recent")
-    assert r.status_code == 200
-    payload = r.json()
-    assert payload["fills"] == []
-    assert payload["count"] == 0
 
 
 def test_recent_events_endpoint_replays_published_events(client):

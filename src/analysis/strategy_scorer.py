@@ -1,10 +1,10 @@
 """
 Strategy Scoring & Self-Improvement System
-Tracks strategy performance over time and automatically adjusts confidence
-scores, applying time-decay to outdated strategies and boosting consistently
-profitable ones. This is the "learning" core of the bot.
+Ranks the strategies that the last search found in wallets by what those
+wallets earned.  Each search replaces the strategies of the one before.
 """
 import logging
+import math
 import numpy as np
 from datetime import datetime, timezone
 from typing import List, Dict
@@ -18,49 +18,28 @@ from src.data import database as db
 logger = logging.getLogger(__name__)
 
 
-# ★ H16 FIX: exact two-sided binomial p-value for significance gate.
-# Mirrors src.signals.feature_store_alpha._exact_binomial_pvalue but kept
-# local so strategy_scorer has no cross-layer dependency.
-def _binomial_pvalue_two_sided(k: int, n: int, p: float = 0.5) -> float:
-    """Exact two-sided binomial test p-value.
-
-    H0: the true success probability is p (default 0.5 = no edge).
-    Returns the probability of observing a result at least as extreme
-    as k successes in n trials under H0.
-    """
-    if n <= 0:
+def coin_toss_chance(wins: int, trades: int) -> float:
+    """How often fair coin tosses come out at least as one-sided as this (exact two-sided binomial test at one half)."""
+    few = min(wins, trades - wins)
+    if few < 0 or 2 * few >= trades:
         return 1.0
-    try:
-        from scipy.stats import binomtest
-        try:
-            return float(binomtest(k, n, p, alternative="two-sided").pvalue)
-        except TypeError:
-            # scipy < 1.7 uses `binom_test`
-            from scipy.stats import binom_test
-            return float(binom_test(k, n, p, alternative="two-sided"))
-    except Exception:
-        # Fall back to a normal approximation if scipy isn't available
-        # (valid once np >= 10 and n(1-p) >= 10 — otherwise conservative)
-        import math
-        mean = n * p
-        sd = math.sqrt(n * p * (1 - p))
-        if sd <= 0:
-            return 1.0
-        z = abs(k - mean) / sd
-        # two-sided p from z via erf
-        return math.erfc(z / math.sqrt(2))
+    term = math.exp(math.lgamma(trades + 1) - math.lgamma(few + 1) - math.lgamma(trades - few + 1) - trades * math.log(2))
+    total = 0.0
+    for won in range(few, -1, -1):
+        total += term
+        term *= won / (trades - won + 1)
+        if term < total * 1e-17:
+            break
+    return min(1.0, 2 * total)
 
 
 class StrategyScorer:
     """
     Scores and ranks strategies based on multiple performance dimensions.
-    Implements time-decay so older results matter less, and strategies that
-    keep performing well rise to the top over time.
     """
 
     def __init__(self):
         self.weights = config.SCORING_WEIGHTS
-        self.decay_rate = config.SCORE_DECAY_RATE
 
     def _recover_underfilled_active_pool(self) -> Dict:
         """Recover valid inactive rows when the active pool is too narrow."""
@@ -176,10 +155,8 @@ class StrategyScorer:
         Compute a composite score for a strategy across multiple dimensions.
         Returns a score breakdown dict.
 
-        ★ H16 FIX: wired in the exact-binomial p-value test from
-        feature_store_alpha._exact_binomial_pvalue as the author's own
-        AUDIT M4 comment suggested. A strategy's win rate is now tested
-        against a 50% null hypothesis. Strategies whose win-rate advantage
+        ★ H16 FIX: a strategy's win rate is tested against a 50% null
+        hypothesis (exact binomial p-value). Strategies whose win-rate advantage
         is not statistically distinguishable from noise get a significance
         penalty instead of being ranked purely on raw numerics.
 
@@ -220,7 +197,7 @@ class StrategyScorer:
 
         # ★ H16 FIX: statistical significance gate
         # Apply once we have enough data (>= 10 trades) to run a real test.
-        pvalue = None
+        chance = None
         significance_penalty = 1.0
         if trade_count >= 10:
             win_rate = float(strategy.get("win_rate", 0) or 0)
@@ -228,48 +205,25 @@ class StrategyScorer:
             if win_rate > 1.5:
                 win_rate = win_rate / 100.0
             wins = int(round(win_rate * trade_count))
-            try:
-                pvalue = _binomial_pvalue_two_sided(wins, trade_count, 0.5)
-            except Exception:
-                pvalue = None
-
-            if pvalue is not None:
-                # Only apply significance penalty to strategies with edge
-                # ABOVE 50% — losing strategies (win_rate < 0.5) already
-                # lose via win_rate_score and we don't want to double-penalize.
-                if win_rate > 0.5:
-                    if pvalue < 0.05:
-                        significance_penalty = 1.0
-                    elif pvalue < 0.10:
-                        significance_penalty = 0.85
-                    elif pvalue < 0.20:
-                        significance_penalty = 0.65
-                    else:
-                        significance_penalty = 0.40
-                    if significance_penalty < 1.0:
-                        logger.debug(
-                            "Significance penalty: %d/%d wins (wr=%.2f, p=%.3f) -> %.2fx",
-                            wins, trade_count, win_rate, pvalue, significance_penalty,
-                        )
-                    composite *= significance_penalty
-
-        # Apply time decay based on when strategy was last scored
-        last_scored = strategy.get("last_scored")
-        if last_scored:
-            try:
-                last_dt = datetime.fromisoformat(last_scored)
-                if last_dt.tzinfo is None:
-                    last_dt = last_dt.replace(tzinfo=timezone.utc)
-                days_since = (datetime.now(timezone.utc) - last_dt).days
-                # Accelerated decay: gentle for first 7 days, aggressive after
-                if days_since <= 7:
-                    decay_factor = self.decay_rate ** days_since
+            chance = coin_toss_chance(wins, trade_count)
+            # Only apply significance penalty to strategies with edge
+            # ABOVE 50% — losing strategies (win_rate < 0.5) already
+            # lose via win_rate_score and we don't want to double-penalize.
+            if win_rate > 0.5:
+                if chance < 0.05:
+                    significance_penalty = 1.0
+                elif chance < 0.10:
+                    significance_penalty = 0.85
+                elif chance < 0.20:
+                    significance_penalty = 0.65
                 else:
-                    # After 7 days: base decay + accelerated component
-                    decay_factor = (self.decay_rate ** 7) * (0.85 ** (days_since - 7))
-                composite *= decay_factor
-            except (ValueError, TypeError):
-                pass
+                    significance_penalty = 0.40
+                if significance_penalty < 1.0:
+                    logger.debug(
+                        "Significance penalty: %d/%d wins (wr=%.2f, p=%.3f) -> %.2fx",
+                        wins, trade_count, win_rate, chance, significance_penalty,
+                    )
+                composite *= significance_penalty
 
         score_breakdown = {
             "composite": round(composite, 4),
@@ -279,7 +233,7 @@ class StrategyScorer:
             "consistency_score": round(consistency_score, 4),
             "risk_adj_score": round(risk_adj_score, 4),
             # H16: expose significance data in breakdown for dashboards/debugging
-            "win_rate_pvalue": round(pvalue, 4) if pvalue is not None else None,
+            "win_rate_pvalue": round(chance, 4) if chance is not None else None,
             "significance_penalty": round(significance_penalty, 3),
         }
 
@@ -308,10 +262,8 @@ class StrategyScorer:
         being meaningfully more reliable.
 
         Future work: replace the raw ``win_rate`` feed with a Wilson
-        lower-confidence-bound (see the binomial helper already
-        present at ``src.signals.feature_store_alpha``) so the score
-        reflects *conservative* performance estimates rather than
-        point estimates.
+        lower-confidence-bound so the score reflects *conservative*
+        performance estimates rather than point estimates.
         """
         win_rate = strategy.get("win_rate", 0)
         trade_count = strategy.get("trade_count", 0)
@@ -610,8 +562,6 @@ class StrategyScorer:
         # Overall portfolio score trend
         all_scores = [s["current_score"] for s in strategies]
         avg_score = np.mean(all_scores) if all_scores else 0
-        invalid_reasons = runtime_status.get("invalid_reasons", {}) or {}
-        synthetic_placeholders = int(invalid_reasons.get("synthetic_placeholder_metrics", 0) or 0)
         active_invalid = int(runtime_status.get("active_invalid", 0) or 0)
         active_valid = int(runtime_status.get("active_valid", len(strategies)) or 0)
         inactive_valid = int(runtime_status.get("inactive_valid", 0) or 0)
@@ -627,13 +577,6 @@ class StrategyScorer:
             ),
         )
         health = "good" if improving > declining else "needs_attention" if declining > improving else "neutral"
-        data_hygiene_warnings = {}
-        if synthetic_placeholders:
-            data_hygiene_warnings["synthetic_placeholder_metrics"] = synthetic_placeholders
-        if active_invalid:
-            data_hygiene_warnings["active_invalid"] = active_invalid
-        if inactive_valid and active_valid < recovery_target:
-            data_hygiene_warnings["underfilled_active_valid"] = active_valid
         if (
             active_invalid
             or active_valid < max(1, int(getattr(config, "MIN_ACTIVE_STRATEGIES", 5) or 5))
@@ -651,7 +594,6 @@ class StrategyScorer:
             "top_strategy": strategies[0] if strategies else None,
             "health": health,
             "strategy_runtime_status": runtime_status,
-            "data_hygiene_warnings": data_hygiene_warnings,
             "trends": {s["id"]: trends.get(s["id"], {}) for s in strategies[:10]},
         }
 
