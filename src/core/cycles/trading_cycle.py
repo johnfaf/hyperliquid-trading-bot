@@ -289,12 +289,7 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
         logger.info("Phase 3c: Options Flow Scan")
         try:
             if container.options_scanner:
-                flow_result = container.options_scanner.scan_flow()
-                logger.info(
-                    "  Unusual prints: %d  Top convictions: %d",
-                    flow_result.get("unusual_prints", 0),
-                    flow_result.get("top_convictions", 0),
-                )
+                container.options_scanner.scan_flow()
                 if tg.is_configured() and container.options_scanner.top_convictions:
                     for conv in container.options_scanner.top_convictions[:3]:
                         if conv.get("conviction_pct", 0) >= _OPTIONS_FLOW_MIN_CONVICTION_PCT:
@@ -302,7 +297,7 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
                                 coin=conv["ticker"],
                                 side=str(conv.get("direction", "")).lower(),
                                 reasons=[
-                                    f"Options flow: {conv.get('total_prints', 0)} unusual prints",
+                                    f"Options flow: {conv.get('total_prints', 0)} large bets in 24 hours",
                                     f"Net flow: ${conv.get('net_flow', 0):,.0f}",
                                     f"Conviction: {conv.get('conviction_pct', 0):.0f}%",
                                 ],

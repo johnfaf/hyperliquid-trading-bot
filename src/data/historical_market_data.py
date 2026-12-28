@@ -1,7 +1,4 @@
-"""Keeps funding rates, open interest and the state of the options market for later studies.
-
-The past open interest and the past options trades cannot be asked for afterwards, so they are written down as they come.
-"""
+"""Keeps funding rates and open interest for later studies: nobody can be asked for past open interest afterwards."""
 
 from __future__ import annotations
 
@@ -88,46 +85,6 @@ def store_open_interest_points(rows: Iterable[Dict[str, Any]]) -> int:
             """,
             params,
         )
-    return len(items)
-
-
-def store_options_summaries(rows: Iterable[Dict[str, Any]]) -> int:
-    """Upsert options summary history rows."""
-    from src.data import database as db
-
-    items = list(rows or [])
-    if not items:
-        return 0
-    with db.get_connection() as conn:
-        for row in items:
-            conn.execute(
-                """
-                INSERT INTO options_summary_history
-                (source, coin, timestamp_ms, iv_rank, iv_percentile, skew,
-                 call_put_ratio, net_premium_usd, flow_direction, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(source, coin, timestamp_ms) DO UPDATE SET
-                    iv_rank = EXCLUDED.iv_rank,
-                    iv_percentile = EXCLUDED.iv_percentile,
-                    skew = EXCLUDED.skew,
-                    call_put_ratio = EXCLUDED.call_put_ratio,
-                    net_premium_usd = EXCLUDED.net_premium_usd,
-                    flow_direction = EXCLUDED.flow_direction,
-                    metadata = EXCLUDED.metadata
-                """,
-                (
-                    str(row.get("source", "unknown") or "unknown"),
-                    exchange_coin(row.get("coin")),
-                    int(row.get("timestamp_ms", 0) or 0),
-                    row.get("iv_rank"),
-                    row.get("iv_percentile"),
-                    row.get("skew"),
-                    row.get("call_put_ratio"),
-                    row.get("net_premium_usd"),
-                    row.get("flow_direction"),
-                    _json(row.get("metadata", {})),
-                ),
-            )
     return len(items)
 
 

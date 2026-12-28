@@ -249,7 +249,7 @@ def build_subsystems(
 
     c = SubsystemContainer()
     c.data_source_registry = DataSourceRegistry()
-    for source_name in ("options_flow", "deribit", "exchange_aggregator"):
+    for source_name in ("options_flow", "exchange_aggregator"):
         c.data_source_registry.register_source(source_name)
     logger.info("Building subsystems (profile has %d features)...", len(profile))
 

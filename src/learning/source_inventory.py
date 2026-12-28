@@ -93,8 +93,8 @@ def _default_source_inventory() -> List[Dict[str, Any]]:
             "point_in_time_safe": True,
             "min_history_days": 180,
             "expected_freshness_seconds": 900,
-            "notes": "IV rank, skew and directional flow features.",
-            "metadata": {"health_aliases": ["options_flow", "deribit"]},
+            "notes": "Which way large option trades lean.",
+            "metadata": {"health_aliases": ["options_flow"]},
         },
         {
             "source_name": "golden_wallets",
@@ -430,7 +430,7 @@ def collect_source_health_snapshot_rows(registry=None) -> List[Dict[str, Any]]:
         "binance_open_interest", "open_interest_history", "timestamp_ms"
     )
     rows_by_source["deribit_options"] = _alias_registry_row(
-        "deribit_options", registry_snapshot, ["options_flow", "deribit"]
+        "deribit_options", registry_snapshot, ["options_flow"]
     )
     rows_by_source["golden_wallets"] = _derive_golden_wallet_health()
     rows_by_source["decision_journal"] = _derive_decision_journal_health()

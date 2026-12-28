@@ -811,7 +811,6 @@ def _historical_data_checks(conn: Any, findings: list[DbAuditFinding], checks: d
     required_tables = [
         "funding_history",
         "open_interest_history",
-        "options_summary_history",
     ]
     counts = {table: _count(conn, table) for table in required_tables if _table_exists(conn, table)}
     checks["historical_sources"] = counts
@@ -1944,25 +1943,7 @@ def _repair_historical_sources(actions: list[DbRepairAction]) -> None:
     except Exception as exc:
         results["derivatives_error"] = str(exc)
 
-    try:
-        from src.data.options_flow import OptionsFlowScanner
-
-        scanner = OptionsFlowScanner()
-        summary = scanner.scan_flow() or {}
-        results["options_flow"] = {
-            "unusual_prints": int(summary.get("unusual_prints", 0) or 0),
-            "summary_rows_persisted": int(summary.get("summary_rows_persisted", 0) or 0),
-        }
-    except Exception as exc:
-        results["options_flow_error"] = str(exc)
-
-    inserted_total = 0
-    for key in ("derivatives", "options_flow"):
-        payload = results.get(key)
-        if isinstance(payload, dict):
-            for value in payload.values():
-                if isinstance(value, int):
-                    inserted_total += value
+    inserted_total = sum((results.get("derivatives") or {}).values())
     status = "applied" if inserted_total > 0 else "skipped"
     message = (
         "Backfilled historical source tables from live market snapshots."

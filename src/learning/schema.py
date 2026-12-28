@@ -58,22 +58,6 @@ CREATE TABLE IF NOT EXISTS open_interest_history (
 CREATE INDEX IF NOT EXISTS idx_open_interest_history_lookup
     ON open_interest_history (coin, timestamp_ms DESC);
 
-CREATE TABLE IF NOT EXISTS options_summary_history (
-    source TEXT NOT NULL,
-    coin TEXT NOT NULL,
-    timestamp_ms INTEGER NOT NULL,
-    iv_rank REAL,
-    iv_percentile REAL,
-    skew REAL,
-    call_put_ratio REAL,
-    net_premium_usd REAL,
-    flow_direction TEXT,
-    metadata TEXT NOT NULL DEFAULT '{}',
-    PRIMARY KEY (source, coin, timestamp_ms)
-);
-CREATE INDEX IF NOT EXISTS idx_options_summary_history_lookup
-    ON options_summary_history (coin, timestamp_ms DESC);
-
 CREATE TABLE IF NOT EXISTS decision_snapshots (
     decision_id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL,

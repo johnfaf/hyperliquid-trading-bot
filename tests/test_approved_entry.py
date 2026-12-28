@@ -168,6 +168,17 @@ def test_what_other_exchanges_do_is_noted_but_refuses_nothing(paper, bias, score
     assert meta["confidence"] == pytest.approx(confidence) and meta["volume_confirmed"] is confirmed
 
 
+@pytest.mark.parametrize("side, agrees", [("long", True), ("short", False), (None, None)])
+def test_what_options_traders_think_is_noted_but_changes_no_idea(paper, side, agrees):
+    """An idea against them lost 30% of its confidence, which could refuse it, and one with them won up to 30%."""
+    trader = PaperTrader()
+    paper.setattr(trader.rotation_manager, "decide", lambda *a, **k: RotationDecision("open", "test", 0.8))
+    options = SimpleNamespace(get_flow_signal=lambda coin: {"side": side, "confidence": 0.9} if side else None)
+    trader.execute_strategy_signals([strategy()], regime_data={}, options_scanner=options)
+    _, meta = opened()
+    assert meta["confidence"] == pytest.approx(0.8) and meta["options_flow_aligned"] is agrees
+
+
 def test_the_rule_filter_judges_what_the_steps_before_it_left(paper):
     """It got the first confidence and its answer replaced all that scoring, arena and memory had found out."""
     seen = []

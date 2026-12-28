@@ -1,6 +1,6 @@
 # Hyperliquid Auto-Research Trading Bot
 
-A research bot for Hyperliquid. It looks for profitable traders, works out how they trade, scores what it finds and trades the best of it **on paper**, next to built-in strategies, options flow and other sources. A private dashboard shows what it does and why.
+A research bot for Hyperliquid. It looks for profitable traders, works out how they trade, scores what it finds and trades the best of it **on paper**, next to ideas from large option trades. A private dashboard shows what it does and why.
 
 **It has not shown a profit yet.** Of everything in here only the [crash buyer](docs/crash-buyer.md) passes the [check on past prices](docs/strategy-check.md). Everything runs on paper by default, and new real trades of the main bot are held back whatever the settings say.
 
@@ -334,7 +334,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `BOT_THRESHOLD` | `3` | A stored score from here on means bot. Strategies found in such a wallet are not used |
 | `KELLY_MULTIPLIER` | `0.25` | Fraction of full Kelly (0.25 = quarter) |
 | `FUNDING_RISK_ENABLED` | `true` | Block trades against expensive funding |
-| `OPTIONS_FLOW_ENABLED` | `true` | Enable options flow scanner |
+| `OPTIONS_FLOW_ENABLED` | `true` | Follow large option trades on Deribit, on paper. [Two years of them made no profit](docs/strategy-check.md#options-traders-28-december-2026) |
 | `LIGHTER_ENABLED` | `true` | Enable Lighter exchange adapter |
 | `LIVE_TRADING_ENABLED` | `false` | First live-control switch; must be paired with `LIVE_TRADING_DUAL_CONTROL_CONFIRM=true` before real orders are allowed |
 | `LIVE_TRADING_DUAL_CONTROL_CONFIRM` | `false` | Second live-control switch; prevents a single env var from enabling real-money trading |

@@ -163,6 +163,38 @@ trades hardly ever happen: one in the 1,482,152 trades of two whole days (18 Nov
 Both were taken out. The practice account for [Polymarket's rewards](polymarket-rewards.md) has nothing to do with them
 and stays.
 
+## Options traders (28 December 2026)
+
+The bot adds up large option trades of the last 24 hours in Bitcoin and Ether on Deribit, the largest crypto exchange for
+options. Bought calls and sold puts are bets on a higher price, the others on a lower one. If at least 65% of the money went
+one way, that is an idea. A trade counts from $10,000, and if it is large beside the contracts that are open. Deribit
+publishes all past trades, so this was tested on 764 days, 21 November 2024 to 24 December 2026, and 14.9 million trades.
+It does not publish how many contracts were open at the time. In their place the test took all contracts that had been
+bought and sold in large trades until then. On 27 December 2026, when both were known, that gave the same answer for 203 of
+213 trades.
+
+| Reading | Trades | Result per trade after costs |
+|---|---|---|
+| The rule of the bot | 683 | -0.11% (-0.28% to +0.08%) |
+| The same, without a look at the open contracts | 260 | -0.31% (-0.55% to -0.06%) |
+| Only trades from $100,000 | 252 | -0.25% (-0.55% to +0.05%) |
+| All trades, each by how much its price moves with the coin | 1,824 | -0.18% (-0.30% to -0.06%) |
+
+Each trade was closed as the bot would have: at 2.5% loss, at 7% gain, or after 18 hours. Costs are 0.19%.
+
+- **The lean says nothing about the next day.** 24 hours later the coin had moved 0.07% that way (-0.11% to +0.25%).
+- **Very clear leans did better, but that is no proof.** With a confidence of 0.60 or more, which is the case in 3% of all
+  hours, the coin went 0.71% that way in 24 hours (+0.14% to +1.34%). Traded as above, with their stops, these 152 ideas
+  still lost 0.08% each (-0.41% to +0.30%). Sixty such numbers were compared, so a few lie this far from zero by luck alone.
+  The [signal recorder](signal-recorder.md) writes down every lean, so new ones can decide this.
+
+So these ideas stay on paper. Until this test the lean also made other ideas in Bitcoin and Ether weaker by 30% when it was
+against them, and up to 30% stronger when it was with them. Both went out: now it is only noted.
+
+The test also showed three faults of the scanner, all repaired: after a start it knew only the last 500 trades instead of
+24 hours, with more than 500 large trades in a day it forgot the largest ones, and if Deribit did not say how many contracts
+were open, every trade counted as a new bet.
+
 ## Limits
 
 - Prices and funding are from Binance USD-M futures, because Hyperliquid's API only serves

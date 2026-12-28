@@ -525,13 +525,9 @@ class PaperTrader:
         confidence = float(trade_signal.confidence or 0.0)
         source_accuracy = float(getattr(trade_signal, "source_accuracy", 0.0) or 0.0)
         rotation_score = self.rotation_manager.candidate_score(trade_signal, regime_data=regime_data)
-        confirmation_bonus = 0.0
-        if sig.get("volume_confirmed"):
-            confirmation_bonus += 0.05
-        if sig.get("options_flow_aligned"):
-            confirmation_bonus += 0.05
+        confirmation_bonus = 0.05 if sig.get("volume_confirmed") else 0.0
         side_penalty = 0.0
-        if str(sig.get("side", "") or "").lower() == "short" and confirmation_bonus <= 0:
+        if str(sig.get("side", "") or "").lower() == "short" and not confirmation_bonus:
             side_penalty = 0.05
         return round(
             confidence * 0.40
@@ -673,26 +669,10 @@ class PaperTrader:
                             signal.get("side"), signal.get("coin"), e,
                         )
 
-                # Options flow confirmation
-                if options_scanner:
-                    try:
-                        flow_signal = options_scanner.get_flow_signal(signal["coin"])
-                        if flow_signal:
-                            if flow_signal["side"] == signal["side"]:
-                                boost = 1.0 + flow_signal["confidence"] * 0.3
-                                signal["confidence"] = min(signal.get("confidence", 0.5) * boost, 1.0)
-                                signal["options_flow_aligned"] = True
-                                logger.debug(f"Options flow confirms {signal['side']} {signal['coin']}")
-                            else:
-                                signal["confidence"] = signal.get("confidence", 0.5) * 0.7
-                                signal["options_flow_aligned"] = False
-                    except Exception as e:
-                        signal["options_flow_aligned"] = False
-                        logger.debug(
-                            "CONFIRM options_flow errored for %s %s "
-                            "(treating as not-aligned): %s",
-                            signal.get("side"), signal.get("coin"), e,
-                        )
+                # Which way options traders lean is only noted: it says nothing about the next day (docs/strategy-check.md).
+                flow = options_scanner.get_flow_signal(signal["coin"]) if options_scanner else None
+                if flow:
+                    signal["options_flow_aligned"] = flow["side"] == signal["side"]
 
                 # Attach strategy reference
                 signal["strategy"] = strategy

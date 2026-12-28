@@ -28,12 +28,13 @@ def _rules(now):
         return now - timedelta(days=days)
 
     # Nothing writes or reads these any more.  The questions come last: in Postgres their looks and answers go with them.
-    old = (("price_points", "timestamp_ms"), ("market_snapshots", "observed_at_ms"), ("trades", "timestamp_ms"),
-           ("tokens", "last_seen_ms"), ("markets", "last_seen_ms"))
+    old = (("polymarket_price_points", "timestamp_ms"), ("polymarket_market_snapshots", "observed_at_ms"),
+           ("polymarket_trades", "timestamp_ms"), ("polymarket_tokens", "last_seen_ms"), ("polymarket_markets", "last_seen_ms"),
+           ("options_summary_history", "timestamp_ms"))
     return [("data_source_health_history", "id", "observed_at", ago(SOURCE_HEALTH_DAYS).isoformat()),
             ("strategy_scores", "id", "timestamp", ago(SCORE_DAYS).isoformat()),
             ("position_snapshots", "id", "timestamp", ago(HOLDINGS_DAYS).isoformat()),
-            *((f"polymarket_{name}", when, when, int(now.timestamp() * 1000)) for name, when in old)]
+            *((table, when, when, int(now.timestamp() * 1000)) for table, when in old)]
 
 
 def _delete_some(table, order, when, oldest):

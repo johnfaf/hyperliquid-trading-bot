@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import config
+from src.core.data_source_registry import DataSourceRegistry
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
 from src.core.price_text import price_text
 from src.data import database as db, decision_journal, refusals, signal_log
@@ -249,6 +250,18 @@ def test_a_source_shows_what_its_ideas_became(client):
     refuse("Low confidence 14% < 40%", source="options_flow", hours_ago=30)
     seen = row("Options traders")
     assert (seen["ideas"], seen["trades"], seen["refused"]) == (3, 1, "Too little confidence")
+
+
+def test_the_options_market_shows_which_way_it_leans():
+    running("options_flow")
+    feeds = DataSourceRegistry()
+    state.set_components(data_source_registry=feeds)
+    assert row("Options traders")["now"] == "No look at the options market yet."
+    feeds.mark_up("options_flow", metadata={"leans": {"BTC": "41 bets, 27% net up", "ETH": "13 bets, 15% net down"}})
+    assert row("Options traders")["now"] == (
+        "In the last 24 hours: BTC 41 bets, 27% net up. ETH 13 bets, 15% net down.")
+    feeds.mark_down("options_flow", reason="Deribit did not answer for 2 of 2 coins.")
+    assert row("Options traders")["state"] == parts.BROKEN
 
 
 def test_the_loss_limits_say_in_plain_words_why_nothing_opens(monkeypatch):
@@ -690,7 +703,7 @@ def test_a_stop_of_real_orders_is_kept_and_shown(client):
 
 def test_the_tests_of_the_past_are_shown_with_their_numbers(client):
     page = client.get("/tested").text
-    assert "1 of 45" in page and "12 of 31" in page and "33%" in page
+    assert "1 of 46" in page and "12 of 31" in page and "33%" in page
     for rule in tested.ENTRY_RULES["rows"]:
         assert str(rule["name"]).replace("'", "&#39;") in page, rule
         assert rule["used"] in tested.USED

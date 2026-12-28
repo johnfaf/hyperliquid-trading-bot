@@ -250,14 +250,10 @@ def test_fast_cycle_records_the_copy_scan_once_known_and_the_wallet_list(log, cl
 def test_options_flow_is_recorded_even_below_the_trading_threshold(log, monkeypatch):
     from src.data.options_flow import OptionsFlowScanner
     scanner = OptionsFlowScanner()
-    monkeypatch.setattr(scanner, "_persist_summary_history", lambda: 0)
-    monkeypatch.setattr(scanner, "get_spot_price", lambda ticker: 90_000.0)
-    monkeypatch.setattr(scanner, "TRACKED_CURRENCIES", [])
-    flow = {"bullish_prints": 3, "bearish_prints": 1, "prints": []}
-    monkeypatch.setattr(scanner, "_rebuild_net_flow", lambda: scanner.net_flow.update(
-        BTC={**flow, "bullish_notional": 55_000, "bearish_notional": 45_000},
-        ETH={**flow, "bullish_notional": 50_000, "bearish_notional": 50_000}))
-    monkeypatch.setattr("src.data.options_flow.TRACKED_CURRENCIES", [])
+    look = {"direction": "BULLISH", "net_flow": 10_000, "bullish_notional": 55_000, "bearish_notional": 45_000, "total_prints": 4,
+            "conviction_pct": 10.0, "spot_price": 90_000.0, "seen": 9}
+    balanced = {**look, "direction": "NEUTRAL", "net_flow": 0, "conviction_pct": 0.0}
+    monkeypatch.setattr(scanner, "_look", lambda coin, now: {"ticker": coin, **(look if coin == "BTC" else balanced)})
 
     scanner.scan_flow()
 

@@ -100,8 +100,7 @@ def _options(bot, facts):
         return BROKEN, seen["reason"]
     if seen.get("state") not in ("UP", "DEGRADED"):
         return WAITING, "No look at the options market yet."
-    data = seen["metadata"]
-    return ON, f"Saw {many(data.get('total_trades_seen', 0), 'trade')} at the last look, {data.get('unusual_prints', 0)} of them unusual."
+    return ON, "In the last 24 hours: " + ". ".join(f"{coin} {lean}" for coin, lean in seen["metadata"]["leans"].items()) + "."
 
 
 # Source, name, what it does, health record, how it is doing
@@ -109,7 +108,7 @@ IDEAS = (
     ("strategy", "Strategies of other wallets", "Finds out how profitable wallets trade, and does the same.",
      "strategy_identifier", _strategies),
     ("copy_trade", "Copy trading", "Opens the same trade when one of the best wallets opens one.", "copy_trader", _copies),
-    ("options_flow", "Options traders", "Follows large Bitcoin and Ether option trades on Deribit.", "options_flow", _options),
+    ("options_flow", "Options traders", "Goes the way that most of the money in large Bitcoin and Ether option trades went.", "options_flow", _options),
 )
 
 

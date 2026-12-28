@@ -11,7 +11,7 @@ from src.trading.equity_risk import EquityRiskLedger
 
 NOW = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
 OLD = {"polymarket_price_points": "timestamp_ms", "polymarket_market_snapshots": "observed_at_ms", "polymarket_trades": "timestamp_ms",
-       "polymarket_tokens": "last_seen_ms", "polymarket_markets": "last_seen_ms"}
+       "polymarket_tokens": "last_seen_ms", "polymarket_markets": "last_seen_ms", "options_summary_history": "timestamp_ms"}
 KEPT = ("data_source_health_history", "strategy_scores", "position_snapshots")
 
 
@@ -56,8 +56,8 @@ def test_only_rows_older_than_their_limit_go(store):
         fill(store, hours)
 
     assert housekeeping.tidy() == {"data_source_health_history": 2, "strategy_scores": 1, "position_snapshots": 1} | dict.fromkeys(OLD, 5)
-    assert left(store) == [0] * 5 + [3, 4, 4]
-    assert set(housekeeping.tidy().values()) == {0} and left(store) == [0] * 5 + [3, 4, 4]
+    assert left(store) == [0] * len(OLD) + [3, 4, 4]
+    assert set(housekeeping.tidy().values()) == {0} and left(store) == [0] * len(OLD) + [3, 4, 4]
 
 
 def test_a_new_database_does_not_have_the_old_tables(store, caplog):
@@ -74,10 +74,10 @@ def test_a_large_backlog_goes_in_steps(store, monkeypatch):
 
     assert housekeeping._delete_some("polymarket_price_points", "timestamp_ms", "timestamp_ms", int(NOW.timestamp() * 1000)) == 10
     monkeypatch.setattr(housekeeping, "WORK_S", 0)      # No time left
-    assert housekeeping.tidy() == {} and left(store) == [20] + [30] * 7
+    assert housekeeping.tidy() == {} and left(store) == [20] + [30] * (len(OLD) + len(KEPT) - 1)
     monkeypatch.setattr(housekeeping, "WORK_S", 10)
     housekeeping.tidy()
-    assert left(store) == [0] * 5 + [5, 5, 5]
+    assert left(store) == [0] * len(OLD) + [5, 5, 5]
 
 
 def test_one_broken_table_does_not_stop_the_others(store, monkeypatch, caplog):
