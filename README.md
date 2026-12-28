@@ -10,14 +10,14 @@ A research bot for Hyperliquid. It looks for profitable traders, works out how t
 git clone https://github.com/johnfaf/hyperliquid-trading-bot && cd hyperliquid-trading-bot
 pip install -r requirements.txt
 
-# Fill a database with made-up data and run a backtest (no keys, no network)
+# Try the backtester on made-up data (no keys, no network)
 python scripts/seed_and_replay.py
 
 # Run the bot, on paper. Set DASHBOARD_AUTH_TOKEN first to open its dashboard
 python main.py
 ```
 
-`seed_and_replay.py` writes 3 wallets, 5 strategies and about 600 fills and runs the backtester on them. It uses `seed=42`, so the result is the same on every machine.
+`seed_and_replay.py` writes 3 wallets, 5 strategies and about 600 fills into `data/example.db`, away from the bot's own database, and runs the backtester on them. It uses `seed=42`, so the result is the same on every machine.
 
 All guides, with one line about each: [docs/README.md](docs/README.md).
 
@@ -183,7 +183,6 @@ python scripts/seed_and_replay.py --seed-only  # Just populate DB
 python scripts/seed_and_replay.py --sweep      # Seed + parameter sweep
 python scripts/replay_decision_cycle.py        # Replay recent approve/reject outcomes
 python scripts/run_crash_monte_carlo.py        # Crash stress test
-python scripts/run_rotation_shadow_mode.py     # 7-day rotation shadow mode
 ```
 
 ## Live Safety And Scaling
@@ -374,8 +373,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `VAULT_TOKEN` | _(none)_ | Vault token (when provider is `hashicorp`) |
 | `VAULT_SECRET_PATH` | _(none)_ | Vault secret path (when provider is `hashicorp`) |
 | `ROTATION_ENGINE_ENABLED` | `true` | Enable rotation decision engine |
-| `ROTATION_DRY_RUN_TELEMETRY` | `false` | Shadow mode: simulate replacements and log telemetry only |
-| `ROTATION_SHADOW_MODE_DAYS` | `0` | Planned shadow window length for operations logging |
+| `ROTATION_DRY_RUN_TELEMETRY` | `false` | Only write to the log which trades would be swapped for better ideas |
 | `FIREWALL_MAX_SIGNALS_PER_SOURCE_PER_DAY` | `0` | Per-source daily firewall pass cap (`0` disables cap) |
 | `FIREWALL_CANARY_MODE` | `false` | Enable firewall canary constraints |
 | `FIREWALL_CANARY_MAX_POSITIONS` | `2` | Max open positions enforced when firewall canary mode is on |
@@ -448,7 +446,7 @@ docker run -p 127.0.0.1:8080:8080 -v "$(pwd)/data:/data" -e HL_BOT_DB=/data/bot.
 
 **"Passed: 0 | Rejected: N signals"** — Open **Refusals** in the dashboard: it names every reason in plain words, how often it was given, and whether refusing turned out to be right.
 
-**"No fills found"** — No wallet search has finished yet. The bot starts one by itself, it takes about 40 minutes. For made-up data run `python scripts/seed_and_replay.py`.
+**"No fills found"** — No wallet search has finished yet. The bot starts one by itself, it takes about 40 minutes. To try the backtester before, on made-up data, run `python scripts/seed_and_replay.py`.
 
 **"Packages are missing"** — The bot names them and does not start. `python -m pip install --require-hashes -r requirements.lock` installs everything it needs, in the tested versions.
 

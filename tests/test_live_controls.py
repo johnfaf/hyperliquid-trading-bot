@@ -9,7 +9,6 @@ import pytest
 
 import config
 import main
-from src.core import boot
 from src.core.api_manager import Priority
 from src.core.cycles.fast_cycle import check_file_kill_switch, run_fast_cycle
 from src.core.cycles.reporting_cycle import run_reporting
@@ -83,74 +82,6 @@ def test_live_trader_extracts_resting_order_ids_from_hyperliquid_statuses():
     }
 
     assert LiveTrader._extract_resting_order_ids(result) == [123, 456, 789]
-
-
-def test_shadow_mode_allows_missing_rotation_threshold_envs(monkeypatch):
-    logger = logging.getLogger("test-shadow")
-    monkeypatch.setattr(config, "ROTATION_ENGINE_ENABLED", True)
-    monkeypatch.setattr(config, "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", True)
-    monkeypatch.setattr(config, "ROTATION_DRY_RUN_TELEMETRY", True)
-    monkeypatch.setattr(config, "ROTATION_SHADOW_MODE_DAYS", 7)
-
-    required = [
-        "PORTFOLIO_REPLACEMENT_THRESHOLD",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_CYCLE",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_HOUR",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_DAY",
-        "PORTFOLIO_FORCED_EXIT_COOLDOWN_MINUTES",
-        "PORTFOLIO_ROUND_TRIP_BLOCK_MINUTES",
-        "PORTFOLIO_MAX_COIN_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_SIDE_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_CLUSTER_EXPOSURE_PCT",
-        "PORTFOLIO_TRANSACTION_COST_WEIGHT",
-        "PORTFOLIO_CHURN_PENALTY",
-        "PORTFOLIO_EXPECTED_SLIPPAGE_BPS",
-    ]
-    for env_name in required:
-        monkeypatch.delenv(env_name, raising=False)
-
-    boot.validate_operational_controls(logger)
-
-
-def test_default_rotation_controls_allow_built_in_thresholds(monkeypatch):
-    logger = logging.getLogger("test-live-default-thresholds")
-    monkeypatch.setattr(config, "ROTATION_ENGINE_ENABLED", True)
-    monkeypatch.setattr(config, "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", False)
-    monkeypatch.setattr(config, "ROTATION_DRY_RUN_TELEMETRY", False)
-
-    required = [
-        "PORTFOLIO_REPLACEMENT_THRESHOLD",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_CYCLE",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_HOUR",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_DAY",
-        "PORTFOLIO_FORCED_EXIT_COOLDOWN_MINUTES",
-        "PORTFOLIO_ROUND_TRIP_BLOCK_MINUTES",
-        "PORTFOLIO_MAX_COIN_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_SIDE_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_CLUSTER_EXPOSURE_PCT",
-        "PORTFOLIO_TRANSACTION_COST_WEIGHT",
-        "PORTFOLIO_CHURN_PENALTY",
-        "PORTFOLIO_EXPECTED_SLIPPAGE_BPS",
-    ]
-    for env_name in required:
-        monkeypatch.delenv(env_name, raising=False)
-
-    boot.validate_operational_controls(logger)
-
-
-def test_live_mode_still_requires_explicit_rotation_threshold_envs(monkeypatch):
-    logger = logging.getLogger("test-live-thresholds")
-    monkeypatch.setattr(config, "ROTATION_ENGINE_ENABLED", True)
-    monkeypatch.setattr(config, "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", True)
-    monkeypatch.setattr(config, "ROTATION_DRY_RUN_TELEMETRY", False)
-
-    monkeypatch.delenv("PORTFOLIO_REPLACEMENT_THRESHOLD", raising=False)
-
-    try:
-        boot.validate_operational_controls(logger)
-        assert False, "Expected RuntimeError when live mode lacks explicit thresholds"
-    except RuntimeError as exc:
-        assert "PORTFOLIO_REPLACEMENT_THRESHOLD" in str(exc)
 
 
 def test_signal_from_execution_dict_preserves_trade_metadata():

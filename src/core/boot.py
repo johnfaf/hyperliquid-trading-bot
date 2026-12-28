@@ -4,7 +4,6 @@ import logging.handlers
 import os
 import re
 import sys
-from datetime import datetime, timedelta, timezone
 from importlib import metadata
 from pathlib import Path
 
@@ -99,66 +98,7 @@ def validate_dependencies(logger: logging.Logger) -> None:
     if missing:
         raise RuntimeError(f"Packages are missing: {', '.join(missing)}. Install them with: "
                            "python -m pip install --require-hashes -r requirements.lock")
-    validate_operational_controls(logger)
     validate_wallet_security_controls(logger)
-
-
-def validate_operational_controls(logger: logging.Logger) -> None:
-    """
-    Validate rotation-engine operational controls at boot.
-
-    Built-in portfolio rotation defaults are now deliberate and validated in
-    config, so explicit env-only thresholds are optional by default.  Teams
-    that want stricter deployment discipline can still force env-provided
-    thresholds via ROTATION_REQUIRE_EXPLICIT_THRESHOLDS=true.
-    """
-    if not getattr(config, "ROTATION_ENGINE_ENABLED", False):
-        return
-    if not getattr(config, "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", True):
-        logger.info("Rotation engine enabled with built-in threshold defaults.")
-        return
-
-    required_envs = [
-        "PORTFOLIO_REPLACEMENT_THRESHOLD",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_CYCLE",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_HOUR",
-        "PORTFOLIO_MAX_REPLACEMENTS_PER_DAY",
-        "PORTFOLIO_FORCED_EXIT_COOLDOWN_MINUTES",
-        "PORTFOLIO_ROUND_TRIP_BLOCK_MINUTES",
-        "PORTFOLIO_MAX_COIN_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_SIDE_EXPOSURE_PCT",
-        "PORTFOLIO_MAX_CLUSTER_EXPOSURE_PCT",
-        "PORTFOLIO_TRANSACTION_COST_WEIGHT",
-        "PORTFOLIO_CHURN_PENALTY",
-        "PORTFOLIO_EXPECTED_SLIPPAGE_BPS",
-    ]
-    missing = [env for env in required_envs if not str(os.environ.get(env, "")).strip()]
-    shadow_mode = bool(getattr(config, "ROTATION_DRY_RUN_TELEMETRY", True))
-    if missing:
-        if shadow_mode:
-            logger.warning(
-                "Rotation shadow mode enabled with missing explicit threshold env vars: %s. "
-                "Using config defaults for shadow simulation; set these env vars before "
-                "live replacement mode.",
-                ", ".join(missing),
-            )
-        else:
-            raise RuntimeError(
-                "Rotation engine is enabled but explicit threshold env vars are missing: "
-                + ", ".join(missing)
-            )
-    else:
-        logger.info("Rotation operational controls validated (explicit thresholds present).")
-
-    if shadow_mode:
-        shadow_days = max(int(getattr(config, "ROTATION_SHADOW_MODE_DAYS", 7)), 1)
-        end_at = datetime.now(timezone.utc) + timedelta(days=shadow_days)
-        logger.info(
-            "Rotation shadow mode active: replacements will be simulated only for %sd "
-            "(window end target %s).",
-            shadow_days,
-            end_at.isoformat(),
-        )
 
 
 def validate_wallet_security_controls(logger: logging.Logger) -> None:

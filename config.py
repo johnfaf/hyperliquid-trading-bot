@@ -848,10 +848,6 @@ ROTATION_ENGINE_ENABLED = os.environ.get(
 ROTATION_DRY_RUN_TELEMETRY = os.environ.get(
     "ROTATION_DRY_RUN_TELEMETRY", "false"
 ).lower() in ("true", "1", "yes")
-ROTATION_SHADOW_MODE_DAYS = int(os.environ.get("ROTATION_SHADOW_MODE_DAYS", "0"))
-ROTATION_REQUIRE_EXPLICIT_THRESHOLDS = os.environ.get(
-    "ROTATION_REQUIRE_EXPLICIT_THRESHOLDS", "false"
-).lower() in ("true", "1", "yes")
 
 # ─── Decision Firewall ─────────────────────────────────────────
 # Minimum signal confidence to pass the firewall.
@@ -1361,7 +1357,6 @@ def _validate_config_bounds() -> None:
         ("TRADER_MIN_CLOSED_TRADES", 0, 100_000, 10),
         ("PORTFOLIO_CHURN_PENALTY", 0.0, 1.0, 0.02),
         ("PORTFOLIO_MIN_HOLD_MINUTES", 0, 525_600, 60),
-        ("ROTATION_SHADOW_MODE_DAYS", 0, 365, 0),
         ("FUNDING_NEGATIVE_THRESHOLD", -1.0, 0.0, -0.001),
         ("FUNDING_POSITIVE_THRESHOLD", 0.0, 1.0, 0.003),
         ("LIVE_CANARY_MAX_ORDER_USD", 10.0, 1_000_000.0, 25.0),
