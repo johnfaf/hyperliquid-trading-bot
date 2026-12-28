@@ -182,6 +182,7 @@ python scripts/seed_and_replay.py              # Seed sample data + backtest
 python scripts/seed_and_replay.py --seed-only  # Just populate DB
 python scripts/seed_and_replay.py --sweep      # Seed + parameter sweep
 python scripts/replay_decision_cycle.py        # Replay recent approve/reject outcomes
+python -m scripts.investor_report --window 90d # Paper results next to Bitcoin, copies of random wallets and doing nothing
 python scripts/run_crash_monte_carlo.py        # Crash stress test
 ```
 
