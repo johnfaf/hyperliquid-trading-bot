@@ -3734,6 +3734,7 @@ def test_execute_signal_rejects_only_quarantined_churn_coin(monkeypatch):
     monkeypatch.setattr(trader, "_refresh_external_kill_switch", lambda: False)
     monkeypatch.setattr(trader, "check_daily_loss", lambda refresh_from_fills=True: False)
     monkeypatch.setattr(trader, "_get_source_policy", lambda signal: {})
+    monkeypatch.setattr(trader, "get_firewall_positions", lambda: [])       # Else it asks the real exchange.
     monkeypatch.setattr("src.trading.live_trader.db.set_bot_state", lambda *args, **kwargs: True)
     trader._quarantine_protective_churn_coin("TRUMP", "test")
 
