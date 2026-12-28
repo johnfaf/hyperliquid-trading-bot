@@ -74,6 +74,12 @@ class EquityRiskLedger:
                 VALUES(?,?,?,?,?,?,?,?,?,?)""",
                          (account, stamp, equity, cash, exposure, complete, peak, drawdown, baseline, baseline_at))
 
+    def forget(self, account):
+        """For an account that starts anew: what it was worth before is neither a gain nor a loss of the new one."""
+        with closing(sqlite3.connect(self.path, timeout=5)) as conn, conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='account_equity_samples'").fetchone():
+                conn.execute("DELETE FROM account_equity_samples WHERE account=?", (account,))
+
     def status(self, account, *, now, daily_loss_pct=.03, max_drawdown_pct=.10, daily_loss_usd=None, max_age_seconds=900,
                peak_days=None):
         """``peak_days`` measures the drawdown from the best value of that many days instead of the best one ever.

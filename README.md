@@ -151,7 +151,7 @@ python main.py --once             # Single discovery + trading cycle, then exit
 python main.py --core-only        # Minimal profile (no optional scanners)
 python main.py --report           # Generate a report and exit
 python main.py --status           # Print current status
-python main.py --reset-paper      # Wipe paper trades, reset to $10k balance
+python main.py --reset-paper      # Delete the paper trades and start again with $10,000, or with --reset-balance 2000
 
 # Backtester
 python -m src.backtest.backtester --all-golden                  # Backtest the wallets whose copies would have paid

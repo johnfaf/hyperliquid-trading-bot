@@ -134,6 +134,15 @@ def ideas(*coins):
              "parameters": {"coins": [coin], "avg_leverage": 2}} for coin in coins]
 
 
+def test_an_account_that_starts_anew_does_not_answer_for_the_old_one(bot, monkeypatch):
+    """After --reset-paper to less money, the loss limits took the difference for a loss and refused every idea."""
+    as_on_the_server(bot, monkeypatch)
+    db.reset_paper_trades(2_000.0)
+    as_on_the_server(bot, monkeypatch)
+    strategy(bot)
+    assert [t["coin"] for t in db.get_open_paper_trades()] == ["BTC"], verdicts()
+
+
 def test_an_older_trade_without_a_price_holds_the_next_one_back(bot, monkeypatch):
     monkeypatch.setattr(config, "PAPER_PORTFOLIO_GUARD_ENABLED", True)
     bot.paper_trader.check_open_positions(mids={})      # Writes down what the account is worth.

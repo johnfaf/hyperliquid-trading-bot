@@ -25,6 +25,8 @@ import threading
 import time
 from unittest.mock import patch
 
+import pytest
+
 import config
 
 from src.core.boot import _run_safe_repair_inline, init_database
@@ -196,11 +198,13 @@ def test_legacy_blocking_mode(monkeypatch, caplog):
     )
 
 
-def test_skip_when_safe_auto_repair_disabled(monkeypatch, caplog):
-    """DB_SAFE_AUTO_REPAIR_ON_BOOT=false short-circuits the entire path."""
+@pytest.mark.parametrize("enabled, how", [(False, {}), (True, {"repair": False})])
+def test_skip_when_safe_auto_repair_disabled(monkeypatch, caplog, enabled, how):
+    """DB_SAFE_AUTO_REPAIR_ON_BOOT=false short-circuits the entire path, and so does --reset-paper."""
     monkeypatch.setattr(
-        config, "DB_SAFE_AUTO_REPAIR_ON_BOOT", False, raising=False,
+        config, "DB_SAFE_AUTO_REPAIR_ON_BOOT", enabled, raising=False,
     )
+    monkeypatch.setattr(config, "BOOT_SAFE_REPAIR_BACKGROUND", False)
     monkeypatch.setattr("src.data.database.init_db", lambda: None)
     monkeypatch.setattr("src.data.database.restore_from_json", lambda: False)
 
@@ -212,7 +216,7 @@ def test_skip_when_safe_auto_repair_disabled(monkeypatch, caplog):
 
     with patch("src.data.db_audit.run_startup_safe_repair", _should_not_run):
         logger = logging.getLogger("test_safe_repair_skipped")
-        init_database(logger)
+        init_database(logger, **how)
 
     # Neither blocking nor background path ran -- safe-repair is fully
     # disabled.

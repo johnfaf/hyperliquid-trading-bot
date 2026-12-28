@@ -190,15 +190,18 @@ def _run_safe_repair_inline(logger: logging.Logger) -> None:
         logger.warning("Startup DB safe-repair failed: %s", exc)
 
 
-def init_database(logger: logging.Logger) -> None:
-    """Initialize DB and restore from backup if needed."""
+def init_database(logger: logging.Logger, repair: bool = True) -> None:
+    """Initialize DB and restore from backup if needed.
+
+    A command that ends at once goes without the repair: the end would cut it off between the two databases.
+    """
     from src.data.database import init_db, restore_from_json
     from src.discovery.golden_wallet import init_golden_tables
     init_db()
     init_golden_tables()  # The dashboard reads them, and the first search that fills them takes a while.
     if restore_from_json():
         logger.info("Restored DB from backup (post-deploy recovery)")
-    if not getattr(config, "DB_SAFE_AUTO_REPAIR_ON_BOOT", True):
+    if not (repair and getattr(config, "DB_SAFE_AUTO_REPAIR_ON_BOOT", True)):
         return
 
     # ★ MITIGATION (May 2026): on a large /data/bot.db the

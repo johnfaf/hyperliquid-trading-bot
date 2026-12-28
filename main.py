@@ -954,7 +954,7 @@ def main():
 
     # Commands that don't need the full bot
     if args.reset_paper:
-        init_database(setup_logging())
+        init_database(setup_logging(), repair=False)
         balance = args.reset_balance or config.PAPER_TRADING_INITIAL_BALANCE
         if _refuse_destructive_cli_if_live("--reset-paper", args):
             raise SystemExit(2)

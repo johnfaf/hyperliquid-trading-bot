@@ -1691,6 +1691,8 @@ def reset_paper_trades(initial_balance: float = None):
                 winning_trades = 0,
                 last_updated = EXCLUDED.last_updated
         """, (1, initial_balance, now))
+    from src.trading.equity_risk import PAPER_ACCOUNT, paper_ledger
+    paper_ledger().forget(PAPER_ACCOUNT)
 
     logger.info(f"Paper trades reset: cleared {open_count} open + {closed_count} closed trades, "
                f"balance reset to ${initial_balance:,.2f}")
