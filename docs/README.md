@@ -7,7 +7,7 @@
 - [Copying wallets](copying-wallets.md): whom the bot copies, and why that stays on paper.
 - [Reward offers on Polymarket](polymarket-rewards.md): earns Polymarket's daily rewards with practice money.
 - [Strategy check](strategy-check.md): one command says whether a strategy has an edge after costs.
-- [Signal recorder](signal-recorder.md): keeps what copy trading, options and Polymarket said, to test it later.
+- [Signal recorder](signal-recorder.md): keeps what copy trading, the options scanner and the LLM filter said, to test it later.
 - [Price watch](paper-watch.md): looks at open paper trades every five seconds.
 - [Decision evidence](decision-evidence.md): what the numbers on the decision and trade pages mean.
 - [Trade quality](trade-quality-lab.md): the page about costs, exits and short trades in Bitcoin.

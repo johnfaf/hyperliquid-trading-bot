@@ -1,11 +1,11 @@
 # Signal recorder
 
-Options flow, Polymarket, whale prints and the LLM filter cannot be tested on past prices,
-because nothing else keeps what they saw. The trades of a wallet can be looked up
+Prices alone cannot test every signal. The trades of a wallet can be looked up
 ([copying wallets](copying-wallets.md)), but not which wallets the bot would have chosen that day.
-The recorder keeps all of it from now on, including signals the bot ignored, so the
-[strategy check](strategy-check.md) can judge each source later. It only observes: it never
-places, changes or blocks a trade.
+Deribit publishes past option trades, but not how many contracts were open then. And nobody can say
+afterwards what the LLM filter would have said. The recorder keeps all of it from now on, including
+signals the bot ignored, so the [strategy check](strategy-check.md) can judge each source later. It
+only observes: it never places, changes or blocks a trade.
 
 It is on by default and starts with the bot. There is nothing to run.
 
@@ -38,9 +38,10 @@ position is held until the source wallet was seen to close or halve it, or for
 |---|---|---|
 | `copy_trade` | Every change in a followed wallet's positions, including exits | Every followed wallet is checked at least once a minute |
 | `options_flow` | Each scan's net direction for BTC and ETH | Also when below the trading threshold |
-| `polymarket` | Each signal, its market and probability | Raw odds are still deleted after `POLYMARKET_HISTORY_RETENTION_DAYS` |
-| `whale_trade` | Each large print, once | |
 | `llm_approved`, `llm_rejected` | Each LLM filter verdict | Judge both: the filter helps only if approved does better |
+
+Files of versions before 28 December 2026 also hold `polymarket` and `whale_trade`, two sources that were
+[tested and taken out](strategy-check.md#polymarkets-odds-and-large-trades-28-december-2026).
 
 Once a day it also keeps the full list of wallets that were considered, chosen or not, with
 their statistics that day. Testing only the wallets that were chosen would make copying look

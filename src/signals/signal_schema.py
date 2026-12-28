@@ -33,10 +33,8 @@ class SignalSource(str, Enum):
     STRATEGY = "strategy"
     COPY_TRADE = "copy_trade"
     OPTIONS_FLOW = "options_flow"
-    POLYMARKET = "polymarket"
     ARENA_CHAMPION = "arena_champion"
     MANUAL = "manual"
-    WHALE_TRADE = "whale_trade"
 
 
 class SignalStrength(str, Enum):
@@ -311,12 +309,8 @@ def signal_from_execution_dict(execution: Dict[str, Any]) -> TradeSignal:
         source = SignalSource.COPY_TRADE
     elif source_raw == SignalSource.OPTIONS_FLOW.value:
         source = SignalSource.OPTIONS_FLOW
-    elif source_raw == SignalSource.POLYMARKET.value:
-        source = SignalSource.POLYMARKET
     elif source_raw == SignalSource.ARENA_CHAMPION.value:
         source = SignalSource.ARENA_CHAMPION
-    elif source_raw == SignalSource.WHALE_TRADE.value:
-        source = SignalSource.WHALE_TRADE
     else:
         source = SignalSource.STRATEGY
 
@@ -419,32 +413,4 @@ def signal_from_options_flow(ticker: str, direction: str,
         source=SignalSource.OPTIONS_FLOW,
         reason=f"Options flow: net ${net_flow:,.0f} {direction} across {prints} prints",
         options_flow_aligned=True,
-    )
-
-
-def signal_from_whale_trade(coin: str, whale_side: str, notional: float,
-                            exchange: str = "crypto.com",
-                            confidence: float = 0.55) -> TradeSignal:
-    """Helper: create a TradeSignal from whale trade detection.
-
-    Args:
-        coin: Coin symbol (e.g., "BTC", "ETH")
-        whale_side: "buy" or "sell" from whale trade
-        notional: Trade notional value in USD
-        exchange: Exchange name (default "crypto.com")
-        confidence: Signal confidence (default 0.55, can be adjusted for notional size)
-
-    Returns:
-        TradeSignal with whale trade direction inferred from side
-    """
-    # Infer signal direction: whale buying = long signal, whale selling = short signal
-    side = SignalSide.LONG if whale_side.lower() == "buy" else SignalSide.SHORT
-
-    return TradeSignal(
-        coin=coin,
-        side=side,
-        confidence=confidence,
-        source=SignalSource.WHALE_TRADE,
-        reason=f"Whale {whale_side.upper()} ${notional:,.0f} on {exchange}",
-        entry_price=0.0,  # No specific entry price for whale signals
     )

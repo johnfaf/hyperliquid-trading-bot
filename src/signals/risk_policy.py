@@ -151,8 +151,6 @@ class RiskPolicyEngine:
             "copy_trade": {"time_limit_hours": 18.0, "breakeven_at_r": 1.0, "trail_after_r": 2.0},
             "options_flow": {"time_limit_hours": 8.0, "breakeven_at_r": 0.75, "trail_after_r": 1.5},
             "arena_champion": {"time_limit_hours": 12.0, "breakeven_at_r": 1.0, "trail_after_r": 1.75},
-            "polymarket": {"time_limit_hours": 16.0, "breakeven_at_r": 1.0, "trail_after_r": 2.0},
-            "whale_trade": {"time_limit_hours": 10.0, "breakeven_at_r": 0.75, "trail_after_r": 1.5},
         }
         configured_profiles = cfg.get("source_profiles", {})
         self.source_profiles = dict(default_source_profiles)

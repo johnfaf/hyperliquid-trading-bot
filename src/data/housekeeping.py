@@ -1,7 +1,8 @@
 """Deletes stored rows that nothing reads any more, so that the database stays small.
 
-Prices of Polymarket questions and check-ups of the data sources alone added more than half a gigabyte a day, and every
-backup copies the whole file.  Each step is one short transaction, so the rest of the bot never waits long.
+Until December 2026 the odds of Polymarket's questions and the check-ups of the data sources added more than half a
+gigabyte a day, and every backup copies the whole file.  Each step is one short transaction, so the rest of the bot
+never waits long.
 """
 from datetime import timedelta
 import logging
@@ -26,15 +27,13 @@ def _rules(now):
     def ago(days):
         return now - timedelta(days=days)
 
-    rules = [("data_source_health_history", "id", "observed_at", ago(SOURCE_HEALTH_DAYS).isoformat()),
-             ("strategy_scores", "id", "timestamp", ago(SCORE_DAYS).isoformat()),
-             ("position_snapshots", "id", "timestamp", ago(HOLDINGS_DAYS).isoformat())]
-    days = config.POLYMARKET_HISTORY_RETENTION_DAYS
-    if days > 0:
-        oldest = int(ago(days).timestamp() * 1000)
-        rules += [("polymarket_price_points", "timestamp_ms", "timestamp_ms", oldest),
-                  ("polymarket_market_snapshots", "observed_at_ms", "observed_at_ms", oldest)]  # No longer written.
-    return rules
+    # Nothing writes or reads these any more.  The questions come last: in Postgres their looks and answers go with them.
+    old = (("price_points", "timestamp_ms"), ("market_snapshots", "observed_at_ms"), ("trades", "timestamp_ms"),
+           ("tokens", "last_seen_ms"), ("markets", "last_seen_ms"))
+    return [("data_source_health_history", "id", "observed_at", ago(SOURCE_HEALTH_DAYS).isoformat()),
+            ("strategy_scores", "id", "timestamp", ago(SCORE_DAYS).isoformat()),
+            ("position_snapshots", "id", "timestamp", ago(HOLDINGS_DAYS).isoformat()),
+            *((f"polymarket_{name}", when, when, int(now.timestamp() * 1000)) for name, when in old)]
 
 
 def _delete_some(table, order, when, oldest):

@@ -760,7 +760,7 @@ def test_the_bot_starts_it_unless_it_is_turned_off(monkeypatch):
         bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
         started = {}
         bot.task_runner = SimpleNamespace(register=lambda name, target, **kwargs: started.update({name: target}))
-        bot.container = SimpleNamespace(polymarket=None, options_scanner=None)
+        bot.container = SimpleNamespace(options_scanner=None)
         bot._register_background_tasks()
         assert ("bg-crash-buyer" in started) is ("bg-crash-buyer" in bot._startup_background_task_names) is enabled
     assert path_for().exists() and str(path_for()).endswith(".crash_buyer.sqlite3")

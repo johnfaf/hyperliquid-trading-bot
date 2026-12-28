@@ -312,7 +312,6 @@ def test_what_the_scan_knew_is_passed_on(book):
 def run_fast_cycle(monkeypatch, container):
     monkeypatch.setattr(fast_cycle, "check_file_kill_switch", lambda _container: False)
     monkeypatch.setattr(fast_cycle, "is_live_trading_active", lambda _container: False)
-    monkeypatch.setattr(fast_cycle, "_scan_whale_trades", lambda _container: None)
     monkeypatch.setattr(fast_cycle, "get_execution_open_positions", lambda _container: [])
     fast_cycle.run_fast_cycle(container, 1)
 

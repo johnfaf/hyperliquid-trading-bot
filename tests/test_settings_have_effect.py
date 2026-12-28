@@ -86,10 +86,9 @@ def built(monkeypatch):
 
 
 @pytest.mark.parametrize("switch, part, slot", [("OPTIONS_FLOW_ENABLED", "options_flow", "options_scanner"),
-                                               ("POLYMARKET_ENABLED", "polymarket", "polymarket"),
                                                ("EVENT_SCANNER_ENABLED", "event_scanner", "event_scanner")])
 def test_a_scanner_that_is_switched_off_is_not_built(monkeypatch, switch, part, slot):
-    """The first two switches stood in the README, and the scanners ran whatever they said."""
+    """The first switch stood in the README, and the scanner ran whatever it said."""
     monkeypatch.setattr("src.data.hyperliquid_client._post", lambda *args, **kwargs: None)
     for wanted in (True, False):
         monkeypatch.setattr(config, switch, wanted)

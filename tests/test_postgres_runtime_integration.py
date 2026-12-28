@@ -37,28 +37,29 @@ def test_old_rows_leave_both_databases(dsn, tmp_path, monkeypatch):
 
     from src.data import housekeeping
 
-    monkeypatch.setattr(config, "POLYMARKET_HISTORY_RETENTION_DAYS", 1)
     monkeypatch.setattr(housekeeping, "STEP_ROWS", 10)
     db.init_db()
-    table = "polymarket_price_points"
-    now = millis(datetime.now(timezone.utc))
+    health, prices, now = "data_source_health_history", "polymarket_price_points", datetime.now(timezone.utc)
+    with db.get_connection(for_read=True) as conn:      # The databases of older versions have this table.
+        conn.execute(f"CREATE TABLE {prices} (token_id TEXT, timestamp_ms INTEGER, price REAL)")
     with db.get_connection() as conn:
-        for minute in range(30):
-            conn.execute(f"INSERT INTO {table} (token_id, timestamp_ms, price) VALUES ('old', ?, .5)", (now - 3 * 86_400_000 + minute,))
-        conn.execute(f"INSERT INTO {table} (token_id, timestamp_ms, price) VALUES ('new', ?, .5)", (now,))
-        conn.execute("INSERT INTO data_source_health_history (observed_at, source_name, status) VALUES (?, 'a', 'UP')",
-                     ((datetime.now(timezone.utc) - timedelta(days=9)).isoformat(),))
+        for n in range(30):
+            conn.execute(f"INSERT INTO {prices} (token_id, timestamp_ms, price) VALUES ('old', ?, .5)", (millis(now) - 60_000 + n,))
+            conn.execute(f"INSERT INTO {health} (observed_at, source_name, status) VALUES (?, 'old', 'UP')",
+                         ((now - timedelta(days=9, seconds=n)).isoformat(),))
+        conn.execute(f"INSERT INTO {health} (observed_at, source_name, status) VALUES (?, 'new', 'UP')", (now.isoformat(),))
     with connect(dsn) as pg:    # The copy has kept rows that the bot's own database no longer has.
-        for minute in range(5):
-            pg.execute(f"INSERT INTO {table} (token_id, timestamp_ms, price) VALUES ('kept', %s, .5)", (now - 9 * 86_400_000 + minute,))
+        for n in range(5):
+            pg.execute(f"INSERT INTO {prices} (token_id, timestamp_ms, price) VALUES ('kept', %s, .5)", (millis(now) - 9 * 86_400_000 + n,))
 
     deleted = housekeeping.tidy()
 
-    assert (deleted[table], deleted[f"{table} in Postgres"]) == (30, 35)
-    assert deleted["data_source_health_history"] == deleted["data_source_health_history in Postgres"] == 1
+    assert (deleted[prices], deleted[f"{prices} in Postgres"]) == (30, 35)
+    assert deleted[health] == deleted[f"{health} in Postgres"] == 30
     with connect(dsn) as pg, db.get_connection(for_read=True) as conn:
         for place in (pg, conn):
-            assert [tuple(row) for row in place.execute(f"SELECT token_id FROM {table}").fetchall()] == [("new",)]
+            assert place.execute(f"SELECT token_id FROM {prices}").fetchall() == []
+            assert [tuple(row) for row in place.execute(f"SELECT source_name FROM {health}").fetchall()] == [("new",)]
 
 
 def test_a_wallet_search_leaves_the_same_rows_in_both_databases(dsn):

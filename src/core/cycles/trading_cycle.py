@@ -325,23 +325,6 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
         except Exception as exc:
             logger.warning("  Regime detection error: %s", exc)
 
-        # ── Phase 3d2: Polymarket Scan ──
-        polymarket_signals = []
-        if container.polymarket:
-            logger.info("Phase 3d2: Polymarket Scan")
-            try:
-                polymarket_signals = container.polymarket.generate_signals(hl_regime=regime_data)
-                sentiment = container.polymarket.get_market_sentiment()
-                logger.info(
-                    "  Polymarket: %d signals, sentiment=%s (conf=%s, markets=%d)",
-                    len(polymarket_signals),
-                    sentiment.get("sentiment", "?"),
-                    f"{sentiment.get('confidence', 0):.0%}",
-                    sentiment.get("markets_analyzed", 0),
-                )
-            except Exception as exc:
-                logger.warning("  Polymarket scan error: %s", exc)
-
         if container.event_scanner:
             container.event_scanner.scan_events()
 
@@ -399,54 +382,6 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
         if container.signal_processor:
             top_strategies = container.signal_processor.process(top_strategies, regime_data=regime_data)
             logger.info("  Post-signal-processor: %d strategies", len(top_strategies))
-
-        # Inject Polymarket signals as synthetic strategies
-        if polymarket_signals:
-            for pm in polymarket_signals:
-                # Default-to-long fallbacks removed. A polymarket signal
-                # without a side is malformed and gets skipped rather than
-                # silently coerced into a long.
-                pm_raw_side = str(pm.get("side", "") or "").strip().lower()
-                if pm_raw_side in {"buy", "long"}:
-                    pm_side = "long"
-                elif pm_raw_side in {"sell", "short"}:
-                    pm_side = "short"
-                else:
-                    logger.debug(
-                        "  Polymarket: skipping signal with no side (coin=%s)",
-                        pm.get("coin", "?"),
-                    )
-                    continue
-                synthetic = {
-                    "id": None,
-                    "name": f"polymarket_{pm.get('coin', 'UNK')}_{pm_side}",
-                    "strategy_type": "event_driven",
-                    "trader_address": "polymarket",
-                    "current_score": pm.get("confidence", 0.5),
-                    "confidence": pm.get("confidence", 0.5),
-                    "direction": pm_side,
-                    "side": pm_side,
-                    "source": "polymarket",
-                    "parameters": {
-                        "coins": [pm.get("coin", "BTC")],
-                        "market": pm.get("polymarket_market", ""),
-                        "probability": pm.get("polymarket_probability", 0),
-                    },
-                    "metrics": {},
-                    "metadata": {
-                        "polymarket_volume_24h": pm.get("polymarket_volume_24h", 0),
-                        "reason": pm.get("reason", ""),
-                    },
-                }
-                top_strategies.append(synthetic)
-            logger.info("  Injected %d Polymarket signals", len(polymarket_signals))
-
-        # Large trades that the fast loop queued.  Options ideas have a route of their own (Phase 4a).
-        whale_queue = getattr(container, "_whale_strategy_queue", None)
-        if whale_queue:
-            top_strategies.extend(whale_queue)
-            logger.info("  Injected %d whale trade signals from fast cycle", len(whale_queue))
-            container._whale_strategy_queue = []
 
         # Paper outcomes are independent of live acknowledgments and positions.
         closed = container.paper_trader.check_open_positions() if container.paper_trader else []

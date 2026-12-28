@@ -1,7 +1,7 @@
 """
 Fast Cycle (Tier 1)
 ===================
-Quick position check + copy-trade scan + whale detection.
+Quick position check + copy-trade scan.
 Runs every 60s between trading cycles.
 
 Extracted from ``HyperliquidResearchBot._fast_cycle``.
@@ -371,8 +371,7 @@ def _record_fast_cycle_failure(container, exc: Exception) -> None:
 
 def run_fast_cycle(container, cycle_count: int) -> None:
     """
-    Check SL/TP on open positions, scan for copy-trade signals,
-    and monitor crypto.com for whale trades.
+    Check SL/TP on open positions and scan for copy-trade signals.
 
     Bookkeeping and live exits are independent: if one step fails, the remaining
     exit steps still run.  The failure is then raised, so it counts towards the
@@ -466,9 +465,6 @@ def run_fast_cycle(container, cycle_count: int) -> None:
                         skip_label="[fast] Live trader requested but not deployable; skipping copy mirroring",
                     )
 
-        # Scan for whale trades on crypto.com and feed into signal pipeline
-        _scan_whale_trades(container)
-
         if check_file_kill_switch(container):
             logger.critical("[fast] Emergency stop requested after fast cycle work")
             return
@@ -540,89 +536,3 @@ def _record_copy_wallets(copy_trader) -> None:
             for trader in db.get_active_traders(valid_only=True)
         ]
     signal_log.daily_roster("copy_trade", roster)
-
-
-def _scan_whale_trades(container) -> None:
-    """Queue large trades on crypto.com as signals for the next trading cycle."""
-    try:
-        scanner = getattr(container, "whale_scanner", None)
-        whales = scanner.scan_whales() if scanner else []
-        if not whales:
-            return
-
-        # Convert whales to signals
-        try:
-            from src.signals.signal_schema import signal_from_whale_trade
-            whale_signals = []
-
-            for whale in whales:
-                # Adjust confidence based on notional size
-                # Larger trades = higher confidence
-                notional = whale.get("notional", 0)
-                base_confidence = 0.55
-                size_bonus = min((notional - 100000) / 1000000, 0.25)  # Up to +0.25
-                confidence = min(base_confidence + size_bonus, 0.95)
-
-                signal = signal_from_whale_trade(
-                    coin=whale["coin"],
-                    whale_side=whale["side"],
-                    notional=whale["notional"],
-                    exchange=whale.get("exchange", "crypto.com"),
-                    confidence=confidence,
-                )
-                whale_signals.append(signal)
-
-            if whale_signals:
-                logger.info(f"[whale] Generated {len(whale_signals)} signals from whale trades")
-
-                # Feed into signal processor if available
-                if hasattr(container, "signal_processor") and container.signal_processor:
-                    try:
-                        # Convert signals back to dict format for signal processor
-                        whale_signal_dicts = [
-                            {
-                                "id": None,
-                                "name": f"whale_{sig.coin}_{sig.side.value}",
-                                "type": "whale_trade",
-                                "coin": sig.coin,
-                                "side": sig.side.value,
-                                "direction": sig.side.value,
-                                "confidence": sig.confidence,
-                                "strategy_type": "whale_detection",
-                                "current_score": sig.confidence,
-                                "source": "whale_trade",
-                                "reason": sig.reason,
-                                "parameters": {
-                                    "coins": [sig.coin],
-                                },
-                                "metadata": {
-                                    "notional": next(
-                                        (w["notional"] for w in whales if w["coin"] == sig.coin), 0
-                                    ),
-                                },
-                            }
-                            for sig in whale_signals
-                        ]
-                        # BUG-3 FIX: actually dispatch whale signals to the
-                        # processor.  Previously the dicts were built and logged
-                        # but never sent, making whale detection purely cosmetic.
-                        # Queue them for the next trading cycle via container
-                        # attribute so they get injected into top_strategies.
-                        if not hasattr(container, "_whale_strategy_queue"):
-                            container._whale_strategy_queue = []
-                        container._whale_strategy_queue.extend(whale_signal_dicts)
-                        logger.info(f"[whale] Queued {len(whale_signal_dicts)} whale signals for next trading cycle")
-                    except Exception as e:
-                        logger.debug(f"[whale] Could not feed signals to processor: {e}")
-
-                # Log whale activity at INFO level
-                for signal in whale_signals:
-                    logger.info(
-                        f"[whale] {signal.reason} | confidence={signal.confidence:.2f}"
-                    )
-
-        except Exception as e:
-            logger.warning(f"[whale] Error converting whale trades to signals: {e}")
-
-    except Exception as e:
-        logger.debug(f"[whale] Whale scan error: {e}")

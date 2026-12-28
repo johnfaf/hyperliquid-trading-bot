@@ -97,18 +97,6 @@ def _default_source_inventory() -> List[Dict[str, Any]]:
             "metadata": {"health_aliases": ["options_flow", "deribit"]},
         },
         {
-            "source_name": "polymarket",
-            "category": "prediction_market",
-            "required": False,
-            "supports_live": True,
-            "supports_historical": False,
-            "point_in_time_safe": True,
-            "min_history_days": 0,
-            "expected_freshness_seconds": 300,
-            "notes": "Odds of crypto questions. Only the last prices are kept.",
-            "metadata": {"health_aliases": ["polymarket"]},
-        },
-        {
             "source_name": "golden_wallets",
             "category": "copy_trading",
             "required": False,
@@ -444,11 +432,6 @@ def collect_source_health_snapshot_rows(registry=None) -> List[Dict[str, Any]]:
     rows_by_source["deribit_options"] = _alias_registry_row(
         "deribit_options", registry_snapshot, ["options_flow", "deribit"]
     )
-    if rows_by_source.get("polymarket", {}).get("status", "UNKNOWN") == "UNKNOWN":
-        # Right after a start the scanner has not looked yet, but the prices of the last run may still be fresh.
-        rows_by_source["polymarket"] = _derive_timestamp_table_health(
-            "polymarket", "polymarket_price_points", "timestamp_ms"
-        )
     rows_by_source["golden_wallets"] = _derive_golden_wallet_health()
     rows_by_source["decision_journal"] = _derive_decision_journal_health()
 

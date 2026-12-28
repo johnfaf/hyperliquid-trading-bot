@@ -186,9 +186,8 @@ def test_only_the_strategys_own_trade_counts_as_open_already(held, goes_on):
     assert bool(DecisionEngine().decide(_breakouts("BTC"), open_positions=_held(1, **held))) is goes_on
 
 
-@pytest.mark.parametrize("source, goes_on", [("polymarket", False), ("copy_trade", True)])
-def test_an_idea_without_a_strategy_is_compared_with_its_own_source(source, goes_on):
-    idea = {"id": None, "name": "polymarket_BTC_long", "strategy_type": "event_driven", "source": "polymarket",
-            "current_score": 0.7, "side": "long", "parameters": {"coins": ["BTC"]}}
-    held = _held(1, coin="BTC", side="long", metadata='{"source": "%s"}' % source)
-    assert bool(DecisionEngine().decide([idea], open_positions=held)) is goes_on
+def test_a_copied_trade_belongs_to_no_strategy():
+    """Neither has a strategy number, and the bot took the copy for the idea's own trade."""
+    idea = {"id": None, "name": "a", "strategy_type": "breakout", "current_score": 0.7, "side": "long", "parameters": {"coins": ["BTC"]}}
+    held = _held(1, coin="BTC", side="long", strategy_id=None, metadata='{"source": "copy_trade"}')
+    assert DecisionEngine().decide([idea], open_positions=held)

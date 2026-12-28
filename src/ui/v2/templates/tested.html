@@ -16,7 +16,7 @@
     <div class="desk-actions"><a class="desk-text-link" href="/research">Studies still running {{ icon("arrow", 15) }}</a></div>
   </header>
   <section class="desk-kpis" aria-label="Tests at a glance">
-    <div><span>Strategy tests passed</span><strong>1 of 43</strong><small>The crash buyer</small></div>
+    <div><span>Strategy tests passed</span><strong>1 of 45</strong><small>The crash buyer</small></div>
     <div><span>Entry rules in use</span><strong>{{ in_use|length }} of {{ rules.rows|length }}</strong><small>The others were removed or never built</small></div>
     <div><span>Hours in which a side is refused</span><strong>{{ "{:.0%}".format(rules.refused.today.one) }}</strong><small>It was {{ "{:.0%}".format(rules.refused.before.one) }} before the test</small></div>
     <div><span>Ideas recorded for later tests</span><strong>{{ "{:,}".format(recorded.ideas) if recorded and not recorded.broken else 0 if not recorded else "Not readable" }}</strong><small>{% if recorded and recorded.days %}In {{ recorded.days }} day{{ "" if recorded.days == 1 else "s" }}{% else %}The bot writes them down as they come{% endif %}</small></div>
@@ -36,7 +36,9 @@
             ("A forecast that learned from past prices", "14 coins, 70 dates from 2021 to 2026", "−0.23% per trade, although it expected to be right in 61%. It is no longer in the bot.", "Failed", "bad"),
             ("A forecast of the next hour that made other trades smaller", "14 coins, 2020 to November 2026", "Right in 37% of all hours. Always expecting no move would have been right in 73%. It is no longer in the bot.", "Failed", "bad"),
             ("Copying other wallets", "613 wallets, 60 days to 27 December 2026", "−0.34% per copy. If the wallet's earlier copies had paid: −0.18%.", "Failed", "bad"),
-            ("Options traders, Polymarket odds", "Nobody publishes what they said in the past", "The bot writes down every idea, so this can be tested later.", "Not yet", "neutral")) %}
+            ("Following fast moves of Polymarket's odds", "2,843 questions about four coins, November and December 2026", "In 94% of all cases the coin had moved the same way in the same ten minutes. Later moves paid less than the costs. It is no longer in the bot.", "Failed", "bad"),
+            ("Following single trades above $100,000", "218,522 such trades, October 2024 to November 2026", "The price did not follow: −0.01% after an hour, −0.03% after a day, before costs. It is no longer in the bot.", "Failed", "bad"),
+            ("Following options traders", "Bitcoin and Ether", "The bot writes down every idea, so this can be tested later.", "Not yet", "neutral")) %}
           <tr><th scope="row">{{ name }}<small>{{ tried }}</small></th><td>{{ result }}</td><td>{{ badge(verdict, tone) }}</td></tr>{% endfor %}
         </tbody></table>
     </div>

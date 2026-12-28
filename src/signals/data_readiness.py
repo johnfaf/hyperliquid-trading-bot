@@ -173,7 +173,7 @@ def _signal_coin(signal: Any) -> str:
 def complete_features(signal: Any) -> None:
     """Attach the market numbers that this signal's own route left out.
 
-    Options, copy and whale signals arrive without any. Computing
+    Options and copy signals arrive without any. Computing
     them here gives every later check, the journal and trade memory the
     same picture for every route; what a route did attach is kept.
     """

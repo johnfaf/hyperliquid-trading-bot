@@ -91,7 +91,6 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── signal_log.py            # Keeps what each source said, for later tests
 │   │   ├── event_scanner.py         # Dates of US figures and Fed decisions, outages
 │   │   ├── options_flow.py          # Large option trades on Deribit
-│   │   ├── polymarket_scanner.py    # Fast moves in Polymarket's crypto questions
 │   │   └── db/                      # The optional copy in Postgres
 │   ├── discovery/
 │   │   ├── trader_discovery.py      # Finds wallets of people who make money
@@ -165,7 +164,7 @@ python -m src.backtest.backtester --show-experiment <id>         # View past run
 # Does a strategy have an edge? See docs/strategy-check.md
 python -m scripts.strategy_check download --from 2024-01 --to 2026-11
 python -m scripts.strategy_check run --strategies all,agents --holdout 2025-12-24
-python -m scripts.strategy_check recorded    # What copy, options and Polymarket signals have been kept. See docs/signal-recorder.md
+python -m scripts.strategy_check recorded    # What copy, options and LLM signals have been kept. See docs/signal-recorder.md
 
 # The one strategy that passes the check, on paper. Runs inside the bot, or alone on a small server. See docs/crash-buyer.md
 python -m scripts.crash_buyer status
@@ -251,7 +250,7 @@ Each of them has tests, but nobody has shown yet that it makes the results bette
 | `LIGHTER_STRATEGY_INJECTION_ENABLED` | Also takes over strategies of traders on the exchange Lighter |
 | `BREAK_EVEN_STOP_ENABLED`, `TRAILING_STOP_ENABLED`, `TIME_DECAY_SL_ENABLED`, `REGIME_FLIP_EXIT_ENABLED` | More ways to close real positions. They cancel the old stop before the new one stands, so for a moment there is none |
 
-Tested on past prices and taken out in December 2026: a strategy that traded against forced selling (-73% to -76% from 2020 to 2026), a brake for high funding (the trades it stopped did better than the others), buying the three strongest coins while shorting the three weakest (-0.08% per day after costs, a loss in every year since 2022), [a forecast that learned from past prices](docs/strategy-check.md#a-forecast-that-learned-from-past-prices-27-december-2026) (-0.23% per trade), [a forecast of the next hour](docs/strategy-check.md#the-market-forecast-28-december-2026) that cut every eighth trade to a fifth of its size (right in 37% of all hours, where always expecting no move would have been right in 73%), and [the Arena](docs/strategy-check.md#the-arena-and-the-learned-trade-size-27-december-2026) with its neural network and the learned trade size (-0.20% per trade; every one of its ten strategies lost money in every year since 2020).
+Tested on past prices and taken out in December 2026: a strategy that traded against forced selling (-73% to -76% from 2020 to 2026), a brake for high funding (the trades it stopped did better than the others), buying the three strongest coins while shorting the three weakest (-0.08% per day after costs, a loss in every year since 2022), [a forecast that learned from past prices](docs/strategy-check.md#a-forecast-that-learned-from-past-prices-27-december-2026) (-0.23% per trade), [a forecast of the next hour](docs/strategy-check.md#the-market-forecast-28-december-2026) that cut every eighth trade to a fifth of its size (right in 37% of all hours, where always expecting no move would have been right in 73%), [ideas from Polymarket's odds and from single large trades](docs/strategy-check.md#polymarkets-odds-and-large-trades-28-december-2026) (the price did not follow either of them), and [the Arena](docs/strategy-check.md#the-arena-and-the-learned-trade-size-27-december-2026) with its neural network and the learned trade size (-0.20% per trade; every one of its ten strategies lost money in every year since 2020).
 
 ## Signal Pipeline
 
@@ -335,7 +334,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `BOT_THRESHOLD` | `3` | A stored score from here on means bot. Strategies found in such a wallet are not used |
 | `KELLY_MULTIPLIER` | `0.25` | Fraction of full Kelly (0.25 = quarter) |
 | `FUNDING_RISK_ENABLED` | `true` | Block trades against expensive funding |
-| `POLYMARKET_ENABLED` | `true` | Enable Polymarket sentiment scanner |
 | `OPTIONS_FLOW_ENABLED` | `true` | Enable options flow scanner |
 | `LIGHTER_ENABLED` | `true` | Enable Lighter exchange adapter |
 | `LIVE_TRADING_ENABLED` | `false` | First live-control switch; must be paired with `LIVE_TRADING_DUAL_CONTROL_CONFIRM=true` before real orders are allowed |
@@ -352,7 +350,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `LIVE_MAX_ORDERS_PER_SOURCE_PER_DAY` | `0` | Per-source daily live entry cap (`0` disables cap) |
 | `LIVE_EXTERNAL_KILL_SWITCH_FILE` | _(none)_ | Optional file path for external kill switch; fast cycle also defaults to `/data/KILL_SWITCH` |
 | `LIVE_KILL_SWITCH_STATE_FILE` | `/data/live_kill_switch_state.json` | Sticky kill-switch state restored on restart |
-| `SIGNAL_LOG_ENABLED` | `true` | Record copy, options, Polymarket, whale and LLM signals for later testing |
+| `SIGNAL_LOG_ENABLED` | `true` | Record copy, options and LLM signals for later testing |
 | `SIGNAL_LOG_MIN_FREE_MB` | `1024` | Stop recording signals below this much free disk |
 | `CRASH_BUYER_ENABLED` | `true` | Buy market-wide crashes in a paper account of its own. See [docs/crash-buyer.md](docs/crash-buyer.md) |
 | `CRASH_BUYER_BALANCE` | `2000` | Starting balance of that account |
@@ -388,8 +386,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `EV_GATE_MAX_COST_SHARE` | `0.10` | Refuse an idea when its costs are more than this share of the way from its stop to its target. See [costs](docs/entry-rules.md#costs) |
 | `ATR_STOP_FLOOR_ENABLED` | `false` | Keep every stop at least a normal move away. See [Switched-off parts](#switched-off-parts) |
 | `DECISION_JOURNAL_ENABLED` | `true` | Record decision snapshots/outcomes that power the why-not-trading and source-PnL rollups |
-| `POLYMARKET_MAX_MARKETS_PER_SCAN` | `100` | Hard cap of ranked markets processed each scan |
-| `POLYMARKET_HISTORY_RETENTION_DAYS` | `1` | Days to keep the prices of Polymarket questions; 0 keeps everything, which adds a gigabyte every few days |
 | `LOG_FORMAT` | `json` | Log format: `json` (production) or `text` (local) |
 
 ### Live Mode Notes

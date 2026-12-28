@@ -54,27 +54,16 @@ def position(side="long", size=1.0, entry=100.0):
 # --- the log itself -----------------------------------------------------------------------
 
 def test_signals_are_kept_with_the_time_they_were_known(log, clock):
-    signal_log.record("polymarket", [{"coin": "BTC", "side": "buy", "confidence": 0.6, "price": "100", "actor": "Will it?", "why": "odds"}])
+    signal_log.record("copy_trade", [{"coin": "BTC", "side": "buy", "confidence": 0.6, "price": "100", "actor": WALLET, "why": "opened"}])
 
     (row,) = rows(log)
-    assert (row["observed_ms"], row["source"], row["actor"], row["coin"], row["side"]) == (T0, "polymarket", "Will it?", "BTC", "long")
-    assert (row["price"], row["confidence"], row["details"]) == (100.0, 0.6, {"why": "odds"})
+    assert (row["observed_ms"], row["source"], row["actor"], row["coin"], row["side"]) == (T0, "copy_trade", WALLET, "BTC", "long")
+    assert (row["price"], row["confidence"], row["details"]) == (100.0, 0.6, {"why": "opened"})
 
 
 def test_signals_without_a_direction_or_coin_are_skipped(log):
     assert signal_log.record("x", [{"coin": "BTC", "side": "NEUTRAL"}, {"side": "long"}, {"coin": "ETH"}]) == 0
     assert rows(log) == []
-
-
-def test_repeated_event_is_kept_once(log, clock):
-    for _ in range(3):
-        signal_log.record("whale_trade", [{"coin": "BTC", "side": "buy", "event_key": "a"}])
-        clock.now += MINUTE
-    # A new event in the same batch as a repeated one is still kept.
-    signal_log.record("whale_trade", [{"coin": "BTC", "side": "buy", "event_key": k} for k in "ab"])
-
-    assert [r["observed_ms"] - T0 for r in rows(log)] == [0, 3 * MINUTE]
-    assert log.failures == 0
 
 
 @pytest.mark.parametrize("sql", ["UPDATE signals SET side = 'short'", "DELETE FROM signals"])
@@ -241,7 +230,6 @@ def test_fast_cycle_records_the_copy_scan_once_known_and_the_wallet_list(log, cl
                              scan_top_traders=lambda top_n: [])
     monkeypatch.setattr(fast_cycle, "check_file_kill_switch", lambda container: False)
     monkeypatch.setattr(fast_cycle, "is_live_trading_active", lambda container: False)
-    monkeypatch.setattr(fast_cycle, "_scan_whale_trades", lambda container: None)
     container = SimpleNamespace(paper_trader=None, live_trader=None, copy_trader=trader)
 
     fast_cycle.run_fast_cycle(container, 1)
@@ -257,18 +245,6 @@ def test_fast_cycle_records_the_copy_scan_once_known_and_the_wallet_list(log, cl
     assert [(m["rank"], m["watched"], m["copy_score"], m["address"]) for m in json.loads(members)] == [
         (None, False, -0.05, "0xlost"), (1, True, 0.05, WALLET)]
     assert "large" not in members
-
-
-def test_whale_prints_are_recorded_once_even_after_a_restart(log, clock):
-    from src.exchanges.whale_scanner import WhaleScanner
-    whale = {"coin": "BTC", "side": "buy", "price": 100.0, "qty": 5000.0, "notional": 5e5, "timestamp": 1, "exchange": "crypto.com"}
-    client = SimpleNamespace(get_whale_trades=lambda **kwargs: [whale])
-
-    # A new scanner has forgotten what the last one reported.
-    assert [len(WhaleScanner(client, coins=["BTC"]).scan_whales()) for _ in range(3)] == [1, 1, 1]
-
-    (row,) = rows(log, "whale_trade")
-    assert (row["side"], row["actor"], row["details"]["notional"]) == ("long", "crypto.com", 5e5)
 
 
 def test_options_flow_is_recorded_even_below_the_trading_threshold(log, monkeypatch):
@@ -287,23 +263,6 @@ def test_options_flow_is_recorded_even_below_the_trading_threshold(log, monkeypa
 
     (row,) = rows(log, "options_flow")   # ETH was perfectly balanced: no direction, no signal.
     assert (row["coin"], row["side"], row["price"], row["confidence"]) == ("BTC", "long", 90_000.0, 0.1)
-
-
-def test_polymarket_signals_are_recorded_with_their_market(log, monkeypatch):
-    from src.data import polymarket_scanner as module
-    scanner = module.PolymarketScanner()
-    title = "Will Bitcoin reach $200k in 2026?"
-    move = SimpleNamespace(market_id="m", smart_money_score=0.5, direction="up", title=title, magnitude=0.1,
-                           timeframe="1h", current_probability=0.4, volume_move=9_000.0)
-    monkeypatch.setattr(scanner, "scan_markets", lambda: [object()])
-    monkeypatch.setattr(scanner, "detect_odds_movements", lambda markets: [move])
-    monkeypatch.setattr(scanner, "_market_cache", {"m": object()})
-
-    signals = scanner.generate_signals()
-
-    (row,) = rows(log, "polymarket")
-    assert (row["coin"], row["side"], row["actor"]) == (signals[0]["coin"], signals[0]["side"], title)
-    assert row["details"]["probability"] == 0.4
 
 
 def test_llm_filter_verdicts_are_recorded_separately(log, monkeypatch):
@@ -408,9 +367,9 @@ def test_recorded_command_explains_what_is_missing(log, market, tmp_path):
 
 def test_status_line_tells_the_truth(log, clock, monkeypatch):
     assert "NOT RECORDING" in signal_log.status_line()
-    signal_log.record("polymarket", [{"coin": "BTC", "side": "long"}])
+    signal_log.record("options_flow", [{"coin": "BTC", "side": "long"}])
     signal_log.beat()
-    assert "polymarket 1; 1 day(s) recorded" in signal_log.status_line()
+    assert "options_flow 1; 1 day(s) recorded" in signal_log.status_line()
     monkeypatch.setattr(config, "SIGNAL_LOG_MIN_FREE_MB", 1e12)
     signal_log.beat()
     assert "1 FAILED WRITES" in signal_log.status_line()

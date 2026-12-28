@@ -3,23 +3,22 @@
 Each stub implements ONLY the methods that trading_cycle / decision_firewall /
 paper_trader actually call. They return values that would produce the same
 behaviour as if the live subsystem had simply observed nothing interesting:
-no signals, neutral sentiment, no event blocks, healthy venues.
+no signals, no event blocks, healthy venues.
 
 Crucially, each stub records every call into a `STUBBED` counter so the
 harness operator can audit which code paths the replay actually exercised.
-This is the difference between "the bot wasn't affected by polymarket" and
-"the bot never even asked polymarket about anything" -- the second is what's
-true here.
+This is the difference between "the bot wasn't affected by options traders" and
+"the bot never even asked about them" -- the second is what's true here.
 
-If we later want to replay one of these (e.g. polymarket history), the
-replacement just needs to implement the same surface.
+If we later want to replay one of these, the replacement just needs to
+implement the same surface.
 """
 from __future__ import annotations
 
 import logging
 import threading
 from collections import Counter
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
 
@@ -39,35 +38,6 @@ class _StubBase:
     def get_stub_stats(self) -> Dict[str, Any]:
         with self._lock:
             return {"name": self._stub_name, "calls": dict(self._calls)}
-
-
-# --- polymarket ----------------------------------------------------
-
-class StubPolymarketScanner(_StubBase):
-    """Polymarket prediction-market signals + sentiment.
-
-    Methods exercised by trading_cycle:
-      - get_market_sentiment() -> dict
-      - generate_signals(hl_regime=...) -> list[dict]
-    """
-
-    def __init__(self):
-        super().__init__("polymarket")
-
-    def get_market_sentiment(self) -> Dict[str, Any]:
-        self._record("get_market_sentiment")
-        return {
-            "stubbed": True,
-            "overall_bias": "neutral",
-            "btc_up_prob": 0.5,
-            "eth_up_prob": 0.5,
-            "confidence": 0.0,
-            "markets_used": 0,
-        }
-
-    def generate_signals(self, hl_regime: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        self._record("generate_signals")
-        return []
 
 
 # --- options flow --------------------------------------------------
@@ -162,28 +132,12 @@ class StubMultiScanner(_StubBase):
         return signals or []
 
 
-# --- whale scanner -------------------------------------------------
-
-class StubWhaleScanner(_StubBase):
-    """Crypto.com whale scanner. Runs on the fast-cycle, which we don't simulate
-    in v1 -- but if anything probes the scanner directly we return empty."""
-
-    def __init__(self):
-        super().__init__("whale_scanner")
-
-    def scan(self) -> List[Any]:
-        self._record("scan")
-        return []
-
-
 def all_stubs() -> Dict[str, _StubBase]:
     """Convenience factory: return a fresh stub for each subsystem the
     REPLAY profile expects to swap. Used by subsystem_registry."""
     return {
-        "polymarket": StubPolymarketScanner(),
         "options_scanner": StubOptionsFlowScanner(),
         "event_scanner": StubEventScanner(),
         "exchange_agg": StubExchangeAggregator(),
         "multi_scanner": StubMultiScanner(),
-        "whale_scanner": StubWhaleScanner(),
     }

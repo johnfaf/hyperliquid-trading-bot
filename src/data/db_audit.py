@@ -812,7 +812,6 @@ def _historical_data_checks(conn: Any, findings: list[DbAuditFinding], checks: d
         "funding_history",
         "open_interest_history",
         "options_summary_history",
-        "polymarket_price_points",
     ]
     counts = {table: _count(conn, table) for table in required_tables if _table_exists(conn, table)}
     checks["historical_sources"] = counts

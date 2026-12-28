@@ -192,7 +192,7 @@ def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
             (name, interval_seconds, initial_delay_seconds, max_retries, target)
         )
     )
-    bot.container = SimpleNamespace(polymarket=None, options_scanner=None)
+    bot.container = SimpleNamespace(options_scanner=None)
 
     calls = []
     monkeypatch.setattr(main.health_registry, "register",
@@ -209,7 +209,7 @@ def test_register_background_tasks_includes_heartbeat_supervisor(monkeypatch):
     assert calls[-3:] == [("bg-refused-signals", False), ("bg-housekeeping", False), ("bg-market-history", False)]
 
 
-def test_register_background_tasks_staggers_heavy_scanners(monkeypatch):
+def test_the_options_scanner_starts_a_little_later(monkeypatch):
     bot = main.HyperliquidResearchBot.__new__(main.HyperliquidResearchBot)
     registered = []
     bot.task_runner = SimpleNamespace(
@@ -222,7 +222,7 @@ def test_register_background_tasks_staggers_heavy_scanners(monkeypatch):
             }
         )
     )
-    bot.container = SimpleNamespace(polymarket=object(), options_scanner=object())
+    bot.container = SimpleNamespace(options_scanner=object())
 
     monkeypatch.setattr(main.health_registry, "register", lambda *args, **kwargs: None)
 
@@ -230,7 +230,6 @@ def test_register_background_tasks_staggers_heavy_scanners(monkeypatch):
 
     delays = {item["name"]: item["initial_delay_seconds"] for item in registered}
     assert delays["bg-heartbeat"] == 5.0
-    assert delays["bg-polymarket"] == 20.0
     assert delays["bg-options-flow"] == 40.0
 
 
@@ -240,7 +239,7 @@ def test_start_boot_background_tasks_defers_noncritical_scanners():
     started = []
     bot.task_runner = SimpleNamespace(start=lambda name: started.append(name))
     bot._startup_background_task_names = ["bg-heartbeat"]
-    bot._deferred_background_task_names = ["bg-polymarket", "bg-options-flow"]
+    bot._deferred_background_task_names = ["bg-options-flow"]
     bot._deferred_background_tasks_started = False
 
     bot._start_boot_background_tasks()
@@ -255,12 +254,12 @@ def test_ensure_deferred_background_tasks_started_only_runs_once():
     bot.logger = _FakeLogger()
     started = []
     bot.task_runner = SimpleNamespace(start=lambda name: started.append(name))
-    bot._deferred_background_task_names = ["bg-polymarket", "bg-options-flow"]
+    bot._deferred_background_task_names = ["bg-options-flow"]
     bot._deferred_background_tasks_started = False
 
     bot._ensure_deferred_background_tasks_started()
     bot._ensure_deferred_background_tasks_started()
 
-    assert started == ["bg-polymarket", "bg-options-flow"]
+    assert started == ["bg-options-flow"]
     assert bot._deferred_background_tasks_started is True
     assert any("Started deferred background scanners" in msg for msg in bot.logger.infos)

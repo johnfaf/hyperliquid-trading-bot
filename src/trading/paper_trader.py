@@ -236,7 +236,6 @@ class PaperTrader:
                 "reason": sig.get("reason"),
                 "volume_confirmed": sig.get("volume_confirmed"),
                 "options_flow_aligned": sig.get("options_flow_aligned"),
-                "polymarket_probability": sig.get("polymarket_probability"),
                 "agent_id": sig.get("agent_id"),
                 "agent_name": sig.get("agent_name"),
             },

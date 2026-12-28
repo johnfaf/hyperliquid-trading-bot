@@ -206,17 +206,15 @@ def test_a_bot_that_has_just_started_can_be_looked_at(client, page):
 # ── Status ───────────────────────────────────────────────────────
 
 def test_every_part_tells_how_it_is_doing(client):
-    running("whale_scanner", scan_count=0)
     running("position_monitor", followed_wallets=0, exits_only_wallets=0)
     running("llm_filter", SubsystemState.FAILED, "It did not start: no key")
-    running("polymarket", SubsystemState.DISABLED, "POLYMARKET_ENABLED is false.")
-    assert row("Large trades") | {"what": ""} == {
-        "name": "Large trades", "what": "", "state": parts.WAITING, "ideas": 0, "trades": 0, "refused": None,
-        "now": "It has not looked yet."}
+    running("options_flow", SubsystemState.DISABLED, "OPTIONS_FLOW_ENABLED is false.")
     assert row("Wallet feed")["state"] == parts.WAITING and "The copy scan itself looks" in row("Wallet feed")["now"]
     assert row("Second look")["state"] == parts.BROKEN and row("Second look")["now"] == "It did not start: no key"
-    assert row("Polymarket odds")["state"] == parts.OFF
-    assert row("Options traders")["now"] == "It is not started in this mode."
+    assert row("Options traders") | {"what": ""} == {
+        "name": "Options traders", "what": "", "state": parts.OFF, "ideas": 0, "trades": 0, "refused": None,
+        "now": "OPTIONS_FLOW_ENABLED is false."}
+    assert row("Copy trading")["now"] == "It is not started in this mode."
     text = client.get("/running").text
     assert "It did not start: no key" in text and "The server has sent no status" in text
 
@@ -692,7 +690,7 @@ def test_a_stop_of_real_orders_is_kept_and_shown(client):
 
 def test_the_tests_of_the_past_are_shown_with_their_numbers(client):
     page = client.get("/tested").text
-    assert "1 of 43" in page and "12 of 31" in page and "33%" in page
+    assert "1 of 45" in page and "12 of 31" in page and "33%" in page
     for rule in tested.ENTRY_RULES["rows"]:
         assert str(rule["name"]).replace("'", "&#39;") in page, rule
         assert rule["used"] in tested.USED

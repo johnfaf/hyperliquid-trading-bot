@@ -38,12 +38,12 @@ FUNDABLE_CORE = {
 }
 
 FULL_PROFILE = FUNDABLE_CORE | {
-    "copy_trader", "live_trader", "options_flow", "polymarket",
+    "copy_trader", "live_trader", "options_flow",
     "multi_scanner", "event_scanner",
     "kelly_sizer", "trade_memory", "calibration",
     "llm_filter", "risk_policy_engine", "signal_processor", "decision_engine",
     "position_monitor", "dashboard", "telegram",
-    "exchange_aggregator", "whale_scanner",
+    "exchange_aggregator",
 }
 
 # Profile for historical replay (src/backtest/replay/harness.py).
@@ -55,8 +55,7 @@ FULL_PROFILE = FUNDABLE_CORE | {
 #     discovery.
 #   - The harness then OVERWRITES these container slots with neutral stub
 #     subsystems (see src/backtest/replay/stub_subsystems.py):
-#     polymarket, options_flow, event_scanner,
-#     multi_scanner, exchange_aggregator.
+#     options_flow, event_scanner, multi_scanner, exchange_aggregator.
 # Result: the cycle runs end-to-end without any code path that needs an
 # external data source the harness cannot replay.
 REPLAY_PROFILE = {
@@ -69,8 +68,7 @@ REPLAY_PROFILE = {
     "decision_engine", "signal_processor", "risk_policy_engine",
     "kelly_sizer", "trade_memory", "calibration",
     # Stub-target slots (built minimally; harness will overwrite):
-    "polymarket", "options_flow", "event_scanner",
-    "multi_scanner", "exchange_aggregator",
+    "options_flow", "event_scanner", "multi_scanner", "exchange_aggregator",
 }
 
 
@@ -101,7 +99,6 @@ class SubsystemContainer:
 
     # Signals & analysis
     options_scanner: Any = None
-    polymarket: Any = None
     multi_scanner: Any = None
     event_scanner: Any = None
     kelly_sizer: Any = None
@@ -111,7 +108,6 @@ class SubsystemContainer:
     risk_policy_engine: Any = None
     signal_processor: Any = None
     decision_engine: Any = None
-    whale_scanner: Any = None
 
     # Infra
     dashboard: Any = None
@@ -253,7 +249,7 @@ def build_subsystems(
 
     c = SubsystemContainer()
     c.data_source_registry = DataSourceRegistry()
-    for source_name in ("polymarket", "options_flow", "deribit", "exchange_aggregator"):
+    for source_name in ("options_flow", "deribit", "exchange_aggregator"):
         c.data_source_registry.register_source(source_name)
     logger.info("Building subsystems (profile has %d features)...", len(profile))
 
@@ -491,26 +487,6 @@ def build_subsystems(
             health,
         )
 
-    # ─── Polymarket ───────────────────────────────────────────
-    if "polymarket" in profile and _switched_on("polymarket", "POLYMARKET_ENABLED", health):
-        from src.data.polymarket_scanner import PolymarketScanner
-        c.polymarket = _safe_init(
-            "polymarket",
-            lambda: PolymarketScanner(
-                config={
-                    "min_volume_threshold": float(getattr(config, "POLYMARKET_MIN_VOLUME", 10_000.0)),
-                    "min_liquidity_threshold": float(
-                        getattr(config, "POLYMARKET_MIN_LIQUIDITY", 1_000.0)
-                    ),
-                    "max_markets_per_scan": int(
-                        getattr(config, "POLYMARKET_MAX_MARKETS_PER_SCAN", 100)
-                    ),
-                    "source_registry": c.data_source_registry,
-                }
-            ),
-            health,
-        )
-
     # ─── Multi-exchange ───────────────────────────────────────
     if "multi_scanner" in profile:
         from src.exchanges.scanner import MultiExchangeScanner
@@ -526,10 +502,6 @@ def build_subsystems(
             ),
             health,
         )
-
-    if "whale_scanner" in profile:
-        from src.exchanges.whale_scanner import WhaleScanner
-        c.whale_scanner = _safe_init("whale_scanner", WhaleScanner, health)
 
     # News calendar: US jobs and inflation figures, Fed decisions, exchange outages
     if "event_scanner" in profile and _switched_on("event_scanner", "EVENT_SCANNER_ENABLED", health):
@@ -721,7 +693,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "signal_processor":       "signal_processor",
     "decision_engine":        "decision_engine",
     "options_scanner":        "options_flow",
-    "polymarket":             "polymarket",
     "multi_scanner":          "multi_scanner",
     "event_scanner":          "event_scanner",
     "copy_trader":            "copy_trader",
@@ -729,7 +700,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "live_trader":            "live_trader",
     "lighter_live_trader":    "lighter_live_trader",
     "position_monitor":       "position_monitor",
-    "whale_scanner":          "whale_scanner",
 }
 
 

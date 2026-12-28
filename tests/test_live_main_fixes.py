@@ -70,9 +70,9 @@ def test_paper_trader_preserves_synthetic_source_on_generated_signal(monkeypatch
     signal = trader._generate_signal(
         {
             "id": None,
-            "name": "polymarket_BTC_long",
+            "name": "options_BTC_long",
             "strategy_type": "event_driven",
-            "source": "polymarket",
+            "source": "options_flow",
             "current_score": 0.72,
             "parameters": {"coins": ["BTC"], "direction": "long"},
         },
@@ -80,8 +80,8 @@ def test_paper_trader_preserves_synthetic_source_on_generated_signal(monkeypatch
         regime_data={"overall_regime": "neutral"},
     )
 
-    assert signal["source"] == "polymarket"
-    assert signal["source_key"] == "polymarket:event_driven"
+    assert signal["source"] == "options_flow"
+    assert signal["source_key"] == "options_flow:event_driven"
 
 
 def test_paper_trader_puts_the_coins_own_trend_before_the_stored_side(monkeypatch):

@@ -12,11 +12,7 @@ Usage::
 
     from src.core.task_runner import runner
 
-    def polymarket_scan():
-        scanner.scan_markets()
-        scanner.get_market_sentiment()
-
-    runner.register("bg-polymarket", polymarket_scan, interval_seconds=180, max_retries=10)
+    runner.register("bg-options-flow", scanner.scan_flow, interval_seconds=120, max_retries=10)
     runner.start_all()
     # ...
     runner.stop_all()   # graceful shutdown with thread join

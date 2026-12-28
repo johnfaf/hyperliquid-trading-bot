@@ -2,7 +2,7 @@
 Shared runtime health registry for non-critical market data sources.
 
 This is intentionally lighter-weight than the subsystem health registry. It
-tracks whether optional signal inputs such as Polymarket or Deribit are
+tracks whether optional signal inputs such as Deribit are
 currently available so downstream consumers can distinguish "neutral data" from
 "missing data".
 """

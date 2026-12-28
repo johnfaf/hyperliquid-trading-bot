@@ -46,6 +46,18 @@ def test_compaction_preserves_raw_payload_bytes_and_trade_history(tmp_path):
         assert packed != raw and raw_text(packed) == raw
 
 
+def test_a_database_that_never_had_the_questions_is_checked_too(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "bot.db")) as db, db:
+        db.executescript("""
+            CREATE TABLE paper_account(id, balance);
+            CREATE TABLE paper_trades(id);
+            CREATE TABLE decision_snapshots(id);
+            INSERT INTO paper_trades VALUES(1);
+        """)
+    result = compact_verified_restore(tmp_path)
+    assert (result["rows"], result["price_history_rows"], result["paper_trade_rows"]) == (0, 0, 1)
+
+
 def test_compaction_refuses_a_trigger_that_changes_the_paper_ledger(tmp_path):
     with closing(sqlite3.connect(tmp_path / "bot.db")) as db, db:
         db.executescript("""

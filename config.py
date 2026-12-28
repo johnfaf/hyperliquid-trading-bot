@@ -191,12 +191,6 @@ BOOT_DB_AUDIT_BACKGROUND = os.environ.get(
 STRATEGY_PER_TRADER_CAP = int(
     os.environ.get("STRATEGY_PER_TRADER_CAP", 2)
 )
-# Days to keep the prices of Polymarket questions.  The bot looks back one hour at most, and only after a restart.
-# 0 keeps everything, which adds a gigabyte every few days.
-POLYMARKET_HISTORY_RETENTION_DAYS = int(
-    os.environ.get("POLYMARKET_HISTORY_RETENTION_DAYS", 1)
-)
-
 # Runtime backup size guard.  Wallet fills are the largest backup component;
 # keeping the newest rows preserves redeploy continuity without writing a
 # hundreds-of-MB JSON file on every reporting cycle.  Set 0 to disable capping.
@@ -450,8 +444,8 @@ PAPER_MAX_PLANNED_STOP_LOSS_PCT = _safe_env_float(
 PAPER_PORTFOLIO_GUARD_ENABLED = _safe_env_bool("PAPER_PORTFOLIO_GUARD_ENABLED", False)
 PAPER_WATCH_ENABLED = _safe_env_bool("PAPER_WATCH_ENABLED", False)
 
-# Append-only record of what copy, options, Polymarket, whale, liquidation and LLM
-# sources said, so they can be tested later. Observes only. See docs/signal-recorder.md.
+# Append-only record of what the copy, options and LLM sources said,
+# so they can be tested later. Observes only. See docs/signal-recorder.md.
 SIGNAL_LOG_ENABLED = _safe_env_bool("SIGNAL_LOG_ENABLED", True)
 SIGNAL_LOG_MIN_FREE_MB = _safe_env_float("SIGNAL_LOG_MIN_FREE_MB", 1024.0, lo=0.0, hi=1_000_000.0)
 # Buys market-wide crashes in a paper account of its own.  See docs/crash-buyer.md.
@@ -1164,21 +1158,13 @@ READINESS_ALERT_COOLDOWN_S = int(
     os.environ.get("READINESS_ALERT_COOLDOWN_S", 900)
 )
 
-# ─── Decision-engine signal sources (polymarket/options_flow) ───
-# These two subsystems log activity but were producing zero signals in
-# the May logs because their thresholds were tuned for steady-state, not
-# bootstrap. Defaults below are looser than before but still real filters.
+# ─── Options trades that count as a bet ────────────────────────
+# What it must cost in dollars, and its share of the contracts that are open.
 OPTIONS_FLOW_MIN_NOTIONAL = int(
     os.environ.get("OPTIONS_FLOW_MIN_NOTIONAL", 10_000)
 )
 OPTIONS_FLOW_MIN_VOL_OI_RATIO = float(
     os.environ.get("OPTIONS_FLOW_MIN_VOL_OI_RATIO", 0.08)
-)
-POLYMARKET_MIN_VOLUME_THRESHOLD = int(
-    os.environ.get("POLYMARKET_MIN_VOLUME_THRESHOLD", 5_000)
-)
-POLYMARKET_MIN_LIQUIDITY_THRESHOLD = int(
-    os.environ.get("POLYMARKET_MIN_LIQUIDITY_THRESHOLD", 500)
 )
 
 # ─── Scheduling ────────────────────────────────────────────────
@@ -1237,17 +1223,6 @@ KELLY_MULTIPLIER = float(os.environ.get("KELLY_MULTIPLIER", 0.25))
 FUNDING_RISK_ENABLED = os.environ.get("FUNDING_RISK_ENABLED", "true").lower() in ("true", "1", "yes")
 FUNDING_NEGATIVE_THRESHOLD = float(os.environ.get("FUNDING_NEGATIVE_THRESHOLD", -0.001))
 FUNDING_POSITIVE_THRESHOLD = float(os.environ.get("FUNDING_POSITIVE_THRESHOLD", 0.003))
-
-# ─── Polymarket Integration ──────────────────────────────────
-POLYMARKET_ENABLED = os.environ.get("POLYMARKET_ENABLED", "true").lower() in ("true", "1", "yes")
-POLYMARKET_SCAN_INTERVAL = int(os.environ.get("POLYMARKET_SCAN_INTERVAL", 180))  # 3 minutes
-POLYMARKET_MIN_VOLUME = float(os.environ.get("POLYMARKET_MIN_VOLUME", 5000))    # $5k min volume
-POLYMARKET_MIN_LIQUIDITY = float(
-    os.environ.get("POLYMARKET_MIN_LIQUIDITY", 500)
-)  # $500 min liquidity
-POLYMARKET_MAX_MARKETS_PER_SCAN = int(
-    os.environ.get("POLYMARKET_MAX_MARKETS_PER_SCAN", 100)
-)
 
 # ─── Options Flow Integration ───────────────────────────────
 OPTIONS_FLOW_ENABLED = os.environ.get("OPTIONS_FLOW_ENABLED", "true").lower() in ("true", "1", "yes")
@@ -1352,8 +1327,6 @@ def _validate_config_bounds() -> None:
         ("FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD", 0.0, 10_000_000.0, 5000.0),
         ("TRADING_CYCLE_INTERVAL", 10, 86_400, 900),
         ("DISCOVERY_CYCLE_INTERVAL", 60, 2_592_000, 86400),
-        ("POLYMARKET_SCAN_INTERVAL", 10, 3600, 180),
-        ("POLYMARKET_MAX_MARKETS_PER_SCAN", 10, 10_000, 100),
         ("OPTIONS_FLOW_SCAN_INTERVAL", 10, 3600, 120),
         ("HL_BOT_BACKUP_MAX_WALLET_FILLS", 0, 1_000_000, 5000),
         ("HL_BOT_BACKUP_MAX_GOLDEN_WALLETS", 0, 100_000, 200),
@@ -1391,8 +1364,6 @@ def _validate_config_bounds() -> None:
         ("ROTATION_SHADOW_MODE_DAYS", 0, 365, 0),
         ("FUNDING_NEGATIVE_THRESHOLD", -1.0, 0.0, -0.001),
         ("FUNDING_POSITIVE_THRESHOLD", 0.0, 1.0, 0.003),
-        ("POLYMARKET_MIN_VOLUME", 0.0, 1e9, 5_000.0),
-        ("POLYMARKET_MIN_LIQUIDITY", 0.0, 1e9, 500.0),
         ("LIVE_CANARY_MAX_ORDER_USD", 10.0, 1_000_000.0, 25.0),
         ("LIVE_CANARY_MAX_SIGNALS_PER_DAY", 1, 100_000, 25),
         ("LIVE_MAX_ORDERS_PER_SOURCE_PER_DAY", 0, 100_000, 0),

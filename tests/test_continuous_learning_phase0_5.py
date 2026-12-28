@@ -27,7 +27,7 @@ def test_the_needed_data_sources_are_stored(monkeypatch):
     conn = _memory_db(monkeypatch)
     assert seed_source_inventory() >= 5
     names = {row["source_name"] for row in conn.execute("SELECT source_name FROM source_inventory").fetchall()}
-    assert {"polymarket", "hyperliquid_funding", "decision_journal"} <= names
+    assert {"deribit_options", "hyperliquid_funding", "decision_journal"} <= names
 
 
 def test_a_source_that_the_bot_no_longer_has_leaves_the_list(monkeypatch):

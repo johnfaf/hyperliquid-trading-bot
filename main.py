@@ -272,10 +272,6 @@ class HyperliquidResearchBot:
             0.0,
             float(os.environ.get("BG_HEARTBEAT_STARTUP_DELAY_S", "5")),
         )
-        polymarket_startup_delay = max(
-            0.0,
-            float(os.environ.get("BG_POLYMARKET_STARTUP_DELAY_S", "20")),
-        )
         options_startup_delay = max(
             0.0,
             float(os.environ.get("BG_OPTIONS_FLOW_STARTUP_DELAY_S", "40")),
@@ -288,20 +284,6 @@ class HyperliquidResearchBot:
             max_retries=3,
         )
         health_registry.register("bg-heartbeat", affects_trading=False)
-
-        if self.container.polymarket:
-            self.task_runner.register(
-                "bg-polymarket",
-                self._polymarket_scan,
-                interval_seconds=config.POLYMARKET_SCAN_INTERVAL,
-                initial_delay_seconds=polymarket_startup_delay,
-                max_retries=10,
-            )
-            health_registry.register("bg-polymarket", affects_trading=False)
-            if defer_scanner_startup:
-                self._deferred_background_task_names.append("bg-polymarket")
-            else:
-                self._startup_background_task_names.append("bg-polymarket")
 
         if self.container.options_scanner:
             self.task_runner.register(
@@ -377,7 +359,7 @@ class HyperliquidResearchBot:
     def _start_boot_background_tasks(self) -> None:
         """Start only the startup-safe background tasks.
 
-        The trading cycle already runs options/polymarket scans inline on boot.
+        The trading cycle already runs an options scan inline on boot.
         Deferring those non-critical background scanners until the first trading
         cycle completes avoids duplicate market scans and SQLite write
         contention during startup.
@@ -424,10 +406,6 @@ class HyperliquidResearchBot:
                 "Started deferred background scanners after the first trading cycle: %s",
                 ", ".join(started),
             )
-
-    def _polymarket_scan(self):
-        self.container.polymarket.scan_markets()
-        self.container.polymarket.get_market_sentiment()
 
     def _options_scan(self):
         self.container.options_scanner.scan_flow()

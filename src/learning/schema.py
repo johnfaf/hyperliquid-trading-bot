@@ -34,20 +34,6 @@ CREATE TABLE IF NOT EXISTS data_source_health_history (
 CREATE INDEX IF NOT EXISTS idx_source_health_recent
     ON data_source_health_history (source_name, observed_at DESC);
 
-CREATE TABLE IF NOT EXISTS polymarket_price_points (
-    token_id TEXT NOT NULL,
-    timestamp_ms INTEGER NOT NULL,
-    price REAL NOT NULL,
-    source TEXT NOT NULL DEFAULT 'polymarket',
-    metadata TEXT NOT NULL DEFAULT '{}',
-    PRIMARY KEY (token_id, timestamp_ms, source)
-);
-CREATE INDEX IF NOT EXISTS idx_polymarket_price_points_recent
-    ON polymarket_price_points (token_id, timestamp_ms DESC);
--- Old prices are deleted by their time alone, which the index above does not help.
-CREATE INDEX IF NOT EXISTS idx_polymarket_price_points_ts
-    ON polymarket_price_points (timestamp_ms);
-
 CREATE TABLE IF NOT EXISTS funding_history (
     source TEXT NOT NULL,
     coin TEXT NOT NULL,

@@ -49,9 +49,9 @@ def trade_state(db):
             digest.update(json_bytes(row) + b"\n")
             count += 1
         receipts[table] = {"rows": count, "sha256": digest.hexdigest()}
-    receipts["price_points"] = db.execute(
-        "SELECT count(*) FROM polymarket_price_points"
-    ).fetchone()[0]
+    # Databases created since December 2026 do not have this table.
+    stored = db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'polymarket_price_points'").fetchone()
+    receipts["price_points"] = db.execute("SELECT count(*) FROM polymarket_price_points").fetchone()[0] if stored else 0
     receipts["schema"] = sha256(
         json_bytes(
             db.execute(

@@ -104,32 +104,12 @@ def _options(bot, facts):
     return ON, f"Saw {many(data.get('total_trades_seen', 0), 'trade')} at the last look, {data.get('unusual_prints', 0)} of them unusual."
 
 
-def _polymarket(bot, facts):
-    seen = facts["feeds"].get("polymarket", {})
-    if seen.get("state") == "DOWN":
-        return BROKEN, seen["reason"]
-    stats = bot.polymarket.get_stats()
-    if not stats["scan_count"]:
-        return WAITING, "No look at the questions yet."
-    return ON, f"Watches {many(stats['markets_tracked'], 'question')}. Hints since the start: {stats['signals_generated']}."
-
-
-def _large_trades(bot, facts):
-    stats = bot.whale_scanner.get_stats()
-    if not stats["scan_count"]:
-        return WAITING, "It has not looked yet."
-    return ON, f"Found {many(stats['whales_found'], 'large trade')} in {many(stats['scan_count'], 'look')} since the start."
-
-
 # Source, name, what it does, health record, how it is doing
 IDEAS = (
     ("strategy", "Strategies of other wallets", "Finds out how profitable wallets trade, and does the same.",
      "strategy_identifier", _strategies),
     ("copy_trade", "Copy trading", "Opens the same trade when one of the best wallets opens one.", "copy_trader", _copies),
     ("options_flow", "Options traders", "Follows large Bitcoin and Ether option trades on Deribit.", "options_flow", _options),
-    ("whale_trade", "Large trades", "Follows trades above $100,000 on Crypto.com.", "whale_scanner", _large_trades),
-    ("polymarket", "Polymarket odds", "Takes fast moves in crypto questions as a hint. It only reads them.",
-     "polymarket", _polymarket),
 )
 
 

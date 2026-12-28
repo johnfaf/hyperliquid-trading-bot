@@ -378,7 +378,6 @@ def test_fast_cycle_runs_live_order_hygiene_on_cadence(monkeypatch):
     monkeypatch.setattr("src.core.cycles.fast_cycle.check_file_kill_switch", lambda _container: False)
     monkeypatch.setattr("src.core.cycles.fast_cycle.is_live_trading_active", lambda _container: True)
     monkeypatch.setattr("src.core.cycles.fast_cycle.sync_shadow_book_to_live", lambda _container: [])
-    monkeypatch.setattr("src.core.cycles.fast_cycle._scan_whale_trades", lambda _container: None)
     monkeypatch.setenv("LIVE_ORDER_HYGIENE_AUDIT_INTERVAL_CYCLES", "5")
 
     run_fast_cycle(container, cycle_count=4)

@@ -17,12 +17,11 @@ using the existing round-trip hash verifier. Archive savings do not
 change the size of the running database.
 
 The bot deletes what nothing reads any more, a few thousand rows a minute, in
-short steps (`src/data/housekeeping.py`): prices of Polymarket questions after
-`POLYMARKET_HISTORY_RETENTION_DAYS` (1 day), check-ups of the data sources after
-2 days, scores of strategies after 30 days. Until December 2026 it also stored
-every look at every Polymarket question, which was three quarters of the
-database and which nothing read; those rows go the same way. Trades, decisions,
-wallets and studies are never deleted.
+short steps (`src/data/housekeeping.py`): check-ups of the data sources after
+2 days, scores of strategies and what the wallets held after 30 days. Until
+December 2026 it also stored every look at every Polymarket question, which was
+three quarters of the database and which nothing read; all of those rows go the
+same way. Trades, decisions, wallets and studies are never deleted.
 
 SQLite keeps the room of deleted rows inside the file. The Status page of the
 dashboard says when most of the file is empty. To make it small once:

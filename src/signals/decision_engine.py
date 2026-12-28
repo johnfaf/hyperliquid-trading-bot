@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from collections import deque
 
 from src.analysis.regime_detector import REGIME_STRATEGY_MAP, coin_phase, own_trend
-from src.analysis.trade_analytics import trade_metadata
 from src.core import clock_provider
 from src.core.coin_names import strategy_coins
 from src.signals.strategy_side import strategy_parameters, strategy_side, strategy_type
@@ -17,11 +16,9 @@ logger = logging.getLogger(__name__)
 
 
 def trades_of(idea: Dict, trades: List[Dict]) -> List[Dict]:
-    """The trades that this strategy opened or, for an idea that no strategy had (Polymarket, large trades), its source."""
-    number, source = idea.get("id"), str(idea.get("source") or "strategy").lower()
-    if number is not None:
-        return [trade for trade in trades if trade.get("strategy_id") == number]
-    return [trade for trade in trades if trade.get("strategy_id") is None and trade_metadata(trade).get("source") == source]
+    """The trades that this strategy opened.  Copies and options trades have no strategy number and belong to none."""
+    number = idea.get("id")
+    return [trade for trade in trades if number is not None and trade.get("strategy_id") == number]
 
 
 class DecisionEngine:

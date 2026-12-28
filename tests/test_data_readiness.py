@@ -111,7 +111,7 @@ def test_payload_shape():
 
 
 def test_missing_features_are_computed_from_the_exchange_candles(monkeypatch):
-    """Options, copy, arena and whale signals carry no features; every one of them was turned down."""
+    """Options and copy signals carry no features; every one of them was turned down."""
     monkeypatch.setattr("src.data.hourly_inputs.exchange_candles", lambda coin, hours=100: _hours(100))
     sig = _signal(features=None)
     ok, reason = is_signal_data_ready(sig)
@@ -123,11 +123,11 @@ def test_missing_features_are_computed_from_the_exchange_candles(monkeypatch):
 
 def test_what_a_route_attached_itself_is_kept(monkeypatch):
     monkeypatch.setattr("src.data.hourly_inputs.exchange_candles", lambda coin, hours=100: _hours(100))
-    sig = _signal(features={"rsi": 12.0, "whale_score": 0.9})
+    sig = _signal(features={"rsi": 12.0, "of_its_own": 0.9})
     ok, reason = is_signal_data_ready(sig)
     assert ok, reason
     assert sig.context["features"]["rsi"] == 12.0
-    assert sig.context["features"]["whale_score"] == 0.9
+    assert sig.context["features"]["of_its_own"] == 0.9
     assert "volatility" in sig.context["features"]
 
 

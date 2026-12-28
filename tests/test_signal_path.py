@@ -119,7 +119,7 @@ def test_an_idea_without_a_strategy_leaves_a_copied_trade_alone(bot):
     copied_wallet(bot)
     copied = db.get_open_paper_trades()
     bot.paper_trader.execute_strategy_signals([{
-        "id": None, "name": "polymarket_BTC_long", "strategy_type": "event_driven", "source": "polymarket",
+        "id": None, "name": "without_a_number", "strategy_type": "breakout",
         "current_score": 0.7, "side": "long", "parameters": {"coins": ["BTC"], "avg_leverage": 2},
     }], regime_data=dict(CALM))
     trades = db.get_open_paper_trades()

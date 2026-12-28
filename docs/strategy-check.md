@@ -132,12 +132,43 @@ The bot also gave it the order book, which nobody publishes for the past, and wh
 do without both. The forecast was taken out, together with a hedge on other exchanges that only wrote to the log, a
 supervision of real positions that knew nothing but this forecast, and 173 MB of packages that nothing else used.
 
+## Polymarket's odds and large trades (28 December 2026)
+
+The bot took a fast move in the odds of a Polymarket question about a coin as a hint, and followed single trades above
+$100,000 on Crypto.com. Both publish their past prices and trades, so both ideas could be tested.
+
+**Polymarket's odds**, 2,843 questions about the prices of Bitcoin, Ether, Solana and XRP, 31 October to 24 December 2026,
+one look every ten minutes:
+
+- **The rule was wrong.** Every question has two answers whose odds move against each other, and both gave an idea: a buy
+  and a sale at the same moment. Only 51% of 815,228 ideas pointed the way that the odds had moved. Coin names were also
+  found inside other words, so a question about "presidential" elections was one about the coin TIA.
+- **Put right, it still earns nothing.** After odds that moved by 2 points or more, the coin went on by 0.13% in 24 hours
+  (-0.04% to +0.33%), after 5 points or more it turned back by 0.19% (-0.43% to +0.06% in the direction of the odds).
+  The costs of a trade are 0.19%.
+- **The odds follow the price.** In 94% of the cases the coin had moved the same way in the same ten minutes.
+
+**Large trades**, 218,522 trades above $100,000 in Bitcoin, Ether and Solana on Binance's spot market, the largest there
+is, on 79 days from October 2024 to November 2026:
+
+| Later | The price in the direction of the trade |
+|---|---|
+| 1 hour | -0.01% (-0.02% to +0.01%) |
+| 10 hours | -0.01% (-0.04% to +0.02%) |
+| 24 hours | -0.03% (-0.09% to +0.03%) |
+
+Trades above $1,000,000 did no better (-0.02% after an hour, -0.06% to +0.03%). On Crypto.com, where the bot looked, such
+trades hardly ever happen: one in the 1,482,152 trades of two whole days (18 November and 16 December 2026).
+
+Both were taken out. The practice account for [Polymarket's rewards](polymarket-rewards.md) has nothing to do with them
+and stays.
+
 ## Limits
 
 - Prices and funding are from Binance USD-M futures, because Hyperliquid's API only serves
   the last 5,000 candles. Its prices, funding and liquidity differ, most of all for small coins.
 - Fills do not depend on order size, and every fill is a taker fill.
-- Copy trading, options flow, Polymarket and the LLM filter can only be checked on what the
+- What copy trading, the options scanner and the LLM filter really said can only be checked on what the
   [signal recorder](signal-recorder.md) has kept since it was switched on.
 - `src/backtest/backtester.py` (golden-wallet fills) and the dated research studies in
   `src/backtest/` keep their own code. Their results are not comparable with this check.
