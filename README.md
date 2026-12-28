@@ -439,7 +439,7 @@ docker run -p 127.0.0.1:8080:8080 -v "$(pwd)/data:/data" -e HL_BOT_DB=/data/bot.
 
 `172.17.0.1` is Docker's own address on Linux, from which the sign-in seems to come.
 
-- **On a server, on paper:** `deploy/rollout-vps-paper.sh` updates the bot and goes back to the previous version if it does not come up healthy. Follow the [checklist](docs/INVESTMENT_AUDIT_REMEDIATION.md#hardened-paper-release-checklist).
+- **Update a server:** one command for the crash buyers and the paper bot, see [docs/update-server.md](docs/update-server.md).
 - **The crash buyer alone:** one command, see [docs/crash-buyer.md](docs/crash-buyer.md).
 - **Disk space:** see [docs/paper-vps-storage.md](docs/paper-vps-storage.md).
 

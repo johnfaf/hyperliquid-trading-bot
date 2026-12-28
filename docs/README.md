@@ -14,8 +14,9 @@
 
 ## On the server
 
+- [Update a server](update-server.md): one command for the crash buyers and the paper bot.
 - [Private dashboard connection](private-dashboard-access.md): the SSH tunnel to the dashboard.
-- [Release checklist](INVESTMENT_AUDIT_REMEDIATION.md#hardened-paper-release-checklist): how the paper bot is updated, and what an audit asked for.
+- [Release checklist](INVESTMENT_AUDIT_REMEDIATION.md#hardened-paper-release-checklist): how the paper bot is set up and updated step by step, and what an audit asked for.
 - [Settings of the paper bot](audit-paper-1000.env.example): an example file.
 - [Disk space](paper-vps-storage.md): what grows, what is deleted, how to shrink the database.
 - [Crypto and US stocks](LIVE_AND_STOCK_ROLLOUT.md): where the borders between paper and real orders are.

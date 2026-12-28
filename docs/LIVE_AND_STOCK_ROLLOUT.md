@@ -72,13 +72,11 @@ or paper benchmark results as live execution evidence.
 
 ## VPS releases
 
-Ship a clean Git archive of the tested commit and run
-`deploy/rollout-vps-paper.sh FULL_GIT_SHA` on the VPS. It preserves the
-site's compose files and local notification overlay, stages a new image,
-takes a checked SQLite backup, verifies paper-only health and rolls back the
-image on a failed startup. It then refreshes the paper report jobs and stock
-timer without provisioning keys. Do not use this procedure to arm live
-trading.
+[One command](update-server.md) updates the crash buyers and the paper bot on
+the VPS. For the bot it stages a new image, takes a checked SQLite backup,
+verifies paper-only health and goes back to the previous version on a failed
+startup. It does not restart the stock worker, the report jobs or the
+research. Do not use this procedure to arm live trading.
 
 The private dashboard tunnel still targets VPS port `8080`. The refreshed
 Overview shows paper performance, decisions and service status; Settings

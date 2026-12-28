@@ -8,13 +8,23 @@ is an estimate, not guaranteed runway. Alerts are deduplicated for one day
 per severity. It never deletes, compacts, or resets a ledger.
 
 The rollout checks capacity before the Docker build, and again before
-the SQLite backup. It still reserves two copies of the ledgers plus a
-2 GiB operating buffer. Existing WAL bytes are included. Correct a
+the SQLite backup. It reserves two copies of the ledgers plus a
+2 GiB operating buffer, or one copy when none goes to another machine.
+Existing WAL bytes are included. Correct a
 capacity shortfall before a full rollout; do not override the check.
 Keep the newest raw rollback and the independently verified encrypted
-off-host copy. Only archive selected inactive older rollback files,
-using the existing round-trip hash verifier. Archive savings do not
-change the size of the running database.
+off-host copy. Archive savings do not change the size of the running
+database.
+
+Copies that earlier updates made can be compressed. Each is compared with the
+original before that goes. This compresses the oldest first and stops as soon
+as the next update has room. `deploy/update-server.sh` does it by itself when
+there is too little:
+
+```bash
+sudo python3 -I -B /opt/hyperliquid-releases/FULL_SHA/scripts/archive_sqlite_rollback.py \
+  --until-room-for /srv/hyperliquid-bot/paper/bot.db
+```
 
 The bot deletes what nothing reads any more, a few thousand rows a minute, in
 short steps (`src/data/housekeeping.py`): check-ups of the data sources after
