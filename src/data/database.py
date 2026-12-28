@@ -37,10 +37,6 @@ _FIXTURE_STRATEGY_MARKERS = (
     "demo",
     "fixture",
 )
-_SYNTHETIC_STRATEGY_MIN_TRADES = 1000
-_SYNTHETIC_STRATEGY_MIN_WIN_RATE = 0.995
-_SYNTHETIC_STRATEGY_SCORE = 0.7955
-_SYNTHETIC_STRATEGY_SCORE_TOLERANCE = 0.0005
 
 # Resolved once at import — config.py already tested writability
 _DB_PATH = config.DB_PATH
@@ -115,46 +111,6 @@ def source_wallet(strategy) -> str:
     return str(params.get("source_wallet") or params.get("trader_address") or params.get("source_trader") or "").strip().lower()
 
 
-def _strategy_metric_float(strategy: dict, key: str, default: float = 0.0) -> float:
-    try:
-        return float((strategy or {}).get(key, default) or default)
-    except (TypeError, ValueError):
-        return default
-
-
-def is_synthetic_strategy_placeholder(strategy: dict) -> bool:
-    """Return True for impossible legacy seed rows that look live-eligible.
-
-    A previous repair/import path could leave active strategy rows with a valid
-    source wallet but synthetic-looking performance: thousands of trades, near
-    perfect win rate, and the same rounded score across every strategy.  Those
-    rows are not real trading edge and must never seed live-mode side policy.
-
-    Detection: either the full impossible-performance pattern (high trades +
-    near-perfect WR + sentinel score), OR the sentinel score alone. The
-    sentinel ``_SYNTHETIC_STRATEGY_SCORE = 0.7955`` (±0.0005) is a deliberate
-    seed marker; real strategy scoring is extremely unlikely to land in that
-    1/1000-wide band, so a score-only hit is sufficient evidence to quarantine
-    even when other fields look "live-like" (e.g. low trade count slipping
-    through the older 1000-trade gate).
-    """
-    strategy = dict(strategy or {})
-    trade_count = int(_strategy_metric_float(strategy, "trade_count", 0.0))
-    win_rate = _strategy_metric_float(strategy, "win_rate", 0.0)
-    if win_rate > 1.5:
-        win_rate /= 100.0
-    score = _strategy_metric_float(strategy, "current_score", -1.0)
-
-    score_sentinel_hit = (
-        abs(score - _SYNTHETIC_STRATEGY_SCORE) <= _SYNTHETIC_STRATEGY_SCORE_TOLERANCE
-    )
-    impossible_performance = (
-        trade_count >= _SYNTHETIC_STRATEGY_MIN_TRADES
-        and win_rate >= _SYNTHETIC_STRATEGY_MIN_WIN_RATE
-    )
-    return score_sentinel_hit or impossible_performance
-
-
 def strategy_quarantine_reason(strategy: dict) -> Optional[str]:
     """Return why a strategy must not be used for live selection, or None."""
     strategy = dict(strategy or {})
@@ -166,8 +122,6 @@ def strategy_quarantine_reason(strategy: dict) -> Optional[str]:
 
     if strategy_type == "retired_placeholder" or params.get("auto_repaired"):
         return "auto_repaired_placeholder"
-    if is_synthetic_strategy_placeholder(strategy):
-        return "synthetic_placeholder_metrics"
     if any(marker in combined for marker in _FIXTURE_STRATEGY_MARKERS):
         return "fixture_or_demo_strategy"
 

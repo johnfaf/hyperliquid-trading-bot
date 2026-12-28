@@ -252,7 +252,6 @@ def test_improvement_report_does_not_degrade_on_inactive_invalid_bloat(monkeypat
             "invalid_reasons": {
                 "fixture_or_demo_strategy": 5,
                 "missing_source_wallet": 500,
-                "synthetic_placeholder_metrics": 1,
             },
         },
     )
@@ -265,4 +264,3 @@ def test_improvement_report_does_not_degrade_on_inactive_invalid_bloat(monkeypat
     report = scorer.generate_improvement_report()
 
     assert report["health"] == "neutral"
-    assert report["data_hygiene_warnings"]["synthetic_placeholder_metrics"] == 1
