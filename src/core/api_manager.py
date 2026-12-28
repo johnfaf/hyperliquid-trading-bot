@@ -712,7 +712,6 @@ class APIManager:
         self.ws = HyperliquidWebSocket()
 
         # Stats
-        self._total_requests = 0
         self._cache_served = 0
         self._ws_served = 0
         self._rest_requests = 0
@@ -927,7 +926,6 @@ class APIManager:
 
         # Make the actual REST request
         with self._lock:
-            self._total_requests += 1
             self._rest_requests += 1
 
         try:
@@ -1127,15 +1125,13 @@ class APIManager:
 
     def get_stats(self) -> Dict:
         with self._lock:
-            total = self._total_requests or 1
+            answers = self._cache_served + self._ws_served + self._rest_requests
             now = time.monotonic()
             return {
-                "total_requests": self._total_requests,
                 "cache_served": self._cache_served,
                 "ws_served": self._ws_served,
                 "rest_requests": self._rest_requests,
-                "cache_hit_pct": round(self._cache_served / total * 100, 1),
-                "ws_hit_pct": round(self._ws_served / total * 100, 1),
+                "cache_hit_pct": round(100 * self._cache_served / max(1, answers), 1),
                 "circuit_breaker": {
                     "open": now < self._circuit_open_until,
                     "failures_in_window": len(self._failure_timestamps),

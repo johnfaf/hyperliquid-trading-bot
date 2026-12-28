@@ -83,6 +83,15 @@ def test_long_answers_and_second_tries_are_counted(clock, monkeypatch):
     assert manager.get_stats()["bucket"]["used_last_minute"] == 0
 
 
+def test_the_share_of_answers_from_memory_stays_below_100_percent(clock, monkeypatch):
+    manager = APIManager()
+    monkeypatch.setattr(manager, "_do_request", lambda *args, **kwargs: ({"BTC": "1"}, None))
+    for _ in range(4):
+        assert manager.post({"type": "metaAndAssetCtxs"}) == {"BTC": "1"}
+    seen = manager.get_stats()
+    assert (seen["rest_requests"], seen["cache_served"], seen["cache_hit_pct"]) == (1, 3, 75.0)
+
+
 def test_the_price_watch_counts_too(clock, monkeypatch):
     from src.trading import paper_watch
     manager = APIManager()
