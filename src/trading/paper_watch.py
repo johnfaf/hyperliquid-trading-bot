@@ -11,6 +11,7 @@ import requests
 
 from src.core import clock_provider
 from src.core.api_manager import get_manager, request_points
+from src.trading.equity_risk import opened_at
 from src.trading.paper_risk import PaperEntryBlocked
 
 LOG = logging.getLogger(__name__)
@@ -185,9 +186,16 @@ def context(coin):
         raise PaperEntryBlocked("watch_history", "No complete hourly volatility and SMA history") from exc
 
 
+def just_opened(trade):
+    """Its entry was a fresh price.  Without this, the first trade of a round held up all others."""
+    at = opened_at(trade)
+    return at is not None and 0 <= clock_provider.unix_now() - at.timestamp() <= STALE
+
+
 def admit(conn, coin, side, size, metadata):
     """Final check under the same admission lock as the new paper position."""
-    WATCH.require(conn.execute("SELECT id FROM paper_trades WHERE status='open'").fetchall())
+    WATCH.require([row for row in conn.execute("SELECT id, opened_at FROM paper_trades WHERE status='open'").fetchall()
+                   if not just_opened(row)])
     budget = metadata.get("planned_stop") or metadata
     state = budget.get("hourly_check") or {}
     if (state.get("boundary") != clock_provider.unix_ms() // HOUR * HOUR

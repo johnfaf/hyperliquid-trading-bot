@@ -4,6 +4,7 @@ Each gate has its own tests, and all of them passed while the bot turned down ev
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from src.signals.agent_scoring import AgentScorer
 from src.signals.decision_engine import DecisionEngine
 from src.signals.decision_firewall import DecisionFirewall
 from src.signals.signal_processor import SignalProcessor
+from src.trading import paper_watch
 from src.trading.copy_trader import CopyTrader
 from src.trading.paper_risk import PaperEntryBlocked
 from src.trading.paper_trader import PaperTrader
@@ -42,7 +44,8 @@ class Exchange:
                 rows.append({"t": (last - back) * HOUR_MS, "T": (last - back + 1) * HOUR_MS - 1, "i": "1h",
                              "s": payload["req"]["coin"], "o": str(close * 0.999), "h": str(close * 1.004),
                              "l": str(close * 0.996), "c": str(close), "v": "500000", "n": 900})
-            return rows
+            asked = payload["req"]
+            return [row for row in rows if asked["startTime"] <= row["t"] <= asked.get("endTime", NOW)]
         if kind == "metaAndAssetCtxs":
             return [{"universe": [{"name": coin, "maxLeverage": 20, "szDecimals": 2} for coin in COINS]},
                     [{"funding": "0.0000125", "openInterest": "1000000", "markPx": "105", "midPx": "105",
@@ -112,6 +115,39 @@ def test_a_decent_signal_becomes_a_paper_trade(bot, route, coin):
     assert 0 < planned <= 10_000 * config.PAPER_MAX_PLANNED_STOP_LOSS_PCT * 1.001
     meta = trade["metadata"] if isinstance(trade["metadata"], dict) else json.loads(trade["metadata"])
     assert meta["source_key"]
+
+
+def ideas(*coins):
+    return [{"id": None, "name": coin, "strategy_type": "breakout", "current_score": 0.7, "side": "long",
+             "parameters": {"coins": [coin], "avg_leverage": 2}} for coin in coins]
+
+
+def test_an_older_trade_without_a_price_holds_the_next_one_back(bot, monkeypatch):
+    monkeypatch.setattr(config, "PAPER_PORTFOLIO_GUARD_ENABLED", True)
+    bot.paper_trader.check_open_positions(mids={})      # Writes down what the account is worth.
+    bot.paper_trader.execute_strategy_signals(ideas("BTC"), regime_data=dict(CALM))
+    with db.get_connection() as conn:
+        conn.execute("UPDATE paper_trades SET opened_at = '2027-01-01T00:00:00+00:00'")
+    looks = [None, {"observed_at": clock_provider.iso_now(), "mids": {}}, {"observed_at": clock_provider.iso_now(), "mids": {"BTC": 105}}]
+    for look, coins in zip(looks, (["BTC"], ["BTC"], ["BTC", "ETH"])):
+        db.set_bot_state("paper_mark_prices", look)
+        bot.paper_trader.execute_strategy_signals(ideas("ETH"), regime_data=dict(CALM))
+        assert [t["coin"] for t in db.get_open_paper_trades()] == coins, verdicts()
+    assert [why.split(":")[0] for _, _, why in verdicts() if why] == ["portfolio_marks_unavailable", "position_risk_unmeasured"]
+
+
+def test_a_round_can_open_more_than_one_trade(bot, monkeypatch):
+    """With the server's guards all ideas but the first were refused: the trade that had opened a moment before had not
+    been looked at again, though its own entry is the newest price there is."""
+    monkeypatch.setattr(config, "PAPER_PORTFOLIO_GUARD_ENABLED", True)
+    monkeypatch.setattr(config, "PAPER_WATCH_ENABLED", True)
+    monkeypatch.setattr(paper_watch, "WATCH", paper_watch.PaperWatch())
+    monkeypatch.setattr(paper_watch, "public", Exchange().post)
+    with ThreadPoolExecutor(2) as pool:
+        paper_watch.WATCH.tick(bot.paper_trader, pool)
+    bot.paper_trader.execute_strategy_signals(ideas("BTC", "ETH"), regime_data=dict(CALM))
+    copied_wallet(bot)
+    assert [t["coin"] for t in db.get_open_paper_trades()] == ["BTC", "ETH", "kPEPE"], verdicts()
 
 
 def test_an_idea_without_a_strategy_leaves_a_copied_trade_alone(bot):

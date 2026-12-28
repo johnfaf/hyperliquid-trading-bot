@@ -10,12 +10,12 @@
 {% set audit = report.audit %}
 <div class="desk-content">
   <header class="desk-pagehead">
-    <div><a href="/trades" class="desk-text-link">Trade review</a><h1>Trade Quality</h1><p class="desk-muted">What became of every look at the market, crypto and stocks</p></div>
+    <div><a href="/trades" class="desk-text-link">Trade review</a><h1>Trade Quality</h1><p class="desk-muted">What the rounds of the bot decided, crypto and stocks</p></div>
     <div class="desk-actions"><a class="desk-text-link" href="/refusals">Reasons in detail {{ icon("arrow", 15) }}</a>
       <a href="/trade-quality" class="desk-icon-btn" aria-label="Refresh trade quality" title="Refresh trade quality">{{ icon("refresh") }}</a></div>
   </header>
   <section class="desk-panel">
-    <div class="desk-panel-heading"><div><h2>Why no trade?</h2><p>Last 24 hours</p></div></div>
+    <div class="desk-panel-heading"><div><h2>Why no trade?</h2><p>Last 24 hours, only the rounds. Copies that open between two rounds are counted under Refusals</p></div></div>
     <div class="desk-table-scroll" tabindex="0" aria-label="Trade decisions by asset class">
       <table class="desk-table"><thead><tr><th scope="col">What happened</th><th scope="col">Crypto</th><th scope="col">Stocks</th></tr></thead>
         <tbody>

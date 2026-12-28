@@ -163,6 +163,15 @@ class EquityRiskLedger:
 
 
 PAPER_ACCOUNT = "hyperliquid-paper:main"
+MARK_SECONDS = 900      # A price older than this says nothing about a trade any more.
+
+
+def opened_at(trade):
+    """None if the stored time cannot be read."""
+    try:
+        return utc(trade["opened_at"])
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def paper_ledger():
@@ -222,10 +231,21 @@ def ensure_paper_entry_risk(conn, *, coin, side, entry, size, leverage, stop, me
     basis = min(float(account["balance"]), state["equity"])
     marks_row = conn.execute("SELECT value FROM bot_state WHERE key='paper_mark_prices'").fetchone()
     marks = fields(marks_row["value"]) if marks_row else {}
-    seen = marks.get("observed_at")
-    positions = conn.execute("SELECT coin,side,entry_price,size,leverage,stop_loss FROM paper_trades WHERE status='open'").fetchall()
-    if positions and (not seen or not 0 <= (utc(now)-utc(seen)).total_seconds() <= 900):
-        raise PaperEntryBlocked("portfolio_marks_unavailable", "paper portfolio marks unavailable or stale")
+    seen = utc(marks["observed_at"]) if marks.get("observed_at") else None
+    positions = conn.execute("SELECT coin,side,entry_price,size,leverage,stop_loss,opened_at FROM paper_trades WHERE status='open'").fetchall()
+
+    def newest(trade):
+        """The price of the last look, or of the trade's own entry if that came later.
+
+        Without the second a round could open one trade only: the next idea waited for a look at the first.
+        """
+        price, at = fields(marks.get("mids")).get(trade["coin"]), seen
+        opened = opened_at(trade)
+        if opened and (not seen or opened >= seen):
+            price, at = trade["entry_price"], opened
+        if not at or not 0 <= (utc(now)-at).total_seconds() <= MARK_SECONDS:
+            raise PaperEntryBlocked("portfolio_marks_unavailable", "paper portfolio marks unavailable or stale")
+        return price
     slip = max(config.PAPER_TRADING_SLIPPAGE_MIN_BPS, config.PAPER_TRADING_SLIPPAGE_MAX_BPS, 0.)/10000
     fee = max(config.PAPER_TRADING_TAKER_FEE_BPS, config.PAPER_TRADING_MAKER_FEE_BPS, 0.)/10000
 
@@ -245,7 +265,6 @@ def ensure_paper_entry_risk(conn, *, coin, side, entry, size, leverage, stop, me
         raise PaperEntryBlocked("per_entry_stop_budget", "paper per-entry stop risk exceeded")
     total = candidate
     for trade in positions:
-        total += risk(trade["side"], fields(marks.get("mids")).get(trade["coin"]), trade["entry_price"],
-                      trade["size"], trade["leverage"], trade["stop_loss"])
+        total += risk(trade["side"], newest(trade), trade["entry_price"], trade["size"], trade["leverage"], trade["stop_loss"])
     if total > basis*config.PAPER_MAX_OPEN_STOP_RISK_PCT+1e-8:
         raise PaperEntryBlocked("portfolio_stop_budget", "paper portfolio stop-risk budget exceeded")

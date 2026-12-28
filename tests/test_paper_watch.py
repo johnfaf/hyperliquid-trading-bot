@@ -106,20 +106,37 @@ def test_admission_stops_repeats_and_unmeasured_orders(guarded):
     meta = {"hourly_check": state}
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.row_factory = sqlite3.Row
-        conn.execute("CREATE TABLE paper_trades(id INT, status TEXT, coin TEXT, side TEXT, closed_at TEXT, pnl REAL)")
+        conn.execute("CREATE TABLE paper_trades(id INT, status TEXT, coin TEXT, side TEXT, closed_at TEXT, pnl REAL, opened_at TEXT)")
         with pytest.raises(PaperEntryBlocked, match="sizing"):
             watch.admit(conn, "BTC", "long", .1, {})
         watch.admit(conn, "BTC", "short", .1, meta)
         state["long_signal"] = True      # A fresh rise holds no short back: such shorts did as well as the others
         watch.admit(conn, "BTC", "short", .1, meta)
         at = datetime.fromtimestamp(NOW - 7200, timezone.utc).isoformat()
-        conn.execute("INSERT INTO paper_trades VALUES(1,'closed','BTC','short',?,-24.95)", (at,))
+        conn.execute("INSERT INTO paper_trades VALUES(1,'closed','BTC','short',?,-24.95,?)", (at, at))
         with pytest.raises(PaperEntryBlocked, match="six hours"):
             watch.admit(conn, "BTC", "short", .1, meta)
         watch.admit(conn, "BTC", "long", .1, meta)
         conn.execute("UPDATE paper_trades SET closed_at='2026-12-20T00:00:00+00:00'")
         watch.admit(conn, "BTC", "short", .1, meta)
         assert conn.execute("SELECT count(*) FROM paper_trades").fetchone()[0] == 1
+
+
+def test_a_trade_that_has_just_opened_holds_no_other_back(guarded):
+    """Its entry was a fresh price.  Three looks later it must have been seen, or something is wrong."""
+    guarded.last = 80.
+    meta = {"hourly_check": {"coin": "ETH", "boundary": NOW * 1000, "quantity": .1}}
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE paper_trades(id INT, status TEXT, opened_at TEXT)")
+        conn.execute("INSERT INTO paper_trades VALUES(7, 'open', ?)", (datetime.fromtimestamp(NOW - 10, timezone.utc).isoformat(),))
+        watch.admit(conn, "ETH", "long", .1, meta)
+        for stored in (datetime.fromtimestamp(NOW - 20, timezone.utc).isoformat(), "no time"):
+            conn.execute("UPDATE paper_trades SET opened_at=?", (stored,))
+            with pytest.raises(PaperEntryBlocked, match="every position"):
+                watch.admit(conn, "ETH", "long", .1, meta)
+        guarded.covered = frozenset([7])
+        watch.admit(conn, "ETH", "long", .1, meta)
 
 
 def test_signal_conflict_and_sizing(guarded, monkeypatch):

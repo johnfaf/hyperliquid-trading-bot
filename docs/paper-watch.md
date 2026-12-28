@@ -8,7 +8,8 @@ starts only while real trading is off. The dashboard page **Status** says how it
 - **Prices** are the middle of Hyperliquid's public order book, not a promise that an order would be filled there. This
   is no stop at the exchange and no guarantee against larger losses.
 - **No new trade without a fresh look.** When the last complete look is older than 15 seconds, new trades wait. Prices
-  that did arrive still close trades. A trade that just opened must be seen once before the next one opens.
+  that did arrive still close trades. A trade that has just opened counts as seen for those 15 seconds, because its
+  entry was a fresh price. Until December 2026 it did not, so only the first idea of a round could become a trade.
 - **After a gap.** A stop or a target stands for an order that waits at the exchange. If nobody saw a price for more
   than two minutes, because the bot was down or the exchange did not answer, the one-minute prices of that time decide
   whether the trade was closed, when and at what price. That also holds without this watch.

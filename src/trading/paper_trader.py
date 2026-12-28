@@ -598,7 +598,7 @@ class PaperTrader:
         raw_signals = []
         _drop_counts = {"existing_position": 0, "no_signal": 0,
                         "schema_error": 0, "firewall": 0, "memory": 0,
-                        "llm_filter": 0, "execution_cap": 0,
+                        "llm_filter": 0, "execution_cap": 0, "risk": 0,
                         "missing_asset": 0, "other_error": 0}
         for strategy, ref in evaluations:
             try:
@@ -1153,6 +1153,7 @@ class PaperTrader:
                     open_positions=candidate_open_positions,
                 )
                 if not passed:
+                    _drop_counts["firewall"] += 1
                     logger.info(
                         "Firewall rejected %s %s at execution time: %s",
                         sig["side"],
@@ -1269,6 +1270,7 @@ class PaperTrader:
                         decision_reason,
                     )
             else:
+                _drop_counts["risk"] += 1
                 self._journal_signal_final(
                     trade_signal,
                     sig,
