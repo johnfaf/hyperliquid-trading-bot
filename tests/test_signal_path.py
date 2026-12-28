@@ -80,6 +80,16 @@ def bot(monkeypatch):
     clock_provider.restore(before)
 
 
+def as_on_the_server(bot, monkeypatch):
+    """Turns on what deploy/dashboard/hyperliquid-dashboard.compose.yml does.  Both are off by default."""
+    monkeypatch.setattr(config, "PAPER_PORTFOLIO_GUARD_ENABLED", True)
+    monkeypatch.setattr(config, "PAPER_WATCH_ENABLED", True)
+    monkeypatch.setattr(paper_watch, "WATCH", paper_watch.PaperWatch())
+    monkeypatch.setattr(paper_watch, "public", Exchange().post)
+    with ThreadPoolExecutor(2) as pool:
+        paper_watch.WATCH.tick(bot.paper_trader, pool)
+
+
 def strategy(bot):
     bot.paper_trader.execute_strategy_signals([{
         "id": None, "name": "a breakout", "strategy_type": "breakout", "current_score": 0.7, "side": "long",
@@ -104,8 +114,10 @@ def verdicts():
             "SELECT source, final_status, rejection_reason FROM decision_snapshots ORDER BY rowid")]
 
 
+@pytest.mark.parametrize("guards", [lambda *_: None, as_on_the_server], ids=["default", "server"])
 @pytest.mark.parametrize("route, coin", [(strategy, "BTC"), (copied_wallet, "kPEPE"), (options, "ETH")])
-def test_a_decent_signal_becomes_a_paper_trade(bot, route, coin):
+def test_a_decent_signal_becomes_a_paper_trade(bot, route, coin, guards, monkeypatch):
+    guards(bot, monkeypatch)
     route(bot)
     trades = db.get_open_paper_trades()
     assert [t["coin"] for t in trades] == [coin], verdicts()
@@ -140,12 +152,7 @@ def test_an_older_trade_without_a_price_holds_the_next_one_back(bot, monkeypatch
 def test_a_round_can_open_more_than_one_trade(bot, monkeypatch):
     """With the server's guards all ideas but the first were refused: the trade that had opened a moment before had not
     been looked at again, though its own entry is the newest price there is."""
-    monkeypatch.setattr(config, "PAPER_PORTFOLIO_GUARD_ENABLED", True)
-    monkeypatch.setattr(config, "PAPER_WATCH_ENABLED", True)
-    monkeypatch.setattr(paper_watch, "WATCH", paper_watch.PaperWatch())
-    monkeypatch.setattr(paper_watch, "public", Exchange().post)
-    with ThreadPoolExecutor(2) as pool:
-        paper_watch.WATCH.tick(bot.paper_trader, pool)
+    as_on_the_server(bot, monkeypatch)
     bot.paper_trader.execute_strategy_signals(ideas("BTC", "ETH"), regime_data=dict(CALM))
     copied_wallet(bot)
     assert [t["coin"] for t in db.get_open_paper_trades()] == ["BTC", "ETH", "kPEPE"], verdicts()
