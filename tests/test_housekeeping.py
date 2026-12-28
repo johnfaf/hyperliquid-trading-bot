@@ -1,6 +1,8 @@
 """Old rows leave the database a few at a time."""
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import sqlite3
+import time
 
 import pytest
 
@@ -78,6 +80,39 @@ def test_a_large_backlog_goes_in_steps(store, monkeypatch):
     monkeypatch.setattr(housekeeping, "WORK_S", 10)
     housekeeping.tidy()
     assert left(store) == [0] * len(OLD) + [5, 5, 5]
+
+
+def test_it_waits_while_somebody_reads_for_long(store, monkeypatch, caplog):
+    """Otherwise every deletion makes the log beside the database larger, until the disk is full."""
+    fill(store, 24 * 40, rows=200)
+    log = store.with_name("bot.db-wal")
+    monkeypatch.setattr(housekeeping, "STEP_ROWS", 10)
+    monkeypatch.setattr(housekeeping, "LOG_BYTES", 200_000)
+    caplog.set_level("INFO")
+    with closing(sqlite3.connect(store)) as idle, closing(sqlite3.connect(store)) as reader:
+        idle.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        reader.execute("BEGIN")
+        reader.execute("SELECT 1 FROM strategies").fetchall()
+        started = time.monotonic()
+        first = sum(housekeeping.tidy().values())
+        assert 0 < first < 9 * 200 and "Old rows stay" in caplog.text
+        size = log.stat().st_size
+        assert 200_000 <= size < 300_000 and housekeeping.tidy() == {} and log.stat().st_size == size
+        assert time.monotonic() - started < 5       # Nobody else has to wait with it
+
+        reader.rollback()
+        assert first + sum(housekeeping.tidy().values()) == 9 * 200 and log.stat().st_size < 200_000
+    assert left(store) == [0] * 9
+
+
+def test_without_a_log_nothing_waits(store, monkeypatch):
+    log = store.with_name("bot.db-wal")
+    log.unlink(missing_ok=True)
+    assert not housekeeping._log_is_full()
+    log.write_bytes(bytes(1000))
+    monkeypatch.setattr(housekeeping, "LOG_BYTES", 1000)
+    monkeypatch.setattr(config, "DB_BACKEND", "postgres")       # That one is left over from SQLite
+    assert not housekeeping._log_is_full()
 
 
 def test_one_broken_table_does_not_stop_the_others(store, monkeypatch, caplog):

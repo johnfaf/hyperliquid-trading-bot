@@ -10,7 +10,9 @@ per severity. It never deletes, compacts, or resets a ledger.
 The rollout checks capacity before the Docker build, and again before
 the SQLite backup. It reserves two copies of the ledgers plus a
 2 GiB operating buffer, or one copy when none goes to another machine.
-Existing WAL bytes are included. Correct a
+Existing WAL bytes are included. When most of the database file is the
+room of deleted rows, the copy on the server goes without that and needs
+less. Correct a
 capacity shortfall before a full rollout; do not override the check.
 Keep the newest raw rollback and the independently verified encrypted
 off-host copy. Archive savings do not change the size of the running
@@ -31,7 +33,9 @@ short steps (`src/data/housekeeping.py`): check-ups of the data sources after
 2 days, scores of strategies and what the wallets held after 30 days. Until
 December 2026 it also stored every look at every Polymarket question, which was
 three quarters of the database and which nothing read; all of those rows go the
-same way. Trades, decisions, wallets and studies are never deleted.
+same way. Trades, decisions, wallets and studies are never deleted. While
+something reads the whole database, such as the check after a start, SQLite
+cannot empty its log. Then the deletions wait as soon as the log has 64 MB.
 
 SQLite keeps the room of deleted rows inside the file. The Status page of the
 dashboard says when most of the file is empty. To make it small once:

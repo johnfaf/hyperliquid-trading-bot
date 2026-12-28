@@ -38,6 +38,7 @@ def test_old_rows_leave_both_databases(dsn, tmp_path, monkeypatch):
     from src.data import housekeeping
 
     monkeypatch.setattr(housekeeping, "STEP_ROWS", 10)
+    monkeypatch.setattr(housekeeping, "LOG_BYTES", 1)       # It empties the log of SQLite again and again
     db.init_db()
     health, prices, now = "data_source_health_history", "polymarket_price_points", datetime.now(timezone.utc)
     with db.get_connection(for_read=True) as conn:      # The databases of older versions have this table.

@@ -67,7 +67,7 @@ def server(tmp_path):
     with closing(sqlite3.connect(data / "bot.db")) as db, db:
         db.execute("CREATE TABLE paper_trades AS SELECT 7 AS id")
     release = tmp_path / "opt/hyperliquid-releases" / NEW
-    for name in (*FILES, "scripts/paper_storage_capacity.py"):
+    for name in (*FILES, "scripts/paper_storage_capacity.py", "scripts/save_paper_copies.py"):
         (release / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / name, release / name)
     (release / ".archive-sha256").write_text("0" * 64)
@@ -78,11 +78,14 @@ def server(tmp_path):
     subprocess.run(["chmod", "-R", "go-w", tmp_path], check=True)
     (tmp_path / "health").write_text("healthy")
 
-    def run(*words):
-        (tmp_path / "calls").write_text("")
-        ran = subprocess.run(["bash", release / "deploy/rollout-vps-paper.sh", NEW, *words], capture_output=True, text=True, timeout=60,
-                             env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "HOME": str(tmp_path)})
-        ran.calls = (tmp_path / "calls").read_text().splitlines()
+    def run(*words, window='3>"$HOME/window"'):
+        """With a window of its own for the person who waits, as deploy/update-server.sh does it."""
+        for name in ("calls", "window"):
+            (tmp_path / name).write_text("")
+        ran = subprocess.run(["bash", "-c", f'bash "$0" "$@" {window}', release / "deploy/rollout-vps-paper.sh", NEW, *words],
+                             env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "HOME": str(tmp_path)},
+                             capture_output=True, text=True, timeout=60)
+        ran.calls, ran.window = (tmp_path / "calls").read_text().splitlines(), (tmp_path / "window").read_text()
         ran.settings = {(settings / Path(name).name).read_text() == (release / name).read_text() for name in FILES}
         return ran
     return run
@@ -98,6 +101,7 @@ def test_it_saves_the_data_before_it_changes_over(server, tmp_path):
     ran = server("--crypto-only", "--without-offhost-copy")
     assert ran.returncode == 0 and ran.calls == ["stop, 1 copy", "the new image", "start with 3 new files"], ran.stderr
     assert ran.settings == {True}                      # What runs is what lies there, for the next update
+    assert re.search(r" 90%\nChecking that copy, [^\n]*\nChanging over, the bot is off", ran.window) and "Changing over" not in ran.stdout
     [copy] = tmp_path.glob("srv/hyperliquid-bot/rollbacks/*/bot-pre-*.db")
     with closing(sqlite3.connect(copy)) as db:
         assert db.execute("SELECT id FROM paper_trades").fetchall() == [(7,)]
@@ -105,8 +109,8 @@ def test_it_saves_the_data_before_it_changes_over(server, tmp_path):
 
 def test_it_goes_back_to_the_old_version_with_its_old_files(server, tmp_path):
     (tmp_path / "health").write_text("unhealthy")
-    ran = server("--crypto-only", "--without-offhost-copy")
-    assert ran.returncode == 1 and "why it does not start" in ran.stderr
+    ran = server("--crypto-only", "--without-offhost-copy", window="")
+    assert ran.returncode == 1 and "why it does not start" in ran.stderr and "Changing over" in ran.stdout
     assert ran.calls == ["stop, 1 copy", "the new image", "start with 3 new files", "the old image", "start with 1 new files"]
     assert ran.settings == {False}
 

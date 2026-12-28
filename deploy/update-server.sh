@@ -36,18 +36,23 @@ version_of() {
     grep -oE '[0-9a-f]{40}' <<<"$about" | tail -n 1 || true
 }
 
-size() {
-    stat -c %s "$data/bot.db" | numfmt --to=iec-i --suffix=B
-}
-
 # So many copies of its data the update of the paper bot needs room for.  The second is on its way to another computer
 copies() {
     [[ -z "$offhost" ]] && echo 2 || echo 1
 }
 
-has_room() {
+room_for_copies() {
     python3 -I -B "$release/scripts/paper_storage_capacity.py" --paper-db "$data/bot.db" \
-        --stock-db /var/lib/hyperliquid-stock-paper/orders.sqlite3 --rollbacks "$rollbacks" --copies "$(copies)" --require-rollout-space
+        --stock-db /var/lib/hyperliquid-stock-paper/orders.sqlite3 --rollbacks "$rollbacks" --copies "$(copies)" "$@"
+}
+
+has_room() {
+    room_for_copies --require-rollout-space
+}
+
+# How large the copy will be
+size() {
+    room_for_copies | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["copy_bytes"])' | numfmt --to=iec-i --suffix=B
 }
 
 make_room() {
@@ -140,10 +145,10 @@ sys.exit(not runs or any(run["conclusion"] not in ("success", "skipped", "neutra
     wait "$worker"
 }
 
-# Its output goes to the details, and a dot every ten seconds shows that it goes on.
+# Its output goes to the details, but what it writes to 3 is for you.  A dot every ten seconds shows that it goes on.
 quietly() {
     local seconds=0
-    "$@" >>"$details" 2>&1 &
+    "$@" 3>&1 >>"$details" 2>&1 &
     while kill -0 $! 2>/dev/null; do
         sleep 1
         ((++seconds % 10)) || printf .
@@ -192,7 +197,7 @@ go() {
             hyperliquid-bot)
                 echo "THE PAPER BOT"
                 if ! has_room >>"$details" 2>&1; then
-                    printf 'Compressing copies of its data from earlier updates...'
+                    printf 'Compressing copies of its data from earlier updates, which can take half an hour...'
                     quietly make_room || stopped "There is too little room for the update. The paper bot was not changed."
                     echo
                 fi
@@ -205,7 +210,7 @@ go() {
                     sed -i '/^CRASH_BUYER_ENABLED=/d' "$settings/bot.env"
                     printf '\nCRASH_BUYER_ENABLED=false\n' >>"$settings/bot.env"
                 fi
-                printf '\nSaving a copy of its data (%s) and changing over...' "$(size)"
+                printf '\nSaving a copy of its data (%s)...' "$(size)"
                 if ! quietly rollout --crypto-only; then
                     cp -a "$before/." "$settings/"
                     for _ in {1..60}; do

@@ -12,6 +12,8 @@ if [[ $# -gt 3 || ! "$rev" =~ ^[0-9a-f]{40}$ || ! "$mode" =~ ^--(prepare-crypto|
 fi
 exec 9>"$HOME/.hyperliquid-paper-rollout.lock"
 flock -n 9
+# What the person who waits sees. deploy/update-server.sh shows only that, and stores the rest
+{ true >&3; } 2>/dev/null || exec 3>&1
 release=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 [[ "$release" == "/opt/hyperliquid-releases/$rev" ]]
 untrusted=$(sudo -n find "$release" -xdev \( ! -user root -o -perm /022 -o -type l \) -print -quit)
@@ -123,36 +125,7 @@ if [[ "$mode" == --crypto-only ]]; then
     # Never reuse files from a previous attempt at deploying this revision.
     snapshot_dir=$(sudo -n mktemp -d "$rollback_dir/crypto-pre-$rev.XXXXXXXX")
 fi
-sudo -n python3 - "$paper_data" "$snapshot_dir" "$rev" <<'PY'
-from contextlib import closing
-from pathlib import Path
-import sqlite3, sys
-
-data, rollbacks = map(Path, sys.argv[1:3])
-revision = sys.argv[3]
-for kind, filename in (("bot", "bot.db"), ("decisions", "bot.decisions.sqlite3"), ("orders", "bot.orders.sqlite3"),
-                       ("risk", "bot.risk.sqlite3"), ("funding", "bot.funding.sqlite3"),
-                       ("signals", "bot.signals.sqlite3"), ("crash", "bot.crash_buyer.sqlite3"),
-                       ("rewards", "bot.polymarket_rewards.sqlite3"),
-                       ("stock", "/var/lib/hyperliquid-stock-paper/orders.sqlite3")):
-    source = data / filename
-    dest = rollbacks / f"{kind}-pre-{revision}.db"
-    if dest.exists() or (kind != "bot" and not source.exists()):
-        continue
-    temporary = dest.with_suffix(".tmp")
-    if temporary.exists():
-        raise SystemExit("previous incomplete backup must be inspected first")
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, closing(sqlite3.connect(temporary)) as out:
-        # Pin one WAL snapshot so new bot writes cannot restart the large backup.
-        src.execute("BEGIN")
-        src.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        src.backup(out, pages=1024, sleep=0.05)
-        src.rollback()
-        if out.execute("PRAGMA quick_check").fetchone() != ("ok",):
-            raise SystemExit("pre-rollout SQLite backup failed quick_check")
-    temporary.chmod(0o600)
-    temporary.replace(dest)
-PY
+sudo -n python3 -I -B "$release/scripts/save_paper_copies.py" "$paper_data" "$snapshot_dir" "$rev" >&3
 printf '%s\n' "Verified SQLite rollback snapshots: $snapshot_dir"
 old_container=$(sudo -n docker inspect --format '{{.Id}}' hyperliquid-bot)
 old_id=$(sudo -n docker inspect --format '{{.Image}}' "$old_container")
@@ -172,6 +145,7 @@ if [[ "$mode" == --crypto-only ]]; then
     [[ $(sudo -n docker inspect --format '{{.State.Running}}' "$old_container") == true ]]
     [[ $(sudo -n docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Source}}{{end}}{{end}}' "$old_container") == "bind $paper_data" ]]
     verify_paper configuration "$old_container"
+    printf '\nChanging over, the bot is off for a minute or two...' >&3
     # Open paper trades may stay open: the next start fills a stop that was reached in between.
     stop=(docker stop -t 120 "$old_container")
     if [[ "$offhost" == yes ]]; then

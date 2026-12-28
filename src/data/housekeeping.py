@@ -6,6 +6,7 @@ never waits long.
 """
 from datetime import timedelta
 import logging
+import os
 import time
 
 import config
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 EVERY_S = 60
 STEP_ROWS = 2_000
 WORK_S = 10.0           # At most this long at a time.  The rest waits for the next run.
+LOG_BYTES = 64 * 1024**2    # The log beside the database, through which every deletion goes, may grow this large.
 SOURCE_HEALTH_DAYS = 2  # The database check reads the newest row of each source.
 SCORE_DAYS = 30         # The scorer reads the newest 30 of each strategy, which is a few hours.
 HOLDINGS_DAYS = 30      # What the wallets held at each daily search.  The dashboard shows the last look.
@@ -62,6 +64,21 @@ def _delete_some_of_the_copy(table, order, when, oldest):
         postgres.return_connection(conn)
 
 
+def _log_is_full():
+    """SQLite cannot empty its log while somebody still reads what was there before.  A check of the whole database can
+    take hours, and in ten seconds the deletions add up to 0.7 GB, so without this they would fill the disk."""
+    try:
+        if config.DB_BACKEND == "postgres" or os.path.getsize(f"{config.DB_PATH}-wal") < LOG_BYTES:
+            return False
+    except FileNotFoundError:
+        return False
+    with db.get_connection(for_read=True) as conn:
+        conn.execute("PRAGMA busy_timeout=0")       # Whoever reads or writes comes first.
+        for how in ("PASSIVE", "PASSIVE", "TRUNCATE"):      # Nobody waits for the first two, so they do the work.
+            busy = conn.execute(f"PRAGMA wal_checkpoint({how})").fetchone()[0]
+        return bool(busy)
+
+
 def tidy():
     """Returns how many rows it deleted from each table."""
     started, deleted = time.monotonic(), {}
@@ -72,7 +89,7 @@ def tidy():
         for delete, place in places:
             if not place and not db.table_exists(table):
                 continue
-            while time.monotonic() - started < WORK_S:
+            while time.monotonic() - started < WORK_S and not _log_is_full():
                 step = time.monotonic()
                 try:
                     count = delete(table, *rule)
@@ -85,4 +102,6 @@ def tidy():
                 time.sleep(time.monotonic() - step)     # Half of the time belongs to the others.
     if sum(deleted.values()) >= STEP_ROWS:
         logger.info("Old rows deleted: %s", ", ".join(f"{count:,} of {name}" for name, count in deleted.items() if count))
+    if _log_is_full():
+        logger.info("Old rows stay until whoever has been reading the database for so long is done")
     return deleted

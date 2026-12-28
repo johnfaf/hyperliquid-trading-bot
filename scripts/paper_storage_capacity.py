@@ -20,20 +20,35 @@ def sources(primary, stock):
     return found
 
 
+def copy_bytes(ledger):
+    """What scripts/save_paper_copies.py makes of it: without the room of deleted rows, when that is most of the file."""
+    size = ledger.stat().st_size
+    with ledger.open("rb") as file:
+        head = file.read(40)
+    if not head.startswith(b"SQLite format 3\0"):
+        return size
+    page, empty = int.from_bytes(head[16:18], "big"), int.from_bytes(head[36:40], "big")
+    live = size - empty*(65536 if page == 1 else page)
+    return live if live < size/2 else size
+
+
 def measure(primary, stock, rollback_dir, copies=2):
     ledgers = sources(primary, stock)
     logical = ledgers["bot"].stat().st_size
-    source_bytes = 0
+    source_bytes = saved = 0
     for path in ledgers.values():
         source_bytes += path.stat().st_size
+        saved += copy_bytes(path)
         wal = path.with_name(path.name+"-wal")
         try:
-            source_bytes += wal.stat().st_size
+            recent = wal.stat().st_size
         except FileNotFoundError:
-            pass
+            continue
+        source_bytes += recent
+        saved += recent
     active, rollback = disk_usage(primary.parent), disk_usage(rollback_dir)
-    required = copies*source_bytes + RUN_RESERVE
-    return {"paper_db_bytes":logical, "source_bytes":source_bytes, "active_free":active.free,
+    required = saved + (copies-1)*source_bytes + RUN_RESERVE
+    return {"paper_db_bytes":logical, "source_bytes":source_bytes, "copy_bytes":saved, "active_free":active.free,
             "active_total":active.total, "rollback_free":rollback.free, "required":required,
             "shortfall":max(0,required-rollback.free,RUN_RESERVE-active.free)}
 

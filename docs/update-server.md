@@ -12,11 +12,13 @@ Accounts, open trades, keys and alarms stay.
 1. It takes the newest version, but only if that passed all its tests on GitHub.
 2. It lists what it is going to do and asks once. After your yes you can close the window: it goes on by itself.
 3. It updates the crash buyers. Each of them cannot buy for about six minutes.
-4. It saves a checked copy of the paper bot's data, then changes over. If the new version does not come up within
+4. It saves a copy of the paper bot's data, checks it and then changes over. If the new version does not come up within
    three minutes, the old one goes on.
 
 With a database of 8 GB this took three to five minutes on a test machine. The paper bot was off for half a minute, or for
-two minutes when it was in the middle of a round.
+two minutes when it was in the middle of a round. On a real server, saving the copy of a 25 GB database took three minutes.
+You see how far that is. The check ends after five minutes, because a slow drive would need hours for all of it. It takes
+the smallest tables first, and the trades are in small ones.
 
 A crash buyer with real money is left alone. Its own installer updates it, see [Crash buyer](crash-buyer.md#real-money).
 
