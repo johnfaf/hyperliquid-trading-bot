@@ -8,7 +8,7 @@ from src.analysis.trade_analytics import money_verdict
 from src.backtest.research_counterfactual import ENTRY, HOUR, SYMBOLS
 
 STAGE = "copy_risk_snapshot_v1"
-UNREPLAYED = ("regime_forecaster", "firewall", "rotation", "sizing", "order_admission")
+UNREPLAYED = ("firewall", "rotation", "sizing", "order_admission")
 LIMITS = {"judge_after", "losing_t"}
 
 

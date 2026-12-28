@@ -4,6 +4,7 @@ Ranks the strategies that the last search found in wallets by what those
 wallets earned.  Each search replaces the strategies of the one before.
 """
 import logging
+import math
 import numpy as np
 from datetime import datetime, timezone
 from typing import List, Dict
@@ -17,35 +18,19 @@ from src.data import database as db
 logger = logging.getLogger(__name__)
 
 
-# ★ H16 FIX: exact two-sided binomial p-value for significance gate.
-def _binomial_pvalue_two_sided(k: int, n: int, p: float = 0.5) -> float:
-    """Exact two-sided binomial test p-value.
-
-    H0: the true success probability is p (default 0.5 = no edge).
-    Returns the probability of observing a result at least as extreme
-    as k successes in n trials under H0.
-    """
-    if n <= 0:
+def coin_toss_chance(wins: int, trades: int) -> float:
+    """How often fair coin tosses come out at least as one-sided as this (exact two-sided binomial test at one half)."""
+    few = min(wins, trades - wins)
+    if few < 0 or 2 * few >= trades:
         return 1.0
-    try:
-        from scipy.stats import binomtest
-        try:
-            return float(binomtest(k, n, p, alternative="two-sided").pvalue)
-        except TypeError:
-            # scipy < 1.7 uses `binom_test`
-            from scipy.stats import binom_test
-            return float(binom_test(k, n, p, alternative="two-sided"))
-    except Exception:
-        # Fall back to a normal approximation if scipy isn't available
-        # (valid once np >= 10 and n(1-p) >= 10 — otherwise conservative)
-        import math
-        mean = n * p
-        sd = math.sqrt(n * p * (1 - p))
-        if sd <= 0:
-            return 1.0
-        z = abs(k - mean) / sd
-        # two-sided p from z via erf
-        return math.erfc(z / math.sqrt(2))
+    term = math.exp(math.lgamma(trades + 1) - math.lgamma(few + 1) - math.lgamma(trades - few + 1) - trades * math.log(2))
+    total = 0.0
+    for won in range(few, -1, -1):
+        total += term
+        term *= won / (trades - won + 1)
+        if term < total * 1e-17:
+            break
+    return min(1.0, 2 * total)
 
 
 class StrategyScorer:
@@ -212,7 +197,7 @@ class StrategyScorer:
 
         # ★ H16 FIX: statistical significance gate
         # Apply once we have enough data (>= 10 trades) to run a real test.
-        pvalue = None
+        chance = None
         significance_penalty = 1.0
         if trade_count >= 10:
             win_rate = float(strategy.get("win_rate", 0) or 0)
@@ -220,30 +205,25 @@ class StrategyScorer:
             if win_rate > 1.5:
                 win_rate = win_rate / 100.0
             wins = int(round(win_rate * trade_count))
-            try:
-                pvalue = _binomial_pvalue_two_sided(wins, trade_count, 0.5)
-            except Exception:
-                pvalue = None
-
-            if pvalue is not None:
-                # Only apply significance penalty to strategies with edge
-                # ABOVE 50% — losing strategies (win_rate < 0.5) already
-                # lose via win_rate_score and we don't want to double-penalize.
-                if win_rate > 0.5:
-                    if pvalue < 0.05:
-                        significance_penalty = 1.0
-                    elif pvalue < 0.10:
-                        significance_penalty = 0.85
-                    elif pvalue < 0.20:
-                        significance_penalty = 0.65
-                    else:
-                        significance_penalty = 0.40
-                    if significance_penalty < 1.0:
-                        logger.debug(
-                            "Significance penalty: %d/%d wins (wr=%.2f, p=%.3f) -> %.2fx",
-                            wins, trade_count, win_rate, pvalue, significance_penalty,
-                        )
-                    composite *= significance_penalty
+            chance = coin_toss_chance(wins, trade_count)
+            # Only apply significance penalty to strategies with edge
+            # ABOVE 50% — losing strategies (win_rate < 0.5) already
+            # lose via win_rate_score and we don't want to double-penalize.
+            if win_rate > 0.5:
+                if chance < 0.05:
+                    significance_penalty = 1.0
+                elif chance < 0.10:
+                    significance_penalty = 0.85
+                elif chance < 0.20:
+                    significance_penalty = 0.65
+                else:
+                    significance_penalty = 0.40
+                if significance_penalty < 1.0:
+                    logger.debug(
+                        "Significance penalty: %d/%d wins (wr=%.2f, p=%.3f) -> %.2fx",
+                        wins, trade_count, win_rate, chance, significance_penalty,
+                    )
+                composite *= significance_penalty
 
         score_breakdown = {
             "composite": round(composite, 4),
@@ -253,7 +233,7 @@ class StrategyScorer:
             "consistency_score": round(consistency_score, 4),
             "risk_adj_score": round(risk_adj_score, 4),
             # H16: expose significance data in breakdown for dashboards/debugging
-            "win_rate_pvalue": round(pvalue, 4) if pvalue is not None else None,
+            "win_rate_pvalue": round(chance, 4) if chance is not None else None,
             "significance_penalty": round(significance_penalty, 3),
         }
 

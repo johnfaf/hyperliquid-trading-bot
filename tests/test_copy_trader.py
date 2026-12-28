@@ -2,7 +2,6 @@
 Tests for CopyTrader — V2 copy trading engine.
 Covers:
   - Confidence model (_calculate_signal_confidence)
-  - A forecast against the copy (_forecast_against)
   - Metadata deduplication (_build_trade_metadata)
   - Position cache TTL eviction (scan_top_traders)
   - Silent risk policy failure handling (_resolve_copy_trade_risk)
@@ -11,7 +10,6 @@ import logging
 import time
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 import sys
 import os
@@ -65,38 +63,6 @@ class TestCalculateSignalConfidence:
         """Win rate > 1.0 (bad data) doesn't push confidence over cap."""
         conf = CopyTrader._calculate_signal_confidence("copy_open", 5.0)
         assert conf <= _SIGNAL_CONFIDENCE_MODEL["copy_open"]["max"] + 1e-6
-
-
-# ─── A forecast against the copy ─────────────────────────────────
-
-class TestForecastAgainst:
-    @pytest.mark.parametrize("side, forecast, refused", [
-        ("long", {"regime": "crash", "confidence": 0.9}, "forecaster_crash_blocks_long:0.90"),
-        ("short", {"regime": "bullish", "confidence": 0.6}, "forecaster_bullish_blocks_short:0.60"),
-        ("short", {"regime": "crash", "confidence": 0.9}, ""),       # speaks for it
-        ("long", {"regime": "neutral", "confidence": 0.9}, ""),      # speaks for no side
-        ("long", {"regime": "crash", "confidence": 0.5}, ""),        # not sure enough
-        ("long", {"regime": "crash"}, ""),
-        ("long", {}, ""),
-        # Learned from made-up prices.  It used to hold every copy at the same confidence, whoever was copied.
-        ("long", {"regime": "crash", "confidence": 0.9, "synthetic_warm_start": True}, ""),
-    ])
-    def test_only_a_sure_forecast_from_real_prices_refuses_a_copy(self, side, forecast, refused):
-        trader = CopyTrader()
-        trader.regime_forecaster = MagicMock()
-        trader.regime_forecaster.predict_regime.return_value = forecast
-        signal = {"coin": "BTC", "side": side, "confidence": 0.80}
-        assert trader._forecast_against(signal) == refused
-        assert signal["confidence"] == 0.80
-
-    def test_without_a_forecaster_nothing_is_refused(self):
-        assert CopyTrader()._forecast_against({"coin": "BTC", "side": "long"}) == ""
-
-    def test_a_forecaster_that_fails_refuses_nothing(self):
-        trader = CopyTrader()
-        trader.regime_forecaster = MagicMock()
-        trader.regime_forecaster.predict_regime.side_effect = RuntimeError("network error")
-        assert trader._forecast_against({"coin": "BTC", "side": "long"}) == ""
 
 
 # ─── Metadata helper ─────────────────────────────────────────────

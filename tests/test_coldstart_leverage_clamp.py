@@ -29,7 +29,6 @@ class _StubCalibration:
 
 def _firewall(bucket_n, *, clamp=True, max_lev=3.0, min_samples=30):
     fw = DecisionFirewall({
-        "enable_predictive_derisk": False,
         "funding_risk_enabled": False,
         "min_confidence": 0.0,
         # High so the firewall's section-3 generic leverage clamp

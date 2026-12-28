@@ -51,8 +51,8 @@ KNOWN = (
             "The strategy follows trends, and this coin has none right now.", IDEA, r"missing direction"),
     Refusal("no_signal", "No idea right now", "The strategy sees nothing to do.", IDEA, r"no signal"),
     # Market
-    Refusal("forecast_against", "The forecast speaks against it",
-            "The forecaster, once it has learned from real prices and is sure enough, expects the opposite.", MARKET,
+    Refusal("forecast_against", "The forecast spoke against it",  # until December 2026
+            "A forecast of the next hour expected the opposite. It is no longer in the bot.", MARKET,
             r"(synthetic )?forecast|regime disagreement"),
     Refusal("against_market", "Against the coin's trend",
             "This coin clearly moves the other way.", MARKET, r".*blocks (long|short)|cycle countertrend block"),

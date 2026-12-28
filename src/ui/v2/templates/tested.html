@@ -34,6 +34,7 @@
             ("Trading against forced sales", "14 coins, 2022 to November 2026", "−14% to −21%. It is no longer in the bot.", "Failed", "bad"),
             ("The three strongest coins bought, the three weakest shorted", "14 coins, 2020 to November 2026", "−0.08% a day after costs, a loss in every year since 2022. It is no longer in the bot.", "Failed", "bad"),
             ("A forecast that learned from past prices", "14 coins, 70 dates from 2021 to 2026", "−0.23% per trade, although it expected to be right in 61%. It is no longer in the bot.", "Failed", "bad"),
+            ("A forecast of the next hour that made other trades smaller", "14 coins, 2020 to November 2026", "Right in 37% of all hours. Always expecting no move would have been right in 73%. It is no longer in the bot.", "Failed", "bad"),
             ("Copying other wallets", "613 wallets, 60 days to 27 December 2026", "−0.34% per copy. If the wallet's earlier copies had paid: −0.18%.", "Failed", "bad"),
             ("Options traders, Polymarket odds", "Nobody publishes what they said in the past", "The bot writes down every idea, so this can be tested later.", "Not yet", "neutral")) %}
           <tr><th scope="row">{{ name }}<small>{{ tried }}</small></th><td>{{ result }}</td><td>{{ badge(verdict, tone) }}</td></tr>{% endfor %}

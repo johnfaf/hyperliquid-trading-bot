@@ -8,7 +8,7 @@ replays t-step by t-step against historical data.
 
 The point of this package is reproducibility and no-lookahead. Every read
 that the live bot performs at decision time has to be either:
-  - replayed from a frozen historical artifact (price, funding, model),
+  - replayed from a frozen historical artifact (price, funding),
   - intercepted by a shim that returns only data <= t, or
   - explicitly stubbed to a neutral value (with STUBBED audit metadata).
 

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 import config
-from src.core.health_registry import registry
+from src.core.health_registry import SubsystemHealthRegistry, registry
 from src.core.subsystem_registry import build_subsystems
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,14 +80,27 @@ def built(monkeypatch):
     monkeypatch.setattr(config, "FUNDING_RISK_ENABLED", False)
     monkeypatch.setattr(config, "FUNDING_NEGATIVE_THRESHOLD", -0.0007)
     monkeypatch.setattr(config, "FUNDING_POSITIVE_THRESHOLD", 0.0009)
-    monkeypatch.setattr(config, "ENABLE_PREDICTIVE_FORECASTER", False)
     monkeypatch.setattr(config, "KELLY_MULTIPLIER", 0.1)
     monkeypatch.setattr("src.data.hyperliquid_client._post", lambda *args, **kwargs: None)  # no network
-    return build_subsystems(registry, {"decision_firewall", "predictive_forecaster", "kelly_sizer"})
+    return build_subsystems(registry, {"decision_firewall", "kelly_sizer"})
+
+
+@pytest.mark.parametrize("switch, part, slot", [("OPTIONS_FLOW_ENABLED", "options_flow", "options_scanner"),
+                                               ("POLYMARKET_ENABLED", "polymarket", "polymarket"),
+                                               ("EVENT_SCANNER_ENABLED", "event_scanner", "event_scanner")])
+def test_a_scanner_that_is_switched_off_is_not_built(monkeypatch, switch, part, slot):
+    """The first two switches stood in the README, and the scanners ran whatever they said."""
+    monkeypatch.setattr("src.data.hyperliquid_client._post", lambda *args, **kwargs: None)
+    for wanted in (True, False):
+        monkeypatch.setattr(config, switch, wanted)
+        health = SubsystemHealthRegistry()
+        assert (getattr(build_subsystems(health, {"decision_firewall", part}), slot) is not None) is wanted
+        status = health.get_status(part)
+        assert (status.state.value, status.reason) == (("HEALTHY", "") if wanted else ("DISABLED", f"{switch} is false."))
+        assert wanted or not status.affects_trading
 
 
 def test_documented_switches_reach_what_they_switch(built):
     assert built.firewall.funding_risk_enabled is False
     assert (built.firewall.funding_negative_threshold, built.firewall.funding_positive_threshold) == (-0.0007, 0.0009)
-    assert built.predictive_forecaster is None and built.firewall._forecaster is None
     assert built.kelly_sizer.kelly_multiplier == 0.1

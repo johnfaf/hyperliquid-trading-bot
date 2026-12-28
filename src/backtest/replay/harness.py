@@ -13,7 +13,6 @@ What's NOT in this v1:
     proves causality; v2 wires the decision plane on top.
   - Multi-coin universe; the regime detector takes a 10-coin weighted vote
     in production but we only have BTC in cache today.
-  - ML model freezing; xgboost_forecaster is disabled.
 
 Usage:
     with ReplayHarness(start_ts_ms=..., end_ts_ms=..., cache_db=...) as h:
@@ -107,7 +106,6 @@ class ReplayHarness:
         build_container: bool = False,
         run_id: Optional[str] = None,
         keep_replay_db: bool = True,
-        frozen_xgb_model: Optional[str] = None,
         fills_db: Optional[str] = None,
     ):
         if end_ts_ms <= start_ts_ms:
@@ -123,7 +121,6 @@ class ReplayHarness:
         self._build_container = bool(build_container)
         self._run_id = run_id
         self._keep_replay_db = bool(keep_replay_db)
-        self._frozen_xgb_model = frozen_xgb_model
         self._fills_db = fills_db
 
         # Lazy-built in __enter__
@@ -221,10 +218,7 @@ class ReplayHarness:
             self.replay_db.reset_runtime_state()
 
             from src.backtest.replay.subsystem_assembly import build_replay_container
-            self.container, container_stubs = build_replay_container(
-                enable_xgboost=bool(self._frozen_xgb_model),
-                xgboost_model_path=self._frozen_xgb_model,
-            )
+            self.container, container_stubs = build_replay_container()
             # The stubs created during assembly are the ones actually on the
             # container; use them for telemetry instead of the bag we created
             # at step 5.

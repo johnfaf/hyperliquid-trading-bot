@@ -5,6 +5,8 @@ import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
+from importlib import metadata
+from pathlib import Path
 
 import config
 
@@ -78,14 +80,25 @@ def setup_logging() -> logging.Logger:
     return logging.getLogger("boot")
 
 
+def missing_packages(listed: Path = Path(__file__).resolve().parents[2] / "requirements.txt") -> list:
+    """The packages that ``requirements.txt`` names and that are not installed here."""
+    missing = []
+    for line in listed.read_text(encoding="utf-8").splitlines() if listed.exists() else ():
+        name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", line)
+        try:
+            if name:
+                metadata.version(name.group())
+        except metadata.PackageNotFoundError:
+            missing.append(name.group())
+    return missing
+
+
 def validate_dependencies(logger: logging.Logger) -> None:
-    """
-    Run boot-time dependency validation.
-    Fails fast with RuntimeError if any enabled feature's packages are missing.
-    """
-    from src.core.dependency_validator import validate_or_fail, get_boot_report
-    logger.info(get_boot_report(config))
-    validate_or_fail(config_module=config)
+    """Stop with a plain message when a package or a setting is missing that the bot cannot do without."""
+    missing = missing_packages()
+    if missing:
+        raise RuntimeError(f"Packages are missing: {', '.join(missing)}. Install them with: "
+                           "python -m pip install --require-hashes -r requirements.lock")
     validate_operational_controls(logger)
     validate_wallet_security_controls(logger)
 
@@ -222,7 +235,6 @@ def _run_safe_repair_inline(logger: logging.Logger) -> None:
             benign_actions = {
                 "source_health_history",
                 "stale_pending_decisions",
-                "stale_regime_history",
             }
             log = logger.info if all(a.action in benign_actions for a in applied) else logger.warning
             log(

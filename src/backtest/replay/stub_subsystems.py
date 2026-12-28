@@ -162,36 +162,6 @@ class StubMultiScanner(_StubBase):
         return signals or []
 
 
-# --- predictive forecaster ----------------------------------------
-
-class StubPredictiveForecaster(_StubBase):
-    """Predictive regime forecaster -- rule-based + (optionally) ML.
-
-    In replay v1 we stub it to "no prediction" which makes the cycle's
-    `_reconcile_regimes` fall through to using the rule-based regime
-    detector's output as-is.
-    """
-
-    def __init__(self):
-        super().__init__("predictive_forecaster")
-
-    def predict_regime(self, coin: str) -> Dict[str, Any]:
-        self._record("predict_regime")
-        return {
-            "stubbed": True,
-            "coin": coin,
-            "predicted_regime": None,
-            "confidence": 0.0,
-            "horizon_minutes": 0,
-        }
-
-    def update_options_flow(self, *args: Any, **kwargs: Any) -> None:
-        self._record("update_options_flow")
-
-    def update_polymarket_sentiment(self, *args: Any, **kwargs: Any) -> None:
-        self._record("update_polymarket_sentiment")
-
-
 # --- whale scanner -------------------------------------------------
 
 class StubWhaleScanner(_StubBase):
@@ -206,20 +176,6 @@ class StubWhaleScanner(_StubBase):
         return []
 
 
-# --- cross-venue hedger --------------------------------------------
-
-class StubCrossVenueHedger(_StubBase):
-    """Issues live Kraken hedges in production. Forced dry_run + no-op here."""
-
-    def __init__(self):
-        super().__init__("cross_venue_hedger")
-        self.dry_run = True
-
-    def evaluate(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
-        self._record("evaluate")
-        return {"stubbed": True, "action": "noop"}
-
-
 def all_stubs() -> Dict[str, _StubBase]:
     """Convenience factory: return a fresh stub for each subsystem the
     REPLAY profile expects to swap. Used by subsystem_registry."""
@@ -229,7 +185,5 @@ def all_stubs() -> Dict[str, _StubBase]:
         "event_scanner": StubEventScanner(),
         "exchange_agg": StubExchangeAggregator(),
         "multi_scanner": StubMultiScanner(),
-        "predictive_forecaster": StubPredictiveForecaster(),
         "whale_scanner": StubWhaleScanner(),
-        "cross_venue_hedger": StubCrossVenueHedger(),
     }

@@ -33,7 +33,7 @@ def test_funding_blocks_the_paying_side(monkeypatch, side, rate, blocked):
     mock.get_paper_trade_history.return_value = []
     mock.get_paper_account.return_value = {"balance": 1000.}
     monkeypatch.setattr("src.signals.decision_firewall.db", mock)
-    firewall = DecisionFirewall({"event_risk_enabled": False, "enable_predictive_derisk": False,
+    firewall = DecisionFirewall({"event_risk_enabled": False,
                                  "short_hardening_enabled": False, "long_hardening_enabled": False})
     monkeypatch.setattr(firewall, "_get_funding_rate", lambda _: rate)
     signal = TradeSignal(coin="BTC", side=SignalSide(side), confidence=.8, source=SignalSource.STRATEGY,

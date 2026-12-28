@@ -46,11 +46,7 @@ def test_a_mixed_case_coin_reaches_the_paper_trader():
     assert signal and signal["coin"] == "kPEPE" and signal["price"] == 0.0045
 
 
-def test_the_cycles_ask_for_the_exchange_spelling(monkeypatch):
-    import config
-    from src.core.cycles import reporting_cycle
+def test_the_adapter_keeps_the_exchange_spelling():
     from src.exchanges.hyperliquid_adapter import HyperliquidAdapter
 
-    monkeypatch.setattr(config, "XGBOOST_REGIME_WARMUP_COINS", "btc, KPEPE,,btc", raising=False)
-    assert reporting_cycle._warmup_regime_coins() == ["BTC", "kPEPE"]
     assert HyperliquidAdapter().normalize_coin_symbol(" kPEPE") == "kPEPE"

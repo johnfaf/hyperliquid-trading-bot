@@ -50,8 +50,8 @@ def firewall_with_blocklist(monkeypatch):
     from src.signals.decision_firewall import DecisionFirewall
 
     monkeypatch.setattr(config, "PER_COIN_SIDE_BLOCKLIST", "HYPE:long", raising=False)
-    # Minimal config kwargs to instantiate.  Pass no agent_scorer /
-    # forecaster so we exercise the early-gate path only.
+    # Minimal config kwargs to instantiate.  Pass no agent_scorer
+    # so we exercise the early-gate path only.
     fw = DecisionFirewall({
         "min_confidence": 0.0,
         "max_positions": 99,

@@ -395,7 +395,6 @@ def test_run_reporting_skips_false_positive_stale_warning(monkeypatch):
         {
             "reporter": None,
             "paper_trader": None,
-            "cross_venue_hedger": None,
             "scorer": None,
         },
     )()
@@ -669,7 +668,7 @@ def test_execute_signal_keeps_existing_protection_before_new_fill_bracket(monkey
         },
     )
     monkeypatch.setattr(LiveTrader, "_get_mid_price", lambda self, coin: 2000.0)
-    monkeypatch.setattr(LiveTrader, "_cancel_protective_orders", lambda self, coin: events.append(("cancel", coin)) or 2)
+    monkeypatch.setattr(LiveTrader, "cancel_order", lambda self, coin, oid: events.append(("cancel", coin)) or True)
     monkeypatch.setattr(
         LiveTrader,
         "place_trigger_order",
@@ -737,7 +736,6 @@ def test_execute_signal_protects_only_new_fill_when_existing_protection_not_visi
         },
     )
     monkeypatch.setattr(LiveTrader, "_get_mid_price", lambda self, coin: 2000.0)
-    monkeypatch.setattr(LiveTrader, "_cancel_protective_orders", lambda self, coin: 0)
     monkeypatch.setattr(
         LiveTrader,
         "place_trigger_order",
@@ -1764,7 +1762,6 @@ def test_firewall_uses_explicit_live_positions_without_falling_back(monkeypatch)
         {
             "max_positions": 1,
             "funding_risk_enabled": False,
-            "enable_predictive_derisk": False,
         }
     )
     signal = signal_from_execution_dict(
@@ -1795,7 +1792,6 @@ def test_firewall_daily_drawdown_uses_provided_account_balance(monkeypatch):
         {
             "daily_loss_limit_pct": 0.03,
             "funding_risk_enabled": False,
-            "enable_predictive_derisk": False,
         }
     )
     firewall._daily_reset_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1826,7 +1822,6 @@ def test_positive_daily_pnl_does_not_trigger_kill_switch(monkeypatch):
         firewall=DecisionFirewall(
             {
                 "funding_risk_enabled": False,
-                "enable_predictive_derisk": False,
             }
         ),
         dry_run=True,

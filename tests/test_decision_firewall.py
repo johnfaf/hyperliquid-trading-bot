@@ -80,7 +80,7 @@ def test_firewall_passes_valid_signal(mock_db):
     mock_db.audit_log = MagicMock()
 
     from src.signals.decision_firewall import DecisionFirewall
-    fw = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False})
+    fw = DecisionFirewall({"funding_risk_enabled": False})
     signal = MockSignal(confidence=0.5)
     passed, reason = fw.validate(signal)
     assert passed is True
@@ -95,7 +95,7 @@ def test_firewall_rejects_low_confidence(mock_db):
     mock_db.audit_log = MagicMock()
 
     from src.signals.decision_firewall import DecisionFirewall
-    fw = DecisionFirewall({"min_confidence": 0.3, "enable_predictive_derisk": False,
+    fw = DecisionFirewall({"min_confidence": 0.3,
                            "funding_risk_enabled": False})
     signal = MockSignal(confidence=0.1)
     passed, reason = fw.validate(signal)
@@ -112,7 +112,6 @@ def test_regime_size_modifier_scales_size_and_position_pct(mock_db):
     from src.signals.decision_firewall import DecisionFirewall
 
     fw = DecisionFirewall({
-        "enable_predictive_derisk": False,
         "funding_risk_enabled": False,
         "cooldown_seconds": 0,
         "same_side_cooldown_seconds": 0,
@@ -142,7 +141,7 @@ def _judge(signal, regime_data, **cfg):
     """The whole firewall without the parts that need prices or money."""
     from src.signals.decision_firewall import DecisionFirewall
 
-    fw = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False, "cooldown_seconds": 0,
+    fw = DecisionFirewall({"funding_risk_enabled": False, "cooldown_seconds": 0,
                            "same_side_cooldown_seconds": 0, **cfg})
     with patch("src.signals.decision_firewall.db") as mock_db:
         mock_db.get_open_paper_trades.return_value = []
@@ -206,7 +205,6 @@ def test_a_strategy_rests_by_the_phase_of_its_coin(kind, side, phase, sure, allo
 def _msg_guard_fw(**extra):
     from src.signals.decision_firewall import DecisionFirewall
     cfg = {
-        "enable_predictive_derisk": False,
         "funding_risk_enabled": False,
         "market_side_guard_enabled": True,
         "market_side_guard_min_confidence": 0.60,
@@ -228,16 +226,16 @@ def test_a_clear_lean_of_options_traders_may_go_against_the_trend(side, phase, c
         assert f"blocks {side}" in reason
 
 
-@pytest.mark.parametrize("source", ["test", "options_flow"])
-@pytest.mark.parametrize("side, allowed", [("long", False), ("short", True)])
-def test_a_forecast_crash_lets_no_new_longs_in(side, allowed, source):
-    """It also paused every strategy of the phase, and stopped shorts while the market still went up."""
-    signal = MockSignal(side_val=side, confidence=1.0, strategy_type="breakout")
-    signal.source = source
-    passed, reason = _judge(signal, _own("volatile", sure=0.3, regime_override="forecaster_crash",
-                                         detector_regime="trending_up", forecaster_confidence=0.8))
-    assert passed is allowed, reason
-    assert passed or reason == "Forecast crash blocks long entries (detector=trending_up, forecaster 80% sure)"
+@pytest.mark.parametrize("side", ["long", "short"])
+@pytest.mark.parametrize("whole, share", [("trending_up", 0.9), ("ranging", 0.6), ("volatile", 0.4)])
+def test_only_the_market_phase_makes_an_approved_idea_smaller(side, whole, share, monkeypatch):
+    """A forecast of the next hour cut every eighth idea to a fifth on top, for or against it, and asked the exchange four times."""
+    from src.analysis.regime_detector import REGIME_STRATEGY_MAP
+    monkeypatch.setattr("src.data.hyperliquid_client._post", lambda *args, **kwargs: pytest.fail("the check asked the exchange"))
+    signal = MockSignal(side_val=side, confidence=0.8, size=0.1, position_pct=0.05)
+    passed, reason = _judge(signal, _own("ranging", whole=whole, strategy_guidance=REGIME_STRATEGY_MAP[whole]), agent_scorer=_FakeScorer({}))
+    assert passed, reason
+    assert (signal.size, signal.position_pct) == pytest.approx((0.1 * share, 0.05 * share))
 
 
 @patch("src.signals.decision_firewall.db")
@@ -254,7 +252,7 @@ def test_firewall_rejects_max_positions(mock_db):
     mock_db.audit_log = MagicMock()
 
     from src.signals.decision_firewall import DecisionFirewall
-    fw = DecisionFirewall({"max_positions": 5, "enable_predictive_derisk": False,
+    fw = DecisionFirewall({"max_positions": 5,
                            "funding_risk_enabled": False})
     signal = MockSignal(coin="BTC")
     passed, reason = fw.validate(signal)
@@ -276,7 +274,7 @@ def test_firewall_can_preview_past_position_cap(mock_db):
     mock_db.audit_log = MagicMock()
 
     from src.signals.decision_firewall import DecisionFirewall
-    fw = DecisionFirewall({"max_positions": 5, "enable_predictive_derisk": False,
+    fw = DecisionFirewall({"max_positions": 5,
                            "funding_risk_enabled": False})
     signal = MockSignal(coin="BTC")
 
@@ -296,7 +294,7 @@ def test_firewall_rejects_conflict(mock_db):
     mock_db.audit_log = MagicMock()
 
     from src.signals.decision_firewall import DecisionFirewall
-    fw = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False})
+    fw = DecisionFirewall({"funding_risk_enabled": False})
     signal = MockSignal(coin="BTC", side_val="long")
     passed, reason = fw.validate(signal)
     assert passed is False
@@ -315,7 +313,7 @@ def test_firewall_clamps_leverage(mock_db):
     # leverage clamp (its own coverage is in
     # tests/test_coldstart_leverage_clamp.py) so it doesn't further
     # reduce 5x -> 3x on this no-calibration-history signal.
-    fw = DecisionFirewall({"max_leverage": 5, "enable_predictive_derisk": False,
+    fw = DecisionFirewall({"max_leverage": 5,
                            "funding_risk_enabled": False,
                            "coldstart_leverage_clamp_enabled": False})
     signal = MockSignal(leverage=10)
@@ -332,7 +330,7 @@ def test_firewall_cooldown(mock_db):
     mock_db.audit_log = MagicMock()
 
     from src.signals.decision_firewall import DecisionFirewall
-    fw = DecisionFirewall({"cooldown_seconds": 300, "enable_predictive_derisk": False,
+    fw = DecisionFirewall({"cooldown_seconds": 300,
                            "funding_risk_enabled": False})
 
     signal1 = MockSignal(coin="ETH")
@@ -358,7 +356,6 @@ def test_firewall_same_side_cooldown_blocks_pyramiding(mock_db):
         {
             "cooldown_seconds": 0,
             "same_side_cooldown_seconds": 900,
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -388,7 +385,6 @@ def test_firewall_same_side_position_limit_blocks_stacking(mock_db):
     fw = DecisionFirewall(
         {
             "max_same_side_positions_per_coin": 2,
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -416,7 +412,6 @@ def test_firewall_blocks_losing_same_side_averaging(mock_db):
             "averaging_max_loss_roe_pct": 0.05,
             "cooldown_seconds": 0,
             "same_side_cooldown_seconds": 0,
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -444,7 +439,6 @@ def test_firewall_allows_losing_scale_in_with_new_information(mock_db):
             "averaging_max_loss_roe_pct": 0.05,
             "cooldown_seconds": 0,
             "same_side_cooldown_seconds": 0,
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -473,7 +467,7 @@ def test_no_short_far_below_the_20_hour_average(mock_db, side, price, allowed):
 
     from src.signals.decision_firewall import DecisionFirewall
 
-    fw = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False})
+    fw = DecisionFirewall({"funding_risk_enabled": False})
     signal = MockSignal(coin="BTC", side_val=side, entry_price=price, context={"features": {"average_price": 100.0}})
 
     passed, reason = fw.validate(signal)
@@ -500,7 +494,7 @@ def test_only_a_trend_speaks_against_a_side(mock_db, phase, blocked, move):
     market = {"overall_regime": "ranging", "overall_confidence": 0.7,
               "per_coin": {"ETH": {"regime": phase, "confidence": 0.91, "momentum": move, "trend_direction": move}}}
     for side in ("long", "short"):
-        fw = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False})
+        fw = DecisionFirewall({"funding_risk_enabled": False})
         passed, reason = fw.validate(MockSignal(coin="ETH", side_val=side), regime_data=market)
         assert passed is (side != blocked), reason
         assert passed or f"current market read blocks {side}" in reason.lower()
@@ -514,7 +508,7 @@ def test_firewall_stats(mock_db):
     mock_db.audit_log = MagicMock()
 
     from src.signals.decision_firewall import DecisionFirewall
-    fw = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False})
+    fw = DecisionFirewall({"funding_risk_enabled": False})
 
     fw.validate(MockSignal(confidence=0.5))
     fw.validate(MockSignal(coin="ETH", confidence=0.05))
@@ -537,7 +531,6 @@ def test_firewall_enforces_per_source_day_cap(mock_db):
     fw = DecisionFirewall(
         {
             "max_signals_per_source_per_day": 1,
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -580,7 +573,6 @@ def test_firewall_canary_mode_tightens_position_limit(mock_db):
             "max_positions": 8,
             "canary_mode": True,
             "canary_max_positions": 2,
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -601,7 +593,6 @@ def test_firewall_rejects_paused_source_policy(mock_db):
     fw = DecisionFirewall(
         {
             "agent_scorer": _FakeScorer({"status": "paused", "blocked": True, "avg_return": -0.0123}),
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -630,7 +621,6 @@ def test_a_new_source_trades_smaller_and_less_often(mock_db):
             "agent_scorer": _FakeScorer(
                 {"status": "warmup", "max_signals_per_day": 1, "size_multiplier": 0.5, "completed_trades": 3}
             ),
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -651,45 +641,6 @@ def test_a_new_source_trades_smaller_and_less_often(mock_db):
 
 
 @patch("src.signals.decision_firewall.db")
-def test_a_missing_optional_forecast_input_does_not_count_against_the_trade(mock_db):
-    mock_db.get_open_paper_trades.return_value = []
-    mock_db.get_paper_account.return_value = {"balance": 10000}
-    mock_db.audit_log = MagicMock()
-
-    from src.signals.decision_firewall import DecisionFirewall
-
-    class _PartialForecaster:
-        def predict_regime(self, coin):
-            return {
-                "signal": 0.0,
-                "regime": "neutral",
-                "confidence": 0.1,
-                "components": {},
-                "active_inputs": ["funding_slope", "imbalance"],
-                "active_input_count": 2,
-                "partial_signal": True,
-                "partial_inputs": ["polymarket"],
-            }
-
-    fw = DecisionFirewall(
-        {
-            "min_confidence": 0.3,
-            "forecaster": _PartialForecaster(),
-            "enable_predictive_derisk": True,
-            "funding_risk_enabled": False,
-        }
-    )
-    signal = MockSignal(confidence=0.5)
-
-    passed, reason = fw.validate(signal)
-
-    # Polymarket, options flow and Arkham are optional inputs of the forecast.  One of them being away makes the
-    # forecast weaker, not the trade; halving every confidence meant that nothing could pass as long as it lasted.
-    assert passed is True, reason
-    assert signal.confidence == 0.5
-
-
-@patch("src.signals.decision_firewall.db")
 def test_firewall_blocks_on_active_event_risk(mock_db):
     mock_db.get_open_paper_trades.return_value = []
     mock_db.get_paper_account.return_value = {"balance": 10000}
@@ -702,7 +653,6 @@ def test_firewall_blocks_on_active_event_risk(mock_db):
             "event_scanner": _FakeEventScanner(
                 {"block_new_entries": True, "size_multiplier": 1.0, "reasons": ["Outage at Coinbase: API"]}
             ),
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -728,7 +678,6 @@ def test_firewall_derisks_on_upcoming_event_window(mock_db):
             "event_scanner": _FakeEventScanner(
                 {"block_new_entries": False, "size_multiplier": 0.5, "reasons": ["Consumer Price Index at 13:30 UTC"]}
             ),
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
         }
     )
@@ -776,7 +725,6 @@ def test_firewall_margin_cap_rejects_when_notional_cap_allows(mock_db):
         {
             "max_aggregate_exposure": 10.0,      # effectively disabled
             "max_aggregate_margin_pct": 0.10,    # 10% margin cap
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
             "min_confidence": 0.2,
         }
@@ -819,7 +767,6 @@ def test_firewall_notional_cap_still_rejects_when_margin_cap_allows(mock_db):
         {
             "max_aggregate_exposure": 0.50,
             "max_aggregate_margin_pct": 0.80,
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
             "min_confidence": 0.2,
         }
@@ -848,7 +795,6 @@ def test_firewall_margin_cap_disabled_when_nonpositive(mock_db):
         {
             "max_aggregate_exposure": 10.0,      # effectively disabled
             "max_aggregate_margin_pct": 0.0,     # disabled via 0
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
             "min_confidence": 0.2,
         }
@@ -875,7 +821,6 @@ def test_firewall_both_caps_approve_signal(mock_db):
         {
             "max_aggregate_exposure": 1.50,
             "max_aggregate_margin_pct": 0.60,
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
             "min_confidence": 0.2,
         }
@@ -913,7 +858,6 @@ def test_firewall_margin_cap_aggregates_over_existing_positions(mock_db):
             "max_aggregate_exposure": 100.0,      # effectively disabled
             "max_aggregate_margin_pct": 0.40,
             "max_positions": 8,
-            "enable_predictive_derisk": False,
             "funding_risk_enabled": False,
             "min_confidence": 0.2,
         }

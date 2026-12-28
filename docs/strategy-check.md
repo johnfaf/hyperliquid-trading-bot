@@ -111,6 +111,27 @@ four different answers, from a quarter of the normal size to double, and it alre
 switch said that it only watched. Both were taken out, together with PyTorch, which only they used. That makes the
 bot about 700 MB smaller. The ten rules stay in `src/signals/alpha_arena.py` for this check and for older studies.
 
+## The market forecast (28 December 2026)
+
+A small model said for every coin what the next hour would bring: a crash, nothing much, or a rise. It opened no trades,
+but it changed them. If it was more than 40% sure of a crash, every trade in that coin, long or short, was cut to a fifth
+of its size, and at 58% copies were refused. Taught again the way the bot did it, once a week and only on the 90 days
+before, for 14 coins from April 2020 to November 2026:
+
+- **It was right in 37% of 801,614 hours.** Always saying "nothing much" would have been right in 73%.
+- **What it called a crash was none.** It had been taught that a fall of more than one usual hourly move is a crash. That
+  is true for 13% of all hours.
+- **The trades it cut were no worse than others.** It would have cut every eighth one. The price 18 hours later was
+  0.09% higher in these hours and 0.13% in all hours, a difference that chance alone can make (-0.10% to +0.01%).
+
+With Hyperliquid's own funding rates in place of Binance's (December 2024 to November 2026, 214,382 hours) it was right in
+39%, and the hours it cut were again no worse than others (-0.06% to +0.06%). Only its rarest statement, at least 58%
+sure of a rise, did better than chance there, but not in the longer test. It came in 0.4% of all hours.
+
+The bot also gave it the order book, which nobody publishes for the past, and what options traders did. This test had to
+do without both. The forecast was taken out, together with a hedge on other exchanges that only wrote to the log, a
+supervision of real positions that knew nothing but this forecast, and 173 MB of packages that nothing else used.
+
 ## Limits
 
 - Prices and funding are from Binance USD-M futures, because Hyperliquid's API only serves

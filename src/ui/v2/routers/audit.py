@@ -113,7 +113,7 @@ def _decision(decision_id):
             """, (decision_id,)).fetchall()]
         except Exception:   # The table is younger than the first decisions.
             steps = []
-    meta, idea, market = _dict(row["metadata"]), _dict(row["raw_signal"]), _dict(row["regime"])
+    meta, idea = _dict(row["metadata"]), _dict(row["raw_signal"])
     why, read, expected = _dict(meta.get("why_entered")), _dict(meta.get("market_read")), _dict(meta.get("ev_breakdown"))
     coin = _dict(read.get("coin_regime")) or _dict(meta.get("market_side_alignment"))
     policy = _dict(_dict(meta.get("risk_and_sizing")).get("risk_policy"))
@@ -125,9 +125,6 @@ def _decision(decision_id):
         "volume": idea.get("volume_confirmed"), "options": idea.get("options_flow_aligned"),
         "phase": phase(coin.get("regime")), "phase_sure": _number(coin.get("confidence")),
         "market": phase(read.get("overall_regime")),
-        "forecast": phase(market.get("forecaster_regime")),
-        "forecast_sure": _number(market.get("forecaster_confidence")),
-        "forecast_untaught": bool(market.get("forecaster_synthetic_warm_start")),
         "entry": _number(row["entry_price"]), "stop": _number(row["proposed_sl_price"]),
         "target": _number(row["proposed_tp_price"]), "leverage": _number(row["proposed_leverage"]),
         "size": _number(row["proposed_size_usd"]), "hours": _number(policy.get("time_limit_hours")),

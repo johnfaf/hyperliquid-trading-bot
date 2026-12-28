@@ -48,7 +48,7 @@ def book(monkeypatch):
 
 
 def firewall(**extra):
-    return DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False,
+    return DecisionFirewall({"funding_risk_enabled": False,
                              "block_unknown_sources": False, "max_signals_per_source_per_day": 0, **extra})
 
 

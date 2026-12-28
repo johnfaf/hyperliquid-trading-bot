@@ -826,80 +826,6 @@ def _historical_data_checks(conn: Any, findings: list[DbAuditFinding], checks: d
             empty_tables=empty_required,
         )
 
-def _regime_checks(
-    conn: Any,
-    findings: list[DbAuditFinding],
-    checks: dict[str, Any],
-    active_coins: set[str],
-) -> None:
-    if not _table_exists(conn, "regime_history"):
-        return
-
-    rows = conn.execute(
-        """
-        SELECT coin, MAX(timestamp) AS latest_ts, COUNT(*) AS c
-        FROM regime_history
-        GROUP BY coin
-        ORDER BY coin
-        """
-    ).fetchall()
-    now = datetime.now(timezone.utc)
-    max_age_hours = float(getattr(config, "DB_AUDIT_REGIME_MAX_AGE_HOURS", 24.0))
-    entries = []
-    stale_active = []
-    stale_other = []
-    for row in rows:
-        coin = str(_row_get(row, "coin", 0, "") or "").upper()
-        latest = _parse_dt(_row_get(row, "latest_ts", 1, None))
-        age_hours = None
-        if latest:
-            age_hours = max(0.0, (now - latest).total_seconds() / 3600.0)
-        item = {
-            "coin": coin,
-            "latest_ts": str(_row_get(row, "latest_ts", 1, "") or ""),
-            "rows": int(_row_get(row, "c", 2, 0) or 0),
-            "age_hours": round(age_hours, 2) if age_hours is not None else None,
-        }
-        entries.append(item)
-        if age_hours is not None and age_hours > max_age_hours:
-            if coin in active_coins:
-                stale_active.append(item)
-            else:
-                stale_other.append(item)
-    checks["regime_history"] = {
-        "coin_count": len(entries),
-        "entries": entries,
-        "stale_active": stale_active,
-        "stale_other": stale_other,
-        "stale_other_count": len(stale_other),
-        "max_age_hours": max_age_hours,
-    }
-    if not entries:
-        _add(
-            findings,
-            "regime_history_empty",
-            "medium",
-            "regime_history exists but contains no rows.",
-        )
-    if stale_active:
-        _add(
-            findings,
-            "stale_active_regime_history",
-            "high",
-            "Active/open coins have stale regime_history rows.",
-            threshold_hours=max_age_hours,
-            examples=stale_active[:10],
-        )
-    elif stale_other:
-        _add(
-            findings,
-            "stale_regime_history",
-            "medium",
-            "Some non-active coins have stale regime_history rows.",
-            threshold_hours=max_age_hours,
-            examples=stale_other[:10],
-        )
-
 
 def _resolve_candle_cache_path() -> Optional[Path]:
     candidates = [
@@ -2144,153 +2070,6 @@ def _repair_stale_pending_decisions(actions: list[DbRepairAction]) -> None:
         )
 
 
-def _repair_stale_regime_history(actions: list[DbRepairAction], coins: Iterable[str]) -> None:
-    target_coins = sorted({str(coin or "").upper() for coin in coins if str(coin or "").strip()})
-    if not target_coins:
-        _record_action(
-            actions,
-            "stale_regime_history",
-            "skipped",
-            "No active coins require regime-history refresh.",
-        )
-        return
-    try:
-        from src.signals.xgboost_regime_forecaster import XGBoostRegimeForecaster
-
-        forecaster = XGBoostRegimeForecaster()
-        refreshed = []
-        for coin in target_coins:
-            result = forecaster.predict_regime(coin)
-            refreshed.append(
-                {
-                    "coin": coin,
-                    "regime": str(result.get("regime", "") or ""),
-                    "confidence": float(result.get("confidence", 0.0) or 0.0),
-                }
-            )
-        _record_action(
-            actions,
-            "stale_regime_history",
-            "applied",
-            "Refreshed stale regime_history rows for active coins.",
-            refreshed=refreshed,
-        )
-    except Exception as exc:
-        _record_action(
-            actions,
-            "stale_regime_history",
-            "failed",
-            "Could not refresh stale active regime history.",
-            coins=target_coins,
-            error=str(exc),
-        )
-
-
-def _repair_non_active_regime_history(actions: list[DbRepairAction], items: Iterable[dict[str, Any]]) -> None:
-    stale_items = [
-        item for item in (items or [])
-        if str(item.get("coin") or "").strip()
-    ]
-    if not stale_items:
-        _record_action(
-            actions,
-            "stale_non_active_regime_history",
-            "skipped",
-            "No non-active coins require regime-history cleanup.",
-        )
-        return
-
-    retention_days = float(
-        getattr(config, "DB_AUDIT_NON_ACTIVE_REGIME_RETENTION_DAYS", 7.0)
-    )
-    cutoff_dt = datetime.now(timezone.utc).timestamp() - (retention_days * 86400.0)
-    cutoff_iso = datetime.fromtimestamp(cutoff_dt, tz=timezone.utc).isoformat()
-    pruned_by_coin: dict[str, int] = {}
-    refresh_after_prune: list[str] = []
-
-    try:
-        with db.get_connection() as conn:
-            for item in stale_items:
-                coin = str(item.get("coin") or "").upper()
-                if not coin:
-                    continue
-                rows = conn.execute(
-                    """
-                    SELECT id, timestamp, label_source
-                    FROM regime_history
-                    WHERE UPPER(COALESCE(coin, '')) = ?
-                    ORDER BY timestamp ASC
-                    """,
-                    (coin,),
-                ).fetchall()
-                if not rows:
-                    continue
-                prune_ids: list[int] = []
-                for row in rows:
-                    label_source = str(_row_get(row, "label_source", 2, "predicted") or "predicted").lower()
-                    parsed_ts = _parse_dt(_row_get(row, "timestamp", 1, None))
-                    if label_source == "observed" or parsed_ts is None:
-                        continue
-                    if parsed_ts.timestamp() < cutoff_dt:
-                        prune_ids.append(int(_row_get(row, "id", 0, 0) or 0))
-                if prune_ids:
-                    for row_id in prune_ids:
-                        conn.execute("DELETE FROM regime_history WHERE id = ?", (row_id,))
-                    pruned_by_coin[coin] = len(prune_ids)
-                remaining = conn.execute(
-                    """
-                    SELECT COUNT(*) AS c
-                    FROM regime_history
-                    WHERE UPPER(COALESCE(coin, '')) = ?
-                    """,
-                    (coin,),
-                ).fetchone()
-                if int(_scalar(remaining, "c", 0) or 0) > 0:
-                    refresh_after_prune.append(coin)
-
-        refreshed: list[dict[str, Any]] = []
-        if refresh_after_prune:
-            from src.signals.xgboost_regime_forecaster import XGBoostRegimeForecaster
-
-            forecaster = XGBoostRegimeForecaster()
-            for coin in sorted(set(refresh_after_prune)):
-                result = forecaster.predict_regime(coin)
-                refreshed.append(
-                    {
-                        "coin": coin,
-                        "regime": str(result.get("regime", "") or ""),
-                        "confidence": float(result.get("confidence", 0.0) or 0.0),
-                    }
-                )
-
-        status = "applied" if pruned_by_coin or refreshed else "skipped"
-        message = (
-            "Pruned stale predicted regime rows for non-active coins and refreshed survivors."
-            if status == "applied"
-            else "No non-active regime rows needed cleanup."
-        )
-        _record_action(
-            actions,
-            "stale_non_active_regime_history",
-            status,
-            message,
-            retention_days=retention_days,
-            cutoff_iso=cutoff_iso,
-            pruned_by_coin=pruned_by_coin,
-            refreshed=refreshed,
-        )
-    except Exception as exc:
-        _record_action(
-            actions,
-            "stale_non_active_regime_history",
-            "failed",
-            "Could not clean stale regime history for non-active coins.",
-            retention_days=retention_days,
-            cutoff_iso=cutoff_iso,
-            error=str(exc),
-        )
-
-
 def _repair_candle_cache(actions: list[DbRepairAction], coins: Iterable[str]) -> None:
     target_coins = sorted({str(coin or "").upper() for coin in coins if str(coin or "").strip()})
     if not target_coins:
@@ -2352,19 +2131,10 @@ def run_db_repair(
 
     if repair_live_data:
         _repair_historical_sources(actions)
-        stale_regime = [
-            str(item.get("coin") or "").upper()
-            for item in (pre_audit.checks.get("regime_history", {}) or {}).get("stale_active", [])
-        ]
-        stale_non_active_regime = list(
-            (pre_audit.checks.get("regime_history", {}) or {}).get("stale_other", [])
-        )
         missing_candle_coins = [
             str(coin or "").upper()
             for coin in (pre_audit.checks.get("candle_cache", {}) or {}).get("missing_active_coins", [])
         ]
-        _repair_stale_regime_history(actions, stale_regime)
-        _repair_non_active_regime_history(actions, stale_non_active_regime)
         if include_candle_cache:
             _repair_candle_cache(actions, missing_candle_coins)
         else:
@@ -2379,7 +2149,7 @@ def run_db_repair(
             actions,
             "live_data_refresh",
             "skipped",
-            "Network-backed regime/candle/history refresh was disabled for this repair run.",
+            "Network-backed candle/history refresh was disabled for this repair run.",
         )
     _repair_source_health_history(actions)
 
@@ -2421,20 +2191,6 @@ def run_startup_safe_repair() -> list[DbRepairAction]:
     _repair_paper_account(actions)
     _repair_stale_pending_decisions(actions)
     _repair_source_health_history(actions)
-    try:
-        audit = run_db_audit(include_candle_cache=False, include_code_scan=False)
-        stale_non_active_regime = list(
-            (audit.checks.get("regime_history", {}) or {}).get("stale_other", []) or []
-        )
-        _repair_non_active_regime_history(actions, stale_non_active_regime)
-    except Exception as exc:
-        _record_action(
-            actions,
-            "stale_regime_history",
-            "failed",
-            "Could not prune stale non-active regime history during startup repair.",
-            error=str(exc),
-        )
     return actions
 
 
@@ -2459,7 +2215,6 @@ def run_db_audit(
             active_coins.update(_decision_journal_checks(conn, findings, checks))
             _source_health_checks(conn, findings, checks)
             _historical_data_checks(conn, findings, checks)
-            _regime_checks(conn, findings, checks, active_coins)
     except Exception as exc:
         _add(
             findings,

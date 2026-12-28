@@ -129,8 +129,6 @@ def build_replay_command(args: argparse.Namespace, window: AuditWindow) -> list[
     ]
     if args.strategy_snapshot:
         cmd.extend(["--strategy-snapshot", args.strategy_snapshot])
-    if args.frozen_xgb_model:
-        cmd.extend(["--frozen-xgb-model", args.frozen_xgb_model])
     if args.lax_api:
         cmd.append("--lax-api")
     if args.allow_network:
@@ -149,7 +147,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--step", default="1h")
     parser.add_argument("--cache-db", default="data/candle_cache.db")
     parser.add_argument("--strategy-snapshot")
-    parser.add_argument("--frozen-xgb-model")
     parser.add_argument("--run-id")
     parser.add_argument("--match-window", type=float, default=600.0)
     parser.add_argument("--min-live-match-rate", type=float, default=0.70)

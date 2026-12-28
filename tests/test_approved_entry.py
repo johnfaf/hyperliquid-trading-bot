@@ -98,7 +98,7 @@ def test_the_market_regime_reduces_a_direct_trade_once(paper):
     paper.setattr(config, "DATA_READINESS_GATE_ENABLED", False)
     paper.setattr(config, "EV_GATE_ENABLED", False)
     paper.setattr(cycle, "is_live_trading_active", lambda _container: False)
-    firewall = DecisionFirewall({"enable_predictive_derisk": False, "funding_risk_enabled": False,
+    firewall = DecisionFirewall({"funding_risk_enabled": False,
                                  "block_unknown_sources": False, "max_signals_per_source_per_day": 0})
     container = SimpleNamespace(firewall=firewall, agent_scorer=None, live_trader=None)
     signal = TradeSignal(coin="BTC", side=SignalSide.LONG, confidence=0.8, source=SignalSource.OPTIONS_FLOW,
@@ -136,7 +136,7 @@ def test_a_trial_stays_small_after_both_checks(paper):
             scorer.record_outcome("strategy:breakout", "", 100 * result, result)
         scorer.apply_weights_to_signals = lambda signals: signals
         trader = PaperTrader(agent_scorer=scorer, firewall=DecisionFirewall({
-            "agent_scorer": scorer, "enable_predictive_derisk": False, "funding_risk_enabled": False,
+            "agent_scorer": scorer, "funding_risk_enabled": False,
             "block_unknown_sources": False}))
         paper.setattr(trader.rotation_manager, "decide", lambda *a, **k: RotationDecision("open", "test", 0.8))
         trader.execute_strategy_signals([strategy()], regime_data={})

@@ -579,7 +579,7 @@ class PolymarketScanner:
                 continue
 
         # Prefer crypto-relevant markets and only fall back to relaxed filtering
-        # when strict thresholds would otherwise leave the forecaster blind.
+        # when strict thresholds would otherwise leave nothing to look at.
         crypto_markets = [
             market
             for market in enriched

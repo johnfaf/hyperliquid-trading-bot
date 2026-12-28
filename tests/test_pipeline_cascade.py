@@ -71,7 +71,6 @@ def run_through_firewall(
     from src.signals.decision_firewall import DecisionFirewall
 
     base_cfg = {
-        "enable_predictive_derisk": False,
         "funding_risk_enabled": False,
         "cooldown_seconds": 0,
         "same_side_cooldown_seconds": 0,
@@ -144,16 +143,3 @@ def test_market_guard_allows_high_conviction_options_long_vs_downtrend():
         source="options_flow", side="long", confidence=1.0,
     )
     assert "blocks long" not in reason.lower(), reason
-
-
-def test_market_guard_still_blocks_long_into_confirmed_crash():
-    """Crash carve-out intact: one bullish print cannot buy a crash that
-    the trained forecaster expects."""
-    passed, reason = run_through_firewall(
-        cfg={"market_side_guard_enabled": True, "market_side_guard_min_confidence": 0.60},
-        regime_data={"overall_regime": "volatile", "overall_confidence": 0.92, "regime_override": "forecaster_crash"},
-        account_balance=1_000_000,
-        source="options_flow", side="long", confidence=1.0,
-    )
-    assert passed is False
-    assert "forecast crash blocks long" in reason.lower()

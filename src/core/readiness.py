@@ -53,7 +53,6 @@ _DB_AUDIT_SAFE_REPAIR_CHECKS = {
     "paper_account_total_pnl",
     "stale_pending_decisions",
     "source_health_history",
-    "stale_non_active_regime_history",
 }
 
 

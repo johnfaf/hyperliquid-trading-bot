@@ -605,8 +605,7 @@ def looked_at(coin="BTC", side="short", outcome=None, reason=None, **changes):
     """A decision written the way the bot writes it."""
     signal = {"signal_id": f"look-{coin}-{side}", "coin": coin, "side": side, "source": "options_flow", "confidence": 0.61,
               "reason": "Options flow leans down", "entry_price": 200.0, "size": 0.5, "leverage": 2.0, **changes}
-    regime = {"overall_regime": "ranging", "overall_confidence": 0.7, "forecaster_regime": "bullish", "forecaster_confidence": 0.3,
-              "forecaster_synthetic_warm_start": True, "per_coin": {coin: {"regime": "trending_down", "confidence": 0.8}}}
+    regime = {"overall_regime": "ranging", "overall_confidence": 0.7, "per_coin": {coin: {"regime": "trending_down", "confidence": 0.8}}}
     number = decision_journal.record_decision_snapshot(SimpleNamespace(**signal, context={}), raw_signal=signal, regime_data=regime)
     if outcome:
         decision_journal.finalize_decision(number, final_status=outcome, stage="firewall_execution", reason=reason)
@@ -633,8 +632,7 @@ def test_a_decision_shows_what_the_bot_knew(client):
     number = looked_at(outcome="rejected", reason="Current market read blocks short: best current read is long")
     page = " ".join(client.get(f"/audit/{number}").text.split())
     for words in ("BTC short", "Options traders", "Against the coin&#39;s trend", "This coin clearly moves the other way.",
-                  "Options flow leans down", "Falling, 80% sure", "Without direction", "Rising, 30% sure", "it only knows made-up prices",
-                  "$100.00", "2×", "Last check"):
+                  "Options flow leans down", "Falling, 80% sure", "Without direction", "$100.00", "2×", "Last check"):
         assert words in page, words
     assert "Expected gain after costs" not in page   # The bot had not worked it out, so no empty line.
     assert client.get(f"/audit?decision_id={number}", follow_redirects=False).headers["location"] == f"/audit/{number}"

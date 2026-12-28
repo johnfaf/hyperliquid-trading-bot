@@ -70,7 +70,7 @@ def _market(monkeypatch, bid=99.9, ask=100.1, funding=0.0):
 def test_the_firewall_refuses_a_coin_with_a_wide_spread(monkeypatch):
     db.init_db()
     monkeypatch.setattr(config, "DATA_READINESS_GATE_ENABLED", False)
-    firewall = DecisionFirewall({"enable_predictive_derisk": False, "min_confidence": 0.0, "event_risk_enabled": False})
+    firewall = DecisionFirewall({"min_confidence": 0.0, "event_risk_enabled": False})
     _market(monkeypatch)
     signal = _signal()
     assert firewall.validate(signal, regime_data={}, open_positions=[], account_balance=10_000)[0] is True

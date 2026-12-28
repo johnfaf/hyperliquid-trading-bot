@@ -28,13 +28,6 @@ from src.signals.ev_gate import check_costs
 from src.signals.signal_schema import TradeSignal
 from src.data import database as db
 
-# Optional: predictive regime forecaster for dynamic de-risking
-try:
-    from src.signals.predictive_regime_forecaster import PredictiveRegimeForecaster
-    HAS_FORECASTER = True
-except ImportError:
-    HAS_FORECASTER = False
-
 logger = logging.getLogger(__name__)
 
 
@@ -190,13 +183,6 @@ class DecisionFirewall:
             0.0, float(cfg.get("aggregate_exposure_floor_usd", 0.0) or 0.0)
         )
 
-        # Predictive regime forecaster for dynamic de-risking
-        self.enable_predictive_derisk = cfg.get("enable_predictive_derisk", True)
-        self.crash_confidence_threshold = cfg.get("crash_confidence_threshold", 0.4)
-        self.crash_size_multiplier = cfg.get("crash_size_multiplier", 0.20)    # 80% reduction
-        self.crash_exposure_cap = cfg.get("crash_exposure_cap", 0.25)          # 25% vs normal 60%
-        self._normal_exposure_cap = self.max_aggregate_exposure_pct            # Save default for reset
-
         # Funding rate risk: block new longs when funding is deeply negative
         # (means longs pay shorts → holding longs is expensive)
         self.funding_risk_enabled = cfg.get("funding_risk_enabled", True)
@@ -205,16 +191,6 @@ class DecisionFirewall:
         self._funding_cache: Dict[str, float] = {}
         self._funding_cache_ts: float = 0.0
         self._funding_cache_ttl = 120  # 2 minutes
-
-        self._forecaster = cfg.get("forecaster", None)
-        if self._forecaster is None and self.enable_predictive_derisk and HAS_FORECASTER:
-            try:
-                self._forecaster = PredictiveRegimeForecaster()
-                logger.info("DecisionFirewall: predictive de-risking ENABLED")
-            except Exception as e:
-                logger.debug(f"Could not init forecaster: {e}")
-        elif self._forecaster is not None:
-            logger.info("DecisionFirewall: using externally-provided forecaster")
 
         # State tracking (protected by _lock for thread safety)
         self._lock = threading.RLock()
@@ -972,13 +948,6 @@ class DecisionFirewall:
         except Exception as exc:
             logger.debug("Data-readiness check failed (fail-open): %s", exc)
 
-        predictive_regime = None
-        if self._forecaster and self.enable_predictive_derisk:
-            try:
-                predictive_regime = self._forecaster.predict_regime(signal.coin)
-            except Exception as e:
-                logger.debug(f"Forecaster check failed: {e}")
-
         event_risk_ok, event_risk_reason = self._apply_event_risk(signal, dry_run=dry_run)
         if not event_risk_ok:
             return _reject("rejected_event_risk", event_risk_reason)
@@ -1191,13 +1160,6 @@ class DecisionFirewall:
 
         if regime_data:
             guidance = regime_data.get("strategy_guidance", {})
-            if regime_data.get("regime_override") == "forecaster_crash" and side_value == "long":
-                return _reject(
-                    "rejected_regime",
-                    f"Forecast crash blocks long entries (detector={regime_data.get('detector_regime', '?')}, "
-                    f"forecaster {float(regime_data.get('forecaster_confidence') or 0):.0%} sure)",
-                )
-
             # Apply size modifier from regime
             size_mod = float(guidance.get("size_modifier", 1.0) or 1.0)
             signal.regime_size_modifier = size_mod
@@ -1242,29 +1204,6 @@ class DecisionFirewall:
                                   f"Negative funding cost ({funding:.4%}/8h), blocking short")
             except Exception as e:
                 logger.debug(f"Funding rate check failed: {e}")
-
-        # 11. Predictive regime de-risking
-        #     If forecaster detects crash with high confidence, dynamically reduce
-        #     position size and tighten exposure cap instead of outright blocking.
-        #     NOTE: We do NOT mutate self.max_aggregate_exposure_pct here —
-        #     that was a thread-safety bug (one thread's crash detection affected
-        #     all other threads). Instead, the size reduction is per-signal only.
-        if predictive_regime:
-            try:
-                if (predictive_regime["regime"] == "crash" and
-                        predictive_regime["confidence"] > self.crash_confidence_threshold):
-                    # De-risk: cut position size dramatically
-                    if getattr(signal, "size", None):
-                        signal.size *= self.crash_size_multiplier  # 80% reduction
-                    if getattr(signal, "position_pct", None):
-                        signal.position_pct *= self.crash_size_multiplier
-                    logger.warning(
-                        f"CRASH REGIME detected for {signal.coin} "
-                        f"(conf={predictive_regime['confidence']:.2f}) -- "
-                        f"de-risking: size *= {self.crash_size_multiplier}"
-                    )
-            except Exception as e:
-                logger.debug(f"Forecaster check failed: {e}")
 
         # All checks passed
         if not dry_run:

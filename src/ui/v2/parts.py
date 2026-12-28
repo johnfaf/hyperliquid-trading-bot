@@ -188,13 +188,6 @@ def _memory(bot, facts):
     return (ON, f"Remembers {many(trades, 'trade')}.") if trades else (WAITING, "No finished paper trade to remember yet.")
 
 
-def _forecast(bot, facts):
-    stats = bot.predictive_forecaster.get_stats()
-    if stats.get("synthetic_warm_start"):
-        return LIMITED, "Has not seen enough real outcomes yet, so its forecasts count little."
-    return ON, "Trained on real outcomes."
-
-
 def _news(bot, facts):
     stats = bot.event_scanner.get_stats()
     if not stats["sources"]:
@@ -222,11 +215,6 @@ def _recorder(bot, facts):
     seen = signal_log.summary(path)
     entries = sum(row["entries"] or 0 for row in seen["sources"])
     return ON, f"{many(entries, 'idea')} of {many(len(seen['sources']), 'source')} in {many(seen['days'], 'day')}."
-
-
-def _hedge(bot, facts):
-    stats = bot.cross_venue_hedger.get_stats()
-    return ON, f"Only writes down what it would do. So far {many(stats['total_hedges_placed'], 'hedge')}."
 
 
 def _price_watch(bot, facts):
@@ -270,13 +258,11 @@ HELPERS = (
     ("Track record", "Trusts each source as far as its results go.", "agent_scorer", _track_record),
     ("Confidence check", "Compares how sure an idea was with how often it won.", "calibration", _calibration),
     ("Trade memory", "Compares an idea with similar trades of the past.", "trade_memory", _memory),
-    ("Market forecast", "Guesses which phase the market enters next.", "predictive_forecaster", _forecast),
     ("News calendar", "No new trades around US jobs and inflation figures and Fed decisions.", "event_scanner", _news),
     ("Wallet feed", "Reports trades of the followed wallets within seconds.", "position_monitor", _wallet_feed),
     ("Price watch", "Checks the open paper trades every few seconds.", None, _price_watch),
     ("Loss limits", "Stop new paper trades after a bad day or a long fall.", None, _loss_limits),
     ("Idea recorder", "Writes down every idea, to test it on real prices later.", None, _recorder),
-    ("Hedge", "Would bet against the market before a crash.", "cross_venue_hedger", _hedge),
     ("Database", "Holds everything the bot knows. Old prices are deleted.", "bg-housekeeping", _database),
 )
 

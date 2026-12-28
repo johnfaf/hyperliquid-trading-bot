@@ -22,7 +22,6 @@ from src.data import database as db
 from src.data import decision_journal
 from src.data import decision_coverage
 from src.data import hyperliquid_client as hl
-from src.analysis.regime_detector import phase_side
 from src.discovery.wallet_automation_evidence import COPY_OBSERVATION, copy_wallet_receipt
 from src.analysis.trade_analytics import (
     ONE_TRY_SIZE, _is_trade_tainted, _trade_source_label, may_try_again, money_verdict, return_stats, trade_metadata,
@@ -50,8 +49,6 @@ logger = logging.getLogger(__name__)
 
 _TRUNCATED_ETH_ADDRESS_RE = re.compile(r"^0x[0-9a-f]{1,39}$", re.IGNORECASE)
 
-_FORECAST_SURE = 0.58  # from here on a forecast against a copy refuses it
-
 # Signal confidence model — explicit baselines and caps per signal type.
 # Rationale:
 #   copy_open:    base 0.50 — new unconfirmed position, moderate conviction
@@ -78,7 +75,6 @@ class CopyTrader:
                  kelly_sizer: Optional[KellySizer] = None,
                  trade_memory: Optional[TradeMemory] = None,
                  calibration: Optional[CalibrationTracker] = None,
-                 regime_forecaster: Optional[object] = None,
                  risk_policy_engine: Optional[RiskPolicyEngine] = None):
         # Cache of last-known positions per trader: {address: {coin: position_dict}}
         self._position_cache: Dict[str, Dict[str, Dict]] = {}
@@ -90,7 +86,6 @@ class CopyTrader:
         self.kelly_sizer = kelly_sizer
         self.trade_memory = trade_memory
         self.calibration = calibration
-        self.regime_forecaster = regime_forecaster
         self.risk_policy_engine = risk_policy_engine
         self.rotation_manager = PortfolioRotationManager()
         self._closed_events: List[Dict] = []
@@ -581,21 +576,6 @@ class CopyTrader:
             logger.warning("Could not compare open copies with %s: %s", address[:10], exc)
         return sorted(gone)
 
-    def _forecast_against(self, signal: Dict) -> str:
-        """Why the forecaster speaks against this copy, or "" when it does not.
-
-        Only a forecast learned from real prices counts.  What the coin does right now is judged by the firewall.
-        """
-        try:
-            forecast = self.regime_forecaster.predict_regime(signal["coin"]) if self.regime_forecaster else {}
-        except Exception as exc:
-            logger.debug("No forecast for %s: %s", signal["coin"], exc)
-            return ""
-        regime, sure = str(forecast.get("regime") or "").lower(), float(forecast.get("confidence") or 0.0)
-        if forecast.get("synthetic_warm_start") or sure < _FORECAST_SURE or phase_side(regime) in ("", signal["side"]):
-            return ""
-        return f"forecaster_{regime}_blocks_{signal['side']}:{sure:.2f}"
-
     def _journal_entry_result(self, signal: TradeSignal, stage: str, status: str, reason: str,
                               firewall_decision: Optional[str] = None) -> None:
         """This signal ends here without a position."""
@@ -803,11 +783,6 @@ class CopyTrader:
                             signal["coin"],
                         )
                         reject("copy_candidate_cap")
-                        continue
-                    forecast_block = self._forecast_against(signal)
-                    if forecast_block:
-                        logger.info("  Copy refused %s %s: %s", signal["side"], signal["coin"], forecast_block)
-                        reject(forecast_block)
                         continue
                     trade_signal.confidence = signal.get("confidence", 0.5)
                     if not math.isfinite(float(signal["price"])) or float(signal["price"]) <= 0:

@@ -37,11 +37,9 @@ async def execution_mode() -> JSONResponse:
     from src.ui.v2.state import get_components
     components = get_components()
     trader = components.live_trader
-    hedger = components.cross_venue_hedger
-    signed_hedger = bool(hedger is not None and not getattr(hedger, "dry_run", False))
     requested = bool(config.LIVE_TRADING_ENABLED or config.LIGHTER_LIVE_TRADING_ENABLED
-                     or getattr(trader, "live_requested", False) or signed_hedger)
-    signer = bool(getattr(trader, "signer", None) or getattr(trader, "private_key", None) or signed_hedger)
+                     or getattr(trader, "live_requested", False))
+    signer = bool(getattr(trader, "signer", None) or getattr(trader, "private_key", None))
     bound = trader is not None
     paper = bound and os.getenv("BOT_RUN_MODE") == "paper" and not requested and not signer
     return JSONResponse({"runtime_bound": bound, "paper_only": paper,

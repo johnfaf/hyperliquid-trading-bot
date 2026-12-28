@@ -39,25 +39,24 @@ FUNDABLE_CORE = {
 
 FULL_PROFILE = FUNDABLE_CORE | {
     "copy_trader", "live_trader", "options_flow", "polymarket",
-    "predictive_forecaster", "xgboost_forecaster", "multi_scanner", "event_scanner",
+    "multi_scanner", "event_scanner",
     "kelly_sizer", "trade_memory", "calibration",
     "llm_filter", "risk_policy_engine", "signal_processor", "decision_engine",
     "position_monitor", "dashboard", "telegram",
-    "cross_venue_hedger", "exchange_aggregator", "whale_scanner",
+    "exchange_aggregator", "whale_scanner",
 }
 
 # Profile for historical replay (src/backtest/replay/harness.py).
 # Includes only subsystems that can run causally against frozen data:
 #   - REAL subsystems for the post-signal decision pipeline (scorer,
 #     firewall, paper_trader, regime detection, sizing, calibration, etc.)
-#   - DROPS heavy / ML / live-execution / discovery:
-#     xgboost_forecaster, live_trader, llm_filter, position_monitor,
-#     dashboard, telegram, discovery.
+#   - DROPS live-execution / discovery:
+#     live_trader, llm_filter, position_monitor, dashboard, telegram,
+#     discovery.
 #   - The harness then OVERWRITES these container slots with neutral stub
 #     subsystems (see src/backtest/replay/stub_subsystems.py):
 #     polymarket, options_flow, event_scanner,
-#     multi_scanner, exchange_aggregator, predictive_forecaster,
-#     cross_venue_hedger.
+#     multi_scanner, exchange_aggregator.
 # Result: the cycle runs end-to-end without any code path that needs an
 # external data source the harness cannot replay.
 REPLAY_PROFILE = {
@@ -71,8 +70,7 @@ REPLAY_PROFILE = {
     "kelly_sizer", "trade_memory", "calibration",
     # Stub-target slots (built minimally; harness will overwrite):
     "polymarket", "options_flow", "event_scanner",
-    "multi_scanner", "exchange_aggregator", "predictive_forecaster",
-    "cross_venue_hedger",
+    "multi_scanner", "exchange_aggregator",
 }
 
 
@@ -104,7 +102,6 @@ class SubsystemContainer:
     # Signals & analysis
     options_scanner: Any = None
     polymarket: Any = None
-    predictive_forecaster: Any = None
     multi_scanner: Any = None
     event_scanner: Any = None
     kelly_sizer: Any = None
@@ -117,7 +114,6 @@ class SubsystemContainer:
     whale_scanner: Any = None
 
     # Infra
-    cross_venue_hedger: Any = None
     dashboard: Any = None
     data_source_registry: Any = None
 
@@ -154,6 +150,17 @@ def _safe_init(name: str, factory, health: SubsystemHealthRegistry,
         )
         logger.warning("  FAIL %s - %s", name, exc)
         return None
+
+
+def _switched_on(name: str, switch: str, health: SubsystemHealthRegistry) -> bool:
+    """False if the setting is off: the part is not built, and the Status page names the setting."""
+    import config
+    if getattr(config, switch):
+        return True
+    health.register(name, affects_trading=False)
+    health.set_status(name, SubsystemState.DISABLED, reason=f"{switch} is false.", startup_status="DISABLED")
+    logger.info("  OFF %s", name)
+    return False
 
 
 def _mark_degraded(
@@ -293,42 +300,15 @@ def build_subsystems(
     c.feature_engine = _safe_init("feature_engine", FeatureEngine, health, affects_trading=False)
     c.reporter = _safe_init("reporter", Reporter, health, affects_trading=False)
 
-    # ─── Predictive Forecaster ─────────────────────────────────
-    # Use XGBoost-powered forecaster when enabled (wraps the base
-    # PredictiveRegimeForecaster internally as fallback).
-    if "predictive_forecaster" in profile and config.ENABLE_PREDICTIVE_FORECASTER:
-        import config as _cfg
-        if getattr(_cfg, "ENABLE_XGBOOST_FORECASTER", False) and "xgboost_forecaster" in profile:
-            from src.signals.xgboost_regime_forecaster import XGBoostRegimeForecaster
-            c.predictive_forecaster = _safe_init(
-                "predictive_forecaster",
-                lambda: XGBoostRegimeForecaster({
-                    "model_path": getattr(_cfg, "XGBOOST_MODEL_PATH", "models/regime_xgboost.json"),
-                    "retrain_interval": getattr(_cfg, "XGBOOST_RETRAIN_INTERVAL", 86400),
-                    "synthetic_max_confidence": getattr(_cfg, "XGBOOST_SYNTHETIC_MAX_CONFIDENCE", 0.45),
-                    "source_registry": c.data_source_registry,
-                }),
-                health,
-            )
-        else:
-            from src.signals.predictive_regime_forecaster import PredictiveRegimeForecaster
-            c.predictive_forecaster = _safe_init(
-                "predictive_forecaster",
-                lambda: PredictiveRegimeForecaster({"source_registry": c.data_source_registry}),
-                health,
-            )
-
-    # Firewall — needs forecaster injected
+    # ─── Firewall ──────────────────────────────────────────────
     import config as _fw_cfg
     c.firewall = _safe_init(
         "decision_firewall",
         lambda: DecisionFirewall({
-            "forecaster": c.predictive_forecaster,
             "coin_phase": getattr(c.regime_detector, "detect_regime", None),
             "agent_scorer": c.agent_scorer,
             "event_scanner": c.event_scanner,
             "event_risk_enabled": bool(getattr(_fw_cfg, "EVENT_RISK_ENABLED", True)),
-            "enable_predictive_derisk": _fw_cfg.ENABLE_PREDICTIVE_FORECASTER,
             "funding_risk_enabled": _fw_cfg.FUNDING_RISK_ENABLED,
             "funding_negative_threshold": _fw_cfg.FUNDING_NEGATIVE_THRESHOLD,
             "funding_positive_threshold": _fw_cfg.FUNDING_POSITIVE_THRESHOLD,
@@ -503,7 +483,7 @@ def build_subsystems(
         )
 
     # ─── Options Flow ─────────────────────────────────────────
-    if "options_flow" in profile:
+    if "options_flow" in profile and _switched_on("options_flow", "OPTIONS_FLOW_ENABLED", health):
         from src.data.options_flow import OptionsFlowScanner
         c.options_scanner = _safe_init(
             "options_flow",
@@ -512,7 +492,7 @@ def build_subsystems(
         )
 
     # ─── Polymarket ───────────────────────────────────────────
-    if "polymarket" in profile:
+    if "polymarket" in profile and _switched_on("polymarket", "POLYMARKET_ENABLED", health):
         from src.data.polymarket_scanner import PolymarketScanner
         c.polymarket = _safe_init(
             "polymarket",
@@ -552,7 +532,7 @@ def build_subsystems(
         c.whale_scanner = _safe_init("whale_scanner", WhaleScanner, health)
 
     # News calendar: US jobs and inflation figures, Fed decisions, exchange outages
-    if "event_scanner" in profile and getattr(config, "EVENT_SCANNER_ENABLED", True):
+    if "event_scanner" in profile and _switched_on("event_scanner", "EVENT_SCANNER_ENABLED", health):
         from src.data.event_scanner import EventScanner
         c.event_scanner = _safe_init(
             "event_scanner",
@@ -573,7 +553,6 @@ def build_subsystems(
                 kelly_sizer=c.kelly_sizer,
                 trade_memory=c.trade_memory,
                 calibration=c.calibration,
-                regime_forecaster=c.predictive_forecaster,
                 risk_policy_engine=c.risk_policy_engine,
             ),
             health,
@@ -612,7 +591,6 @@ def build_subsystems(
                 max_daily_loss=float(getattr(config, "LIVE_MAX_DAILY_LOSS_USD", 100.0)),
                 max_position_size=float(getattr(config, "LIVE_MAX_POSITION_SIZE_USD", 100.0)),
                 max_order_usd=float(getattr(config, "LIVE_MAX_ORDER_USD", 100.0)),
-                regime_forecaster=c.predictive_forecaster,
                 risk_policy_engine=c.risk_policy_engine,
             ),
             health,
@@ -672,28 +650,6 @@ def build_subsystems(
                         dependency_ready=False,
                         startup_status="WAITING_FOR_DEPENDENCIES",
                     )
-
-    # ─── Cross-venue hedger ───────────────────────────────────
-    if "cross_venue_hedger" in profile:
-        from src.trading.cross_venue_hedger import CrossVenueHedger
-        c.cross_venue_hedger = _safe_init(
-            "cross_venue_hedger",
-            lambda: CrossVenueHedger({
-                # Signed hedging requires separate venue and inventory proof.
-                "dry_run": True,
-                "hedge_ratio": getattr(config, "HEDGER_HEDGE_RATIO", 0.5),
-                "crash_confidence": getattr(config, "HEDGER_CRASH_CONFIDENCE", 0.5),
-                "kraken_enabled": getattr(config, "HEDGER_KRAKEN_ENABLED", True),
-                "binance_enabled": getattr(config, "HEDGER_BINANCE_ENABLED", False),
-                "bybit_enabled": getattr(config, "HEDGER_BYBIT_ENABLED", False),
-                "kraken_symbol_template": getattr(
-                    config, "HEDGER_KRAKEN_SYMBOL_TEMPLATE", "PF_{COIN}USD"
-                ),
-                "kraken_order_type": getattr(config, "HEDGER_KRAKEN_ORDER_TYPE", "mkt"),
-                "rate_limit_ms": getattr(config, "HEDGER_RATE_LIMIT_MS", 100),
-            }),
-            health,
-        )
 
     # ─── Position monitor (WebSocket) ─────────────────────────
     # The fast cycle tells it which wallets to follow.
@@ -756,7 +712,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "agent_scorer":           "agent_scorer",
     "feature_engine":         "feature_engine",
     "reporter":               "reporter",
-    "predictive_forecaster":  "predictive_forecaster",
     "firewall":               "decision_firewall",
     "kelly_sizer":            "kelly_sizer",
     "trade_memory":           "trade_memory",
@@ -773,7 +728,6 @@ _FIELD_TO_HEALTH_NAME: dict = {
     "paper_trader":           "paper_trader",
     "live_trader":            "live_trader",
     "lighter_live_trader":    "lighter_live_trader",
-    "cross_venue_hedger":     "cross_venue_hedger",
     "position_monitor":       "position_monitor",
     "whale_scanner":          "whale_scanner",
 }

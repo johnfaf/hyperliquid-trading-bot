@@ -65,7 +65,7 @@ def bot(monkeypatch):
     monkeypatch.setattr(cycle, "is_live_trading_active", lambda _container: False)
     before = clock_provider.install(ReplayClock(start_ts_ms=NOW, label="signal-path"))
     scorer = AgentScorer()
-    firewall = DecisionFirewall({"enable_predictive_derisk": False})
+    firewall = DecisionFirewall({})
     parts = {"firewall": firewall, "agent_scorer": scorer}
     yield SimpleNamespace(
         **parts, live_trader=None, kelly_sizer=None, exchange_agg=None,

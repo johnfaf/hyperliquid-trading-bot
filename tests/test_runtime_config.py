@@ -15,7 +15,7 @@ def test_runtime_config_hot_reload_applies_and_reverts(tmp_path, monkeypatch):
         raising=False,
     )
 
-    firewall = DecisionFirewall({"min_confidence": 0.45, "forecaster": object()})
+    firewall = DecisionFirewall({"min_confidence": 0.45})
     container = type("Container", (), {"firewall": firewall})()
     override_path = tmp_path / "config.json"
     manager = RuntimeConfigManager(path=str(override_path), poll_seconds=10)

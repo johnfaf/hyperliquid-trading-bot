@@ -75,199 +75,6 @@ def _live_safety_stop_reason(live_trader) -> str:
     return "daily_loss_limit_exceeded"
 
 
-def _inject_forecaster_signals(container, regime_data):
-    """Feed options flow + polymarket into the predictive forecaster."""
-    forecaster = container.predictive_forecaster
-    if not forecaster:
-        return
-
-    # Options flow
-    try:
-        convictions = getattr(container.options_scanner, "top_convictions", None)
-        if convictions:
-            forecaster.update_options_flow(convictions)
-            logger.debug("  Forecaster <- %d options convictions", len(convictions))
-    except Exception as exc:
-        logger.debug("  Forecaster options injection error: %s", exc)
-
-    # Polymarket
-    try:
-        if container.polymarket:
-            pm_sentiment = container.polymarket.get_market_sentiment()
-            forecaster.update_polymarket_sentiment(pm_sentiment)
-            logger.debug("  Forecaster <- Polymarket sentiment: %s", pm_sentiment.get("sentiment", "?"))
-    except Exception as exc:
-        logger.debug("  Forecaster polymarket injection error: %s", exc)
-
-
-_REGIME_MAP_FORECASTER_TO_DETECTOR = {
-    "crash": {"trending_down", "volatile"},
-    "bullish": {"trending_up"},
-    "neutral": {"ranging", "unknown", "low_liquidity"},
-}
-
-
-def _reconcile_regimes(regime_data: dict, container) -> dict:
-    """
-    Compare regime detector (technical, 6-class) with forecaster (predictive, 3-class).
-    Annotates regime_data with agreement metadata and applies conservative crash
-    overrides when predictive crash risk is high.
-    """
-    forecaster = container.predictive_forecaster if container else None
-    if not forecaster or not regime_data:
-        return regime_data
-
-    try:
-        pred = forecaster.predict_regime("BTC")
-    except Exception:
-        return regime_data
-
-    if not pred or not isinstance(pred, dict):
-        return regime_data
-
-    pred_regime = pred.get("regime", "neutral")           # crash / neutral / bullish
-    pred_conf = float(pred.get("confidence", 0))
-    pred_synthetic = bool(pred.get("synthetic_warm_start", False))
-    pred_training_source = pred.get("training_source", "unknown")
-    # ★ AUDIT FIX (PR #20 propagation): the forecaster sets
-    # ``degraded=True`` when external feature fetchers
-    # (funding_rate / volatility_5m / basis_spread) fail.  PR #20
-    # also caps ``confidence`` proportionally, but ``_reconcile_regimes``
-    # was making the override decision purely off ``pred_conf`` without
-    # knowing the prediction was built on a corrupted (zero-padded)
-    # feature vector.  A degraded forecaster should not be authoritative
-    # enough to override a healthy detector reading -- treat it like the
-    # synthetic-warm-start guard: log + skip the override.
-    pred_degraded = bool(pred.get("degraded", False))
-    pred_missing_features = pred.get("missing_features") or []
-    det_regime = regime_data.get("overall_regime", "unknown")  # trending_up / trending_down / ranging / volatile / ...
-    det_conf = float(regime_data.get("overall_confidence", 0))
-
-    # Check compatibility
-    compatible_detector_classes = _REGIME_MAP_FORECASTER_TO_DETECTOR.get(pred_regime, set())
-    agree = det_regime in compatible_detector_classes
-
-    regime_data["forecaster_regime"] = pred_regime
-    regime_data["forecaster_confidence"] = pred_conf
-    regime_data["detector_regime"] = det_regime
-    regime_data["detector_confidence"] = det_conf
-    regime_data["regime_agreement"] = agree
-    regime_data["forecaster_training_source"] = pred_training_source
-    regime_data["forecaster_synthetic_warm_start"] = pred_synthetic
-    regime_data["forecaster_degraded"] = pred_degraded
-    if pred_missing_features:
-        regime_data["forecaster_missing_features"] = list(pred_missing_features)
-
-    if not agree and min(pred_conf, det_conf) >= 0.5:
-        # Conservative policy: if forecaster says crash, override to crash-equivalent.
-        # Threshold raised from 0.60 -> 0.75: observed in production the
-        # XGBoost forecaster would sit at 63–68% "crash" for hours while
-        # the detector reported "trending_up", flipping regime to "volatile".
-        # A 75% bar requires the forecaster to be meaningfully confident
-        # before it can veto the consensus detector read.
-        if pred_synthetic and pred_regime == "crash":
-            logger.info(
-                "  REGIME DISAGREEMENT: detector=%s (%.0f%%) vs forecaster=%s "
-                "(%.0f%%, source=%s) -- synthetic warm-start cannot override detector",
-                det_regime, det_conf * 100, pred_regime, pred_conf * 100, pred_training_source,
-            )
-        elif pred_degraded and pred_regime == "crash":
-            # ★ AUDIT FIX: same guard as synthetic warm-start.  A degraded
-            # forecaster (PR #20) was built from a zero-padded feature
-            # vector after an external API failure -- the regime label is
-            # untrustworthy.  Don't let it override a healthy detector
-            # reading; log so the operator can see the suppressed override.
-            logger.info(
-                "  REGIME DISAGREEMENT: detector=%s (%.0f%%) vs forecaster=%s "
-                "(%.0f%%, degraded -- missing: %s) -- degraded forecaster cannot "
-                "override detector",
-                det_regime, det_conf * 100, pred_regime, pred_conf * 100,
-                ",".join(pred_missing_features) or "n/a",
-            )
-        elif pred_regime == "crash" and pred_conf >= 0.75:
-            logger.warning(
-                "  REGIME DISAGREEMENT: detector=%s (%.0f%%) vs forecaster=%s (%.0f%%) -- "
-                "applying crash-protective override",
-                det_regime, det_conf * 100, pred_regime, pred_conf * 100,
-            )
-            # The firewall then lets no new longs in.  Shorts stay possible: refusing them, as this once did while
-            # the market still went up, helps nobody when a crash is expected.
-            regime_data["overall_regime"] = "volatile"
-            regime_data["regime_override"] = "forecaster_crash"
-        else:
-            logger.info(
-                "  REGIME DISAGREEMENT: detector=%s (%.0f%%) vs forecaster=%s (%.0f%%) -- "
-                "no crash override applied",
-                det_regime, det_conf * 100, pred_regime, pred_conf * 100,
-            )
-    elif agree:
-        logger.debug(
-            "  Regime consensus: detector=%s <-> forecaster=%s (both confident)",
-            det_regime, pred_regime,
-        )
-
-    return regime_data
-
-
-def _run_hedger(container, regime_data):
-    """Cross-venue hedging — auto-hedge on crash regime."""
-    hedger = container.cross_venue_hedger
-    if not hedger or not regime_data:
-        return
-    try:
-        pred_regime = {}
-        if container.predictive_forecaster:
-            pred_regime = container.predictive_forecaster.predict_regime("BTC")
-        else:
-            pred_regime = {
-                "regime": regime_data.get("overall_regime", "neutral"),
-                "confidence": regime_data.get("overall_confidence", 0),
-            }
-
-        # ★ AUDIT FIX (PR #20 propagation): if the forecaster's external
-        # feature fetchers failed (funding_rate / volatility_5m /
-        # basis_spread), the prediction was built on a zero-padded
-        # feature vector.  PR #20 caps confidence + sets ``degraded=True``
-        # so consumers can de-rate.  The hedger MUST honor this --
-        # otherwise:
-        #
-        #   * a degraded "crash" prediction can trigger spurious hedges
-        #     on real positions when the actual regime is fine
-        #   * a degraded "neutral" prediction can CLOSE existing crash
-        #     hedges during a real crash that the forecaster can't
-        #     see because its inputs are missing
-        #
-        # Conservative behaviour: skip the hedger entirely while
-        # degraded.  Existing hedges stay open; no new hedges are
-        # opened.  Once the feature fetchers recover the hedger
-        # resumes normally on the next cycle.
-        if isinstance(pred_regime, dict) and pred_regime.get("degraded"):
-            missing = pred_regime.get("missing_features") or []
-            logger.warning(
-                "  Hedger: skipping cycle because forecaster is degraded "
-                "(regime=%s, conf=%.2f, missing_features=%s).  Existing "
-                "hedges are preserved; no new hedges are placed.",
-                pred_regime.get("regime", "?"),
-                float(pred_regime.get("confidence", 0) or 0),
-                ",".join(missing) or "n/a",
-            )
-            return
-
-        if not getattr(hedger, "dry_run", False):
-            logger.error("Signed runtime hedging blocked: venue inventory is not certified")
-            return
-        open_trades = get_execution_open_positions(container)
-        hedge_result = hedger.check_and_hedge(pred_regime, open_trades)
-        if hedge_result.get("action") != "idle":
-            logger.info(
-                "  Hedger: %s | placed=%d, closed=%d, coins=%s",
-                hedge_result["action"], hedge_result["hedges_placed"],
-                hedge_result["hedges_closed"], hedge_result["coins_affected"],
-            )
-    except Exception as exc:
-        logger.debug("  Cross-venue hedger error: %s", exc)
-
-
 def _is_insufficient_margin_rejection(result) -> bool:
     """Return True when a rejection payload indicates insufficient margin."""
     if not isinstance(result, dict):
@@ -535,18 +342,13 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
             except Exception as exc:
                 logger.warning("  Polymarket scan error: %s", exc)
 
-        # Inject into forecaster and reconcile detector vs forecaster
-        _inject_forecaster_signals(container, regime_data)
-        regime_data = _reconcile_regimes(regime_data, container)
-
         if container.event_scanner:
             container.event_scanner.scan_events()
 
         # ── Phase 3d4: Regime-Flip Exit (default OFF) ──
-        # Closes existing live positions when the bot's regime + forecaster
-        # agree that the trade thesis has flipped against them.  Runs AFTER
-        # all regime overlays so we use the final reconciled read.  No-op
-        # when REGIME_FLIP_EXIT_ENABLED is false; never raises.
+        # Closes real positions when the coin's own market phase has turned
+        # against them.  No-op when REGIME_FLIP_EXIT_ENABLED is false; never
+        # raises.
         try:
             from src.trading.regime_flip_exit import evaluate_regime_flip_exits
             evaluate_regime_flip_exits(container, regime_data)
@@ -585,9 +387,6 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
             evaluate_trailing_stop(container)
         except Exception as _ts_exc:
             logger.debug("trailing_stop hook skipped: %s", _ts_exc)
-
-        # Cross-venue hedging
-        _run_hedger(container, regime_data)
 
         # ── Phase 3e: Multi-Exchange Scan ──
         cross_venue_data, funding_arbs = _run_multi_exchange_scan(container)

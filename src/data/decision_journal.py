@@ -402,7 +402,6 @@ def _decision_reason_metadata(
             "overall_regime": regime_payload.get("overall_regime"),
             "overall_confidence": regime_payload.get("overall_confidence"),
             "coin_regime": coin_regime,
-            "regime_override": regime_payload.get("regime_override"),
             "market_side_alignment": context.get("market_side_alignment"),
             "source_health": source_health or context.get("source_health") or {},
         },

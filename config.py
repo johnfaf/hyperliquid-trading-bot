@@ -113,12 +113,6 @@ if DB_AUDIT_CANDLE_CACHE_MISSING_ACTIVE_SEVERITY not in {"low", "medium", "high"
 DB_AUDIT_PENDING_DECISION_MAX_AGE_MINUTES = float(
     os.environ.get("DB_AUDIT_PENDING_DECISION_MAX_AGE_MINUTES", 30.0)
 )
-DB_AUDIT_REGIME_MAX_AGE_HOURS = float(
-    os.environ.get("DB_AUDIT_REGIME_MAX_AGE_HOURS", 24.0)
-)
-DB_AUDIT_NON_ACTIVE_REGIME_RETENTION_DAYS = float(
-    os.environ.get("DB_AUDIT_NON_ACTIVE_REGIME_RETENTION_DAYS", 7.0)
-)
 DB_AUDIT_SOURCE_STALE_MULTIPLIER = float(
     os.environ.get("DB_AUDIT_SOURCE_STALE_MULTIPLIER", 2.0)
 )
@@ -619,15 +613,6 @@ ATR_STOP_NOISE_FLOOR_BPS = _safe_env_float(
     "ATR_STOP_NOISE_FLOOR_BPS", 50.0, lo=0.0, hi=1000.0,
 )
 
-# Regime reversal supervision for open LIVE positions.
-# Default mode is intentionally staged: detect confirmed opposite regimes and
-# tighten protection, but do not flatten/reverse real capital unless the
-# operator explicitly enables those higher-impact gates.
-REGIME_REVERSAL_ENABLED = _safe_env_bool("REGIME_REVERSAL_ENABLED", True)
-REGIME_REVERSAL_TIGHTEN_ENABLED = _safe_env_bool("REGIME_REVERSAL_TIGHTEN_ENABLED", True)
-REGIME_REVERSAL_CLOSE_ENABLED = _safe_env_bool("REGIME_REVERSAL_CLOSE_ENABLED", False)
-REGIME_REVERSAL_REVERSE_ENABLED = _safe_env_bool("REGIME_REVERSAL_REVERSE_ENABLED", False)
-REGIME_REVERSAL_REVERSE_ON_CRASH = _safe_env_bool("REGIME_REVERSAL_REVERSE_ON_CRASH", False)
 # Rules that block a side, source, coin or copied wallet for its past losses
 # see no new trades while they block, so the block would never end ("Recent
 # longs are underperforming" for weeks). After this many hours without such a
@@ -635,30 +620,6 @@ REGIME_REVERSAL_REVERSE_ON_CRASH = _safe_env_bool("REGIME_REVERSAL_REVERSE_ON_CR
 # what follows. Real money stays blocked. 0 = never try again.
 FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS = _safe_env_float(
     "FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS", 24.0, lo=0.0, hi=720.0
-)
-REGIME_REVERSAL_MIN_CONFIDENCE = _safe_env_float(
-    "REGIME_REVERSAL_MIN_CONFIDENCE", 0.70, lo=0.0, hi=1.0,
-)
-REGIME_REVERSAL_REVERSE_CONFIDENCE = _safe_env_float(
-    "REGIME_REVERSAL_REVERSE_CONFIDENCE", 0.82, lo=0.0, hi=1.0,
-)
-REGIME_REVERSAL_CONFIRM_CYCLES = _safe_env_int(
-    "REGIME_REVERSAL_CONFIRM_CYCLES", 3, lo=1, hi=100,
-)
-REGIME_REVERSAL_MIN_POSITION_AGE_SECONDS = _safe_env_int(
-    "REGIME_REVERSAL_MIN_POSITION_AGE_SECONDS", 180, lo=0, hi=86_400,
-)
-REGIME_REVERSAL_COOLDOWN_SECONDS = _safe_env_int(
-    "REGIME_REVERSAL_COOLDOWN_SECONDS", 900, lo=0, hi=86_400,
-)
-REGIME_REVERSAL_MAX_ACTIONS_PER_COIN_PER_DAY = _safe_env_int(
-    "REGIME_REVERSAL_MAX_ACTIONS_PER_COIN_PER_DAY", 2, lo=0, hi=100,
-)
-REGIME_REVERSAL_TIGHTEN_STOP_R_MULTIPLE = _safe_env_float(
-    "REGIME_REVERSAL_TIGHTEN_STOP_R_MULTIPLE", 0.35, lo=0.01, hi=2.0,
-)
-REGIME_REVERSAL_REVERSE_POSITION_PCT = _safe_env_float(
-    "REGIME_REVERSAL_REVERSE_POSITION_PCT", 0.03, lo=0.001, hi=0.50,
 )
 COPY_TRADER_ENABLED = os.environ.get(
     "COPY_TRADER_ENABLED", "true"
@@ -1043,9 +1004,9 @@ FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT = float(
 
 # Regime-flip exit on live positions (DEFAULT OFF).
 # ────────────────────────────────────────────────────────────────
-# Closes a live position via reduce-only market order when the bot's
-# regime detector AND forecaster both flip against the position's
-# direction with high confidence for a sustained number of cycles.
+# Closes a live position via reduce-only market order when the coin's
+# own market phase flips against the position's direction with high
+# confidence for a sustained number of cycles.
 # In addition to (not a replacement for) the SL/TP brackets already
 # placed at entry.  When OFF: no positions are closed by this code
 # path; existing SL/TP behavior is byte-identical to before.
@@ -1054,8 +1015,7 @@ FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT = float(
 #   1. min hold time (anti-whipsaw on fresh entries)
 #   2. coin's regime is opposite to position side
 #   3. coin's regime confidence >= REGIME_FLIP_EXIT_MIN_CONFIDENCE
-#   4. forecaster signal points against position (optional, default ON)
-#   5. against-direction has persisted >= MIN_CONSECUTIVE_CYCLES
+#   4. against-direction has persisted >= MIN_CONSECUTIVE_CYCLES
 #
 # When DRY_RUN=true (default), the module logs what it WOULD close
 # but never sends the order -- safe to enable for observation.
@@ -1073,12 +1033,6 @@ REGIME_FLIP_EXIT_MIN_CONSECUTIVE_CYCLES = int(
 )
 REGIME_FLIP_EXIT_MIN_HOLD_SECONDS = int(
     os.environ.get("REGIME_FLIP_EXIT_MIN_HOLD_SECONDS", 300)
-)
-REGIME_FLIP_EXIT_REQUIRE_FORECASTER_AGREE = _safe_env_bool(
-    "REGIME_FLIP_EXIT_REQUIRE_FORECASTER_AGREE", True,
-)
-REGIME_FLIP_EXIT_FORECASTER_MIN_SIGNAL = _safe_env_float(
-    "REGIME_FLIP_EXIT_FORECASTER_MIN_SIGNAL", 0.20, lo=0.0, hi=1.0,
 )
 
 # Break-even stop policy (DEFAULT OFF).
@@ -1227,27 +1181,6 @@ POLYMARKET_MIN_LIQUIDITY_THRESHOLD = int(
     os.environ.get("POLYMARKET_MIN_LIQUIDITY_THRESHOLD", 500)
 )
 
-# ─── Cross-Venue Hedger ────────────────────────────────────────
-# Default hedge venue is Kraken Futures (futures.kraken.com). Binance/Bybit
-# code paths exist but live execution is NOT implemented for those — leave
-# disabled. The hedger only ever logs what it would do.
-HEDGER_HEDGE_RATIO = float(os.environ.get("HEDGER_HEDGE_RATIO", 0.5))
-HEDGER_CRASH_CONFIDENCE = float(os.environ.get("HEDGER_CRASH_CONFIDENCE", 0.5))
-HEDGER_KRAKEN_ENABLED = os.environ.get(
-    "HEDGER_KRAKEN_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-HEDGER_BINANCE_ENABLED = os.environ.get(
-    "HEDGER_BINANCE_ENABLED", "false"
-).strip().lower() in ("1", "true", "yes", "on")
-HEDGER_BYBIT_ENABLED = os.environ.get(
-    "HEDGER_BYBIT_ENABLED", "false"
-).strip().lower() in ("1", "true", "yes", "on")
-HEDGER_KRAKEN_SYMBOL_TEMPLATE = os.environ.get(
-    "HEDGER_KRAKEN_SYMBOL_TEMPLATE", "PF_{COIN}USD"
-)
-HEDGER_KRAKEN_ORDER_TYPE = os.environ.get("HEDGER_KRAKEN_ORDER_TYPE", "mkt")
-HEDGER_RATE_LIMIT_MS = int(os.environ.get("HEDGER_RATE_LIMIT_MS", 100))
-
 # ─── Scheduling ────────────────────────────────────────────────
 # 3-tier scheduling:
 #   Tier 1 — Fast cycle:   position checks, SL/TP, copy-trade scan
@@ -1291,109 +1224,9 @@ LIGHTER_MAX_SLIPPAGE_BPS = _safe_env_float("LIGHTER_MAX_SLIPPAGE_BPS", 20.0, lo=
 LIGHTER_SIZE_DECIMALS_DEFAULT = _safe_env_int("LIGHTER_SIZE_DECIMALS_DEFAULT", 4, lo=0, hi=18)
 LIGHTER_PRICE_DECIMALS_DEFAULT = _safe_env_int("LIGHTER_PRICE_DECIMALS_DEFAULT", 2, lo=0, hi=18)
 
-# ─── Predictive Regime Forecaster ──────────────────────────────
-ENABLE_PREDICTIVE_FORECASTER = os.environ.get("ENABLE_PREDICTIVE_FORECASTER", "true").lower() in ("true", "1", "yes")
-ARKHAM_API_KEY = os.environ.get("ARKHAM_API_KEY")  # Optional: platform.arkhamintelligence.com
-
 # Options-flow conviction gate (0-100).
 OPTIONS_FLOW_MIN_CONVICTION_PCT = float(
     os.environ.get("OPTIONS_FLOW_MIN_CONVICTION_PCT", 30.0)
-)
-
-# ─── XGBoost Forecaster (optional ML upgrade) ─────────────────
-ENABLE_XGBOOST_FORECASTER = os.environ.get("ENABLE_XGBOOST_FORECASTER", "true").lower() in ("true", "1", "yes")
-XGBOOST_MODEL_PATH = "models/regime_xgboost.json"
-XGBOOST_RETRAIN_INTERVAL = int(os.environ.get("XGBOOST_RETRAIN_INTERVAL", 86400))  # 24h walk-forward
-XGBOOST_SYNTHETIC_MAX_CONFIDENCE = _safe_env_float(
-    "XGB_SYNTHETIC_MAX_CONFIDENCE", 0.45, lo=0.0, hi=0.60,
-)
-# Forward-return labeler: turns past predictions into observed training labels
-# by inspecting price moves over a forward window. Without this, the model
-# only ever sees synthetic warm-start data (source=synthetic in logs).
-XGBOOST_LABELER_ENABLED = os.environ.get(
-    "XGBOOST_LABELER_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-XGBOOST_LABELER_FORWARD_MINUTES = int(
-    os.environ.get("XGBOOST_LABELER_FORWARD_MINUTES", 60)
-)
-# Forward % move thresholds. Tighter than typical signal thresholds because
-# regime labels are about market state, not trade direction.
-XGBOOST_LABELER_CRASH_PCT = float(
-    os.environ.get("XGBOOST_LABELER_CRASH_PCT", -0.015)  # -1.5%
-)
-XGBOOST_LABELER_BULLISH_PCT = float(
-    os.environ.get("XGBOOST_LABELER_BULLISH_PCT", 0.015)  # +1.5%
-)
-# Class-balanced training: even with vol-relative labels, prod regime data is
-# ~84% neutral / 8% crash / 8% bullish, so an unweighted XGBoost minimises
-# logloss by predicting neutral for almost everything (signal=0.000).  When
-# enabled, train() applies inverse-frequency sample weights so the model
-# actually learns the minority crash/bullish regimes.  Default ON.
-XGBOOST_CLASS_BALANCED = os.environ.get(
-    "XGBOOST_CLASS_BALANCED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-# ── Volatility-relative labeling ────────────────────────────────────────
-# A fixed ±1.5%/60min bar is ~2-3 sigma for BTC, so in practice it labeled
-# ~100% of forward windows "neutral" -> single-class data -> the XGBoost
-# regime model could never train (it fell back to the weighted-signal
-# forecaster permanently).  Volatility-relative mode classifies crash/bullish
-# by how large the forward return is *relative to the coin's own realized
-# volatility* (>= VOL_K forward-sigmas) rather than a fixed percentage, which
-# yields a balanced 3-class label set across coins and vol regimes.
-# Default ON; set XGBOOST_LABELER_VOL_RELATIVE=false to restore fixed-% bars.
-XGBOOST_LABELER_VOL_RELATIVE = os.environ.get(
-    "XGBOOST_LABELER_VOL_RELATIVE", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-# Crash/bullish trigger at >= VOL_K * forward-sigma (1.0 ~= a 1-sigma move).
-XGBOOST_LABELER_VOL_K = float(
-    os.environ.get("XGBOOST_LABELER_VOL_K", 1.0)
-)
-# Absolute floor (fraction): a move below this is always neutral, so sub-fee
-# noise in dead-flat windows is never labeled directional even at 1+ sigma.
-XGBOOST_LABELER_MIN_ABS_MOVE = float(
-    os.environ.get("XGBOOST_LABELER_MIN_ABS_MOVE", 0.001)  # 0.1%
-)
-XGBOOST_LABELER_BATCH_SIZE = int(
-    os.environ.get("XGBOOST_LABELER_BATCH_SIZE", 200)
-)
-# Minimum age of a prediction before we'll label it (lets the forward window
-# fully mature; should be >= forward_minutes).
-XGBOOST_LABELER_MIN_AGE_MINUTES = int(
-    os.environ.get("XGBOOST_LABELER_MIN_AGE_MINUTES", 65)
-)
-# Maximum age of a prediction we'll still TRY to label.  Hyperliquid retains
-# only ~3.5 days of 1m candles, so older predictions can never get a forward
-# return -- their candles are gone.  A prod audit found 13.6k such rows (back
-# to April) sitting as label_source='predicted', and the DESC scan burned its
-# whole 500-row batch on them every cycle (no_data~500, labeled~0).  Rows older
-# than this are excluded from the scan and marked 'expired' so the labeler
-# works only the window where candles still exist.  72h leaves margin under the
-# ~83h (5000x1m) cap.  Set 0 to disable the bound (legacy behavior).
-XGBOOST_LABELER_MAX_AGE_HOURS = float(
-    os.environ.get("XGBOOST_LABELER_MAX_AGE_HOURS", 72)
-)
-
-# ── Multi-coin regime warm-up ───────────────────────────────────────────
-# The two periodic predict_regime() calls in the trading cycle use BTC as a
-# market-regime proxy, so regime_history accumulated BTC-only rows (~9/day
-# after the May freeze).  That starved the XGBoost trainer of coin diversity
-# even after vol-relative labeling unblocked the class balance.  This warm-up
-# periodically stores predictions for a few extra coins purely to feed the
-# labeler/trainer -- it does NOT drive any trade decision (those still use the
-# per-signal predict_regime(signal.coin) path).  Default ON; fully tunable.
-XGBOOST_REGIME_WARMUP_ENABLED = os.environ.get(
-    "XGBOOST_REGIME_WARMUP_ENABLED", "true"
-).strip().lower() in ("1", "true", "yes", "on")
-# Run the warm-up every Nth reporting cycle (cycles are ~3min, so 5 ~= 15min).
-# Cycle-count based (not wall-clock) so it adds no datetime/time calls.
-XGBOOST_REGIME_WARMUP_EVERY_N_CYCLES = int(
-    os.environ.get("XGBOOST_REGIME_WARMUP_EVERY_N_CYCLES", 5)
-)
-# Comma-separated coin list.
-XGBOOST_REGIME_WARMUP_COINS = os.environ.get("XGBOOST_REGIME_WARMUP_COINS", "").strip() or "BTC,ETH,SOL"
-# Hard cap so a fat env list can't blow up per-cycle external API calls.
-XGBOOST_REGIME_WARMUP_MAX_COINS = int(
-    os.environ.get("XGBOOST_REGIME_WARMUP_MAX_COINS", 5)
 )
 
 # ─── Kelly Sizing ─────────────────────────────────────────────
@@ -1544,9 +1377,7 @@ def _validate_config_bounds() -> None:
         ("EVENT_RISK_COOLDOWN_MINUTES", 0, 1_440, 30),
         ("EVENT_RISK_DEGRADE_LOOKAHEAD_MINUTES", 0, 2_880, 60),
         ("EVENT_RISK_SIZE_MULTIPLIER", 0.0, 1.0, 0.60),
-        ("FORECASTER_EXTERNAL_DATA_TTL", 10, 86_400, 600),
         ("OPTIONS_FLOW_MIN_CONVICTION_PCT", 0.0, 100.0, 30.0),
-        ("XGBOOST_RETRAIN_INTERVAL", 60, 2_592_000, 86400),
         ("KELLY_MULTIPLIER", 0.0, 1.0, 0.25),
         ("MONTE_CARLO_PATHS", 100, 200_000, 5000),
         # Previously unvalidated float/int env vars:
@@ -1558,10 +1389,8 @@ def _validate_config_bounds() -> None:
         ("PORTFOLIO_CHURN_PENALTY", 0.0, 1.0, 0.02),
         ("PORTFOLIO_MIN_HOLD_MINUTES", 0, 525_600, 60),
         ("ROTATION_SHADOW_MODE_DAYS", 0, 365, 0),
-        ("FORECASTER_CRASH_THRESHOLD", -1.0, 0.0, -0.15),
         ("FUNDING_NEGATIVE_THRESHOLD", -1.0, 0.0, -0.001),
         ("FUNDING_POSITIVE_THRESHOLD", 0.0, 1.0, 0.003),
-        ("DB_AUDIT_NON_ACTIVE_REGIME_RETENTION_DAYS", 0.0, 3650.0, 7.0),
         ("POLYMARKET_MIN_VOLUME", 0.0, 1e9, 5_000.0),
         ("POLYMARKET_MIN_LIQUIDITY", 0.0, 1e9, 500.0),
         ("LIVE_CANARY_MAX_ORDER_USD", 10.0, 1_000_000.0, 25.0),
@@ -1577,14 +1406,6 @@ def _validate_config_bounds() -> None:
         ("LIVE_MIN_ORDER_SAME_SIDE_MAX_BUMP_MULTIPLIER", 1.0, 10.0, 2.5),
         ("LIVE_MAKER_ENTRY_OFFSET_BPS", 0.0, 100.0, 1.0),
         ("LIVE_MAKER_ENTRY_TIMEOUT_S", 0.0, 30.0, 2.5),
-        ("REGIME_REVERSAL_MIN_CONFIDENCE", 0.0, 1.0, 0.70),
-        ("REGIME_REVERSAL_REVERSE_CONFIDENCE", 0.0, 1.0, 0.82),
-        ("REGIME_REVERSAL_CONFIRM_CYCLES", 1, 100, 3),
-        ("REGIME_REVERSAL_MIN_POSITION_AGE_SECONDS", 0, 86_400, 180),
-        ("REGIME_REVERSAL_COOLDOWN_SECONDS", 0, 86_400, 900),
-        ("REGIME_REVERSAL_MAX_ACTIONS_PER_COIN_PER_DAY", 0, 100, 2),
-        ("REGIME_REVERSAL_TIGHTEN_STOP_R_MULTIPLE", 0.01, 2.0, 0.35),
-        ("REGIME_REVERSAL_REVERSE_POSITION_PCT", 0.001, 0.50, 0.03),
         ("COPY_TRADER_MAX_CONCURRENT_TRADES", 0, 100, 5),
         ("COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE", 0, 100, 1),
         ("FIREWALL_AVERAGING_MAX_LOSS_ROE_PCT", 0.0, 1.0, 0.015),

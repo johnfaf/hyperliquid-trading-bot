@@ -200,7 +200,6 @@ Real orders of the main bot need both switches below, and every safety net under
 - **Bounded shutdown:** SIGINT/SIGTERM order cancellation and DB backup are time-bounded so shutdown cannot hang forever.
 - **Protected entries:** fill verification compares the post-order position delta against the pre-entry baseline; existing positions cannot falsely verify a rejected entry.
 - **Naked-position defense:** SL/TP placement retries are bounded; if protective orders still fail, the bot retries an emergency close.
-- **Regime reversal supervision:** confirmed opposite-regime readings can tighten live stops immediately. Actual close/reverse actions are separately gated by `REGIME_REVERSAL_CLOSE_ENABLED` and `REGIME_REVERSAL_REVERSE_ENABLED`.
 - **Daily-loss fail-closed:** if live fill/PnL refresh fails, the kill switch activates instead of leaving the loss brake frozen.
 - **Rolling drawdown required:** deployable live mode refuses to arm unless `LIVE_MAX_DRAWDOWN_USD` is set above zero.
 - **Free-margin sizing:** live mirroring scales against available/free margin and uses `accountValue - totalMarginUsed` before falling back to `withdrawable`.
@@ -252,7 +251,7 @@ Each of them has tests, but nobody has shown yet that it makes the results bette
 | `LIGHTER_STRATEGY_INJECTION_ENABLED` | Also takes over strategies of traders on the exchange Lighter |
 | `BREAK_EVEN_STOP_ENABLED`, `TRAILING_STOP_ENABLED`, `TIME_DECAY_SL_ENABLED`, `REGIME_FLIP_EXIT_ENABLED` | More ways to close real positions. They cancel the old stop before the new one stands, so for a moment there is none |
 
-Tested on past prices and taken out in December 2026: a strategy that traded against forced selling (-73% to -76% from 2020 to 2026), a brake for high funding (the trades it stopped did better than the others), buying the three strongest coins while shorting the three weakest (-0.08% per day after costs, a loss in every year since 2022), [a forecast that learned from past prices](docs/strategy-check.md#a-forecast-that-learned-from-past-prices-27-december-2026) (-0.23% per trade), and [the Arena](docs/strategy-check.md#the-arena-and-the-learned-trade-size-27-december-2026) with its neural network and the learned trade size (-0.20% per trade; every one of its ten strategies lost money in every year since 2020).
+Tested on past prices and taken out in December 2026: a strategy that traded against forced selling (-73% to -76% from 2020 to 2026), a brake for high funding (the trades it stopped did better than the others), buying the three strongest coins while shorting the three weakest (-0.08% per day after costs, a loss in every year since 2022), [a forecast that learned from past prices](docs/strategy-check.md#a-forecast-that-learned-from-past-prices-27-december-2026) (-0.23% per trade), [a forecast of the next hour](docs/strategy-check.md#the-market-forecast-28-december-2026) that cut every eighth trade to a fifth of its size (right in 37% of all hours, where always expecting no move would have been right in 73%), and [the Arena](docs/strategy-check.md#the-arena-and-the-learned-trade-size-27-december-2026) with its neural network and the learned trade size (-0.20% per trade; every one of its ten strategies lost money in every year since 2020).
 
 ## Signal Pipeline
 
@@ -339,8 +338,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `POLYMARKET_ENABLED` | `true` | Enable Polymarket sentiment scanner |
 | `OPTIONS_FLOW_ENABLED` | `true` | Enable options flow scanner |
 | `LIGHTER_ENABLED` | `true` | Enable Lighter exchange adapter |
-| `ENABLE_PREDICTIVE_FORECASTER` | `true` | Enable regime forecaster |
-| `ENABLE_XGBOOST_FORECASTER` | `true` | Enable ML regime model |
 | `LIVE_TRADING_ENABLED` | `false` | First live-control switch; must be paired with `LIVE_TRADING_DUAL_CONTROL_CONFIRM=true` before real orders are allowed |
 | `LIVE_TRADING_DUAL_CONTROL_CONFIRM` | `false` | Second live-control switch; prevents a single env var from enabling real-money trading |
 | `LIVE_TIER` | _(none)_ | `T0` to `T4`, see [Steps from small to larger orders](#steps-from-small-to-larger-orders) |
@@ -353,13 +350,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `LIVE_CANARY_MAX_ORDER_USD` | `25` | Max order notional when legacy canary mode is enabled |
 | `LIVE_CANARY_MAX_SIGNALS_PER_DAY` | `25` | Daily live entry cap when legacy canary mode or tier caps are active |
 | `LIVE_MAX_ORDERS_PER_SOURCE_PER_DAY` | `0` | Per-source daily live entry cap (`0` disables cap) |
-| `REGIME_REVERSAL_ENABLED` | `true` | Evaluate open live positions against the predictive regime forecaster |
-| `REGIME_REVERSAL_TIGHTEN_ENABLED` | `true` | Tighten SL/TP protection when a confirmed opposite regime appears |
-| `REGIME_REVERSAL_CLOSE_ENABLED` | `false` | Allow confirmed opposite regimes to close live positions before SL hit |
-| `REGIME_REVERSAL_REVERSE_ENABLED` | `false` | After a confirmed close, submit an opposite-side signal through live execution/firewall |
-| `REGIME_REVERSAL_CONFIRM_CYCLES` | `3` | Consecutive fast-cycle confirmations required before acting |
-| `REGIME_REVERSAL_MIN_CONFIDENCE` | `0.70` | Minimum forecaster confidence for tighten/close decisions |
-| `REGIME_REVERSAL_REVERSE_CONFIDENCE` | `0.82` | Higher confidence gate required for reverse entries |
 | `LIVE_EXTERNAL_KILL_SWITCH_FILE` | _(none)_ | Optional file path for external kill switch; fast cycle also defaults to `/data/KILL_SWITCH` |
 | `LIVE_KILL_SWITCH_STATE_FILE` | `/data/live_kill_switch_state.json` | Sticky kill-switch state restored on restart |
 | `SIGNAL_LOG_ENABLED` | `true` | Record copy, options, Polymarket, whale and LLM signals for later testing |
@@ -400,7 +390,6 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `DECISION_JOURNAL_ENABLED` | `true` | Record decision snapshots/outcomes that power the why-not-trading and source-PnL rollups |
 | `POLYMARKET_MAX_MARKETS_PER_SCAN` | `100` | Hard cap of ranked markets processed each scan |
 | `POLYMARKET_HISTORY_RETENTION_DAYS` | `1` | Days to keep the prices of Polymarket questions; 0 keeps everything, which adds a gigabyte every few days |
-| `ARKHAM_API_KEY` | _(none)_ | Optional: Arkham Intelligence API key |
 | `LOG_FORMAT` | `json` | Log format: `json` (production) or `text` (local) |
 
 ### Live Mode Notes
@@ -465,7 +454,7 @@ docker run -p 127.0.0.1:8080:8080 -v "$(pwd)/data:/data" -e HL_BOT_DB=/data/bot.
 
 **"No fills found"** — No wallet search has finished yet. The bot starts one by itself, it takes about 40 minutes. For made-up data run `python scripts/seed_and_replay.py`.
 
-**"MISSING websocket, eth_account"** — Install production deps: `pip install websocket-client eth-account`. These are only needed for the live bot loop, not for backtesting.
+**"Packages are missing"** — The bot names them and does not start. `python -m pip install --require-hashes -r requirements.lock` installs everything it needs, in the tested versions.
 
 **The dashboard does not open** — On a server the SSH tunnel is probably down, see [docs/private-dashboard-access.md](docs/private-dashboard-access.md). If the sign-in page shows but takes no token, `DASHBOARD_AUTH_TOKEN` is not set.
 

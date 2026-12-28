@@ -10,60 +10,11 @@ module focuses purely on signal generation and execution.
 import logging
 
 import config
-from src.core.coin_names import exchange_coins
 from src.data import database as db
 from src.data import signal_log
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
-
-
-def _warmup_regime_coins() -> list:
-    """Coins to warm up regime predictions for.
-
-    De-duped and capped so a fat ``XGBOOST_REGIME_WARMUP_COINS`` list can't
-    balloon per-cycle external API calls.
-    """
-    import config as _cfg
-
-    coins = exchange_coins(_cfg.XGBOOST_REGIME_WARMUP_COINS.split(","))
-    cap = max(1, int(getattr(_cfg, "XGBOOST_REGIME_WARMUP_MAX_COINS", 5) or 5))
-    return list(dict.fromkeys(coins))[:cap]
-
-
-def _warmup_regime_predictions(container, cycle_count: int) -> int:
-    """Store regime predictions for a few extra coins so the XGBoost labeler
-    and trainer see multi-coin data, not just the BTC market-regime proxy the
-    trading cycle emits.  ``predict_regime`` persists each prediction to
-    regime_history internally, which the catchup-labeler later promotes to
-    observed training labels.
-
-    Decision-neutral (trades use the per-signal predict_regime path) and
-    fail-open: any error is swallowed so it can never disrupt the cycle.
-    Returns the number of coins warmed up (0 when skipped).
-    """
-    import config as _cfg
-
-    if not getattr(_cfg, "XGBOOST_REGIME_WARMUP_ENABLED", True):
-        return 0
-    every_n = max(1, int(getattr(_cfg, "XGBOOST_REGIME_WARMUP_EVERY_N_CYCLES", 5) or 5))
-    # Cycle-count cadence (no wall-clock) keeps this ratchet-safe.
-    if int(cycle_count) % every_n != 0:
-        return 0
-    forecaster = getattr(container, "predictive_forecaster", None)
-    if forecaster is None or not hasattr(forecaster, "predict_regime"):
-        return 0
-
-    stored = 0
-    for coin in _warmup_regime_coins():
-        try:
-            forecaster.predict_regime(coin)
-            stored += 1
-        except Exception as exc:
-            logger.debug("Regime warm-up predict failed for %s: %s", coin, exc)
-    if stored:
-        logger.info("  Regime warm-up: stored predictions for %d coin(s)", stored)
-    return stored
 
 
 def run_reporting(container, cycle_count: int, health_registry=None) -> None:
@@ -101,67 +52,6 @@ def run_reporting(container, cycle_count: int, health_registry=None) -> None:
     # ── Module stats ──
     logger.info("Module Status:")
     _log_module_stats(container)
-
-    # ── Hedger stats ──
-    try:
-        if container.cross_venue_hedger:
-            hedge_stats = container.cross_venue_hedger.get_stats()
-            logger.info(
-                "  Hedger: %d placed, %d closed, %d active (%s)",
-                hedge_stats["total_hedges_placed"], hedge_stats["total_hedges_closed"],
-                hedge_stats["active_hedges_count"],
-                "DRY" if hedge_stats["dry_run"] else "LIVE",
-            )
-    except Exception:
-        pass
-
-    # ── Multi-coin regime warm-up ──
-    # Persist regime predictions for a few extra coins (default BTC/ETH/SOL)
-    # so the labeler/trainer below sees coin diversity, not just the BTC
-    # market-regime proxy the trading cycle emits.  Decision-neutral and
-    # fail-open; gated by env + an every-Nth-cycle cadence.
-    try:
-        _warmup_regime_predictions(container, cycle_count)
-    except Exception as exc:
-        logger.debug("Regime warm-up skipped: %s", exc)
-
-    # ── XGBoost forecaster catchup-labeler ──
-    # The forecaster's auto-retrain only fires every 24h, which means the
-    # forward-return labeler runs once a day at best.  With production
-    # accumulating ~400 new regime_history rows per day, the labeler can
-    # never catch up its backlog in that cadence and the model stays
-    # stuck on synthetic warm-start (conf=45%, source=synthetic).
-    # Calling the labeler from the reporting cycle (every ~3 min) chews
-    # through the backlog independently so train() always sees fresh
-    # labelled rows.  Gated by env, default ON.  The container attr is
-    # ``predictive_forecaster`` for both the XGBoost and the fallback
-    # forecaster paths -- only the XGBoost one exposes the labeler.
-    try:
-        import config as _cfg
-        forecaster = getattr(container, "predictive_forecaster", None)
-        if (
-            getattr(_cfg, "FORECASTER_REPORTING_LABELER_ENABLED", True)
-            and forecaster is not None
-            and hasattr(forecaster, "label_predictions_with_forward_returns")
-        ):
-            batch = int(getattr(
-                _cfg, "FORECASTER_REPORTING_LABELER_BATCH_SIZE", 500,
-            ) or 500)
-            stats = forecaster.label_predictions_with_forward_returns(
-                batch_size=batch,
-            )
-            scanned = int(stats.get("scanned", 0) or 0)
-            labeled = int(stats.get("labeled", 0) or 0)
-            if scanned > 0:
-                logger.info(
-                    "  Forecaster catchup-labeler: scanned=%d labeled=%d "
-                    "no_data=%d errors=%d",
-                    scanned, labeled,
-                    int(stats.get("no_data", 0) or 0),
-                    int(stats.get("errors", 0) or 0),
-                )
-    except Exception as exc:
-        logger.debug("Forecaster catchup-labeler skipped: %s", exc)
 
     # ── API manager stats ──
     try:
