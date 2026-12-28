@@ -222,7 +222,6 @@ class TradeSignal:
 
     # Scoring (filled by agent scoring system)
     source_accuracy: float = 0.0      # Historical accuracy of this signal source
-    source_sharpe: float = 0.0        # Historical Sharpe of this source
 
     # Strength classification (derived)
     @property

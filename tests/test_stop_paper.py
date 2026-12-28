@@ -66,7 +66,7 @@ def test_trades_may_open_and_close_after_the_copy(monkeypatch, database, whole):
     change(database, "UPDATE paper_account SET balance = 1001")
     trade(database, 3, "SOL")
     assert run(monkeypatch, database, copy, "--check-only") is True
-    assert run(monkeypatch, database, copy) == [["docker", "stop", "-t", "60", "b" * 64]]
+    assert run(monkeypatch, database, copy) == [["docker", "stop", "-t", "120", "b" * 64]]
 
 
 @pytest.mark.parametrize("damage", ("UPDATE paper_trades SET pnl = 30 WHERE id = 1", "DELETE FROM paper_trades WHERE id = 1"))

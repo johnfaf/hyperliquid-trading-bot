@@ -250,7 +250,6 @@ class StrategyIdentifier:
                 "description": STRATEGY_TYPES["scalping"],
                 "confidence": confidence,
                 "parameters": {
-                    "trades_per_day_est": trade_analysis.get("total_trades", 0),
                     "avg_trade_size": trade_analysis.get("avg_trade_size", 0),
                     "coins": trade_analysis.get("coins_traded", []),
                 },
