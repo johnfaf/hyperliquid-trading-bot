@@ -447,7 +447,7 @@ docker run -p 127.0.0.1:8080:8080 -v "$(pwd)/data:/data" -e HL_BOT_DB=/data/bot.
 
 **"Passed: 0 | Rejected: N signals"** — Open **Refusals** in the dashboard: it names every reason in plain words, how often it was given, and whether refusing turned out to be right.
 
-**"No fills found"** — No wallet search has finished yet. The bot starts one by itself, it takes about 40 minutes. To try the backtester before, on made-up data, run `python scripts/seed_and_replay.py`.
+**"No fills found"** — No wallet search has finished yet. The bot starts one by itself, it takes about an hour. To try the backtester before, on made-up data, run `python scripts/seed_and_replay.py`.
 
 **"Packages are missing"** — The bot names them and does not start. `python -m pip install --require-hashes -r requirements.lock` installs everything it needs, in the tested versions.
 

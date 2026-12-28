@@ -70,10 +70,10 @@ def copied_wallets():
 
 def _strategies(bot, facts):
     looked = (f"It searches once a day, last {ago(facts['searched'])}." if facts["searched"] is not None else
-              "It searches now, which takes about 40 minutes.")
+              "It searches now, which takes about an hour.")
     if not facts["strategies"]:
         return WAITING, "No strategy found yet. " + looked
-    return ON, f"{many(facts['strategies'], 'strategy', 'strategies')} from {many(facts['traders'], 'wallet')}. {looked}"
+    return ON, f"{many(facts['strategies'], 'strategy', 'strategies')} from {many(facts['wallets'], 'wallet')}. {looked}"
 
 
 def _copies(bot, facts):
@@ -252,8 +252,8 @@ HELPERS = (
 def _facts(path, feeds, now):
     """A few counts from the database; None where a table does not exist yet."""
     questions = {
-        "traders": "SELECT COUNT(*) FROM traders WHERE active = 1",
         "strategies": "SELECT COUNT(*) FROM strategies WHERE active = 1",
+        "wallets": "SELECT COUNT(DISTINCT json_extract(parameters, '$.source_wallet')) FROM strategies WHERE active = 1",
         "outcomes": "SELECT COUNT(*) FROM calibration_records",
         "searched": "SELECT CAST(value AS REAL) FROM bot_state WHERE key = 'last_wallet_search'",
     }

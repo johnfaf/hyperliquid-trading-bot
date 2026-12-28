@@ -255,9 +255,12 @@ def test_a_source_shows_what_its_ideas_became(client):
 def test_the_first_wallet_search_is_not_called_the_last():
     """The page said "last never" for as long as it ran."""
     running("strategy_identifier")
-    assert row("Strategies of other wallets")["now"] == "No strategy found yet. It searches now, which takes about 40 minutes."
+    assert row("Strategies of other wallets")["now"] == "No strategy found yet. It searches now, which takes about an hour."
     db.set_bot_state("last_wallet_search", NOW.timestamp() - 7_200)
     assert row("Strategies of other wallets")["now"] == "No strategy found yet. It searches once a day, last 2 hours ago."
+    for kind, wallet in (("breakout", "0xa"), ("scalping", "0xa"), ("breakout", "0xb")):
+        db.save_strategy(f"{kind}_{wallet}", "", kind, {"source_wallet": wallet})
+    assert row("Strategies of other wallets")["now"] == "3 strategies from 2 wallets. It searches once a day, last 2 hours ago."
 
 
 def test_the_options_market_shows_which_way_it_leans():

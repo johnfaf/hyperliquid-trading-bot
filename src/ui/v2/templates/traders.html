@@ -35,7 +35,7 @@
         {% endfor %}</tbody></table>
     </div>
     <p class="desk-decision-empty">{% if totals.active > data.rows|length %}The first {{ data.rows|length }} of {{ "{:,}".format(totals.active) }}. {% endif %}“All together” is with $1,000 in each. Good copies in the past are no promise: in a test on 613 wallets, the next copies of such wallets lost 0.18% each, those of all others 0.36%. <a class="desk-table-link" href="/tested">What was tested</a></p>
-    {% else %}<p class="desk-decision-empty">No wallet is good enough yet. A search takes about 40 minutes. <a class="desk-table-link" href="/running">What runs now</a></p>{% endif %}
+    {% else %}<p class="desk-decision-empty">No wallet is good enough yet. A search takes about an hour. <a class="desk-table-link" href="/running">What runs now</a></p>{% endif %}
   </section>
 
   {% if data.left_out %}

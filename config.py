@@ -293,7 +293,7 @@ RISK_POLICY_SHORT_CAUTION_BREAKEVEN_AT_R = float(
 )
 
 # ─── Wallet search ────────────────────────────────────────────
-# How many wallets the daily search looks at, those with the most profit per dollar traded first.  500 take about 40 minutes.
+# How many wallets the daily search looks at, those with the most profit per dollar traded first.  500 take about an hour.
 MAX_TRACKED_TRADERS = 500
 
 # ─── Bot detection ────────────────────────────────────────────
