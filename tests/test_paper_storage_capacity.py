@@ -5,7 +5,7 @@ from scripts import paper_storage_capacity as storage
 from scripts import publish_dashboard_status as publisher
 
 
-def test_rollout_reserves_two_copies_including_wal(tmp_path, monkeypatch):
+def test_rollout_reserves_its_copies_including_wal(tmp_path, monkeypatch):
     db = tmp_path/"bot.db"
     wal = tmp_path/"bot.db-wal"
     orders = tmp_path/"bot.orders.sqlite3"
@@ -19,6 +19,7 @@ def test_rollout_reserves_two_copies_including_wal(tmp_path, monkeypatch):
     assert result["paper_db_bytes"] == 100 and result["source_bytes"] == 253
     assert result["required"] == storage.RUN_RESERVE+2*253
     assert result["shortfall"] == 506
+    assert storage.measure(db,stock,rollback,copies=1)["shortfall"] == 253
 
 
 def test_capacity_monitor_uses_oldest_bounded_sample_and_sees_runway():

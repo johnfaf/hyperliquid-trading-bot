@@ -6,7 +6,7 @@ from shutil import disk_usage
 
 GIB = 1024**3
 RUN_RESERVE = 2*GIB
-SIDECARS = ("decisions", "orders", "risk", "funding")
+SIDECARS = ("decisions", "orders", "risk", "funding", "signals", "crash_buyer", "polymarket_rewards")
 
 
 def sources(primary, stock):
@@ -20,7 +20,7 @@ def sources(primary, stock):
     return found
 
 
-def measure(primary, stock, rollback_dir):
+def measure(primary, stock, rollback_dir, copies=2):
     ledgers = sources(primary, stock)
     logical = ledgers["bot"].stat().st_size
     source_bytes = 0
@@ -32,7 +32,7 @@ def measure(primary, stock, rollback_dir):
         except FileNotFoundError:
             pass
     active, rollback = disk_usage(primary.parent), disk_usage(rollback_dir)
-    required = 2*source_bytes + RUN_RESERVE
+    required = copies*source_bytes + RUN_RESERVE
     return {"paper_db_bytes":logical, "source_bytes":source_bytes, "active_free":active.free,
             "active_total":active.total, "rollback_free":rollback.free, "required":required,
             "shortfall":max(0,required-rollback.free,RUN_RESERVE-active.free)}
@@ -68,12 +68,13 @@ def main():
     p.add_argument("--paper-db",type=Path,required=True)
     p.add_argument("--stock-db",type=Path)
     p.add_argument("--rollbacks",type=Path,required=True)
+    p.add_argument("--copies",type=int,choices=(1,2),default=2,help="How many the update makes: one stays, one may go elsewhere")
     p.add_argument("--require-rollout-space",action="store_true")
     args=p.parse_args()
-    sample=measure(args.paper_db,args.stock_db,args.rollbacks)
+    sample=measure(args.paper_db,args.stock_db,args.rollbacks,args.copies)
     print(json.dumps(sample))
     if args.require_rollout_space and sample["shortfall"]:
-        p.exit(1,"Guarded rollout blocked: not enough space for two copies and operating reserve.\n")
+        p.exit(1,f"Guarded rollout blocked: not enough space for {args.copies} copies and operating reserve.\n")
 
 
 if __name__ == "__main__":

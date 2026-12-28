@@ -101,7 +101,8 @@ curl -fsSL https://raw.githubusercontent.com/johnfaf/hyperliquid-trading-bot/mai
 ```
 
 It needs about six minutes to load prices, and starts again by itself after a crash or reboot. At the end it
-offers to set up an [email alarm](#email-alarm). Run the command again to update. See how it is doing:
+offers to set up an [email alarm](#email-alarm). Run the command again to update, or
+[update everything on the server](update-server.md) at once. See how it is doing:
 
 ```bash
 sudo docker exec hyperliquid-crash-buyer python -m scripts.crash_buyer status

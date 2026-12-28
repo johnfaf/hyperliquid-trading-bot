@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Run as the deployment user from a verified, root-owned release tree.
 set -Eeuo pipefail
+trap 'printf "Stopped at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
-rev=${1:?usage: rollout-vps-paper.sh FULL_GIT_SHA [--prepare-crypto|--crypto-only]}
-[[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+rev=${1:-}
 mode=${2:---prepare-crypto}
-if (( $# > 2 )) || [[ "$mode" != --prepare-crypto && "$mode" != --crypto-only ]]; then
-    printf '%s\n' "usage: rollout-vps-paper.sh FULL_GIT_SHA [--prepare-crypto|--crypto-only]" >&2
+offhost=${3:-yes}       # Without it only when the owner says so: deploy/update-server.sh explains what that means, and asks
+if [[ $# -gt 3 || ! "$rev" =~ ^[0-9a-f]{40}$ || ! "$mode" =~ ^--(prepare-crypto|crypto-only)$ || ! "$offhost" =~ ^(yes|--without-offhost-copy)$ ]]; then
+    printf '%s\n' "usage: rollout-vps-paper.sh FULL_GIT_SHA [--prepare-crypto|--crypto-only [--without-offhost-copy]]" >&2
     exit 2
 fi
 exec 9>"$HOME/.hyperliquid-paper-rollout.lock"
@@ -27,9 +28,11 @@ done
 paper_data=/srv/hyperliquid-bot/paper
 tag="hyperliquid-bot:paper-$rev"
 runtime="hyperliquid-bot:vps"
-base_compose=(sudo -n docker compose --project-directory "$previous" --env-file "$env_file"
-    -f "$previous/compose.vps.yaml" -f "$previous/compose.vps.postgres.yaml")
-compose=("${base_compose[@]}" -f "$release/deploy/dashboard/hyperliquid-dashboard.compose.yml")
+compose=(sudo -n docker compose --project-directory "$previous" --env-file "$env_file")
+overlay=$release/deploy/dashboard/hyperliquid-dashboard.compose.yml
+# The files that the running version was started with. The new one brings its own, which take their place once it is up
+rollback_compose=("${compose[@]}" -f "$previous/compose.vps.yaml" -f "$previous/compose.vps.postgres.yaml")
+compose+=(-f "$release/deploy/vps/compose.vps.yaml" -f "$release/deploy/vps/compose.vps.postgres.yaml" -f "$overlay")
 
 verify_paper() {
     if ! sudo -n docker exec -i "${2:-hyperliquid-bot}" python - <<'PY'
@@ -83,16 +86,20 @@ fi
 
 rollback_dir=/srv/hyperliquid-bot/rollbacks
 sudo -n findmnt -rn --mountpoint "$rollback_dir" >/dev/null
+copies=2                # One of them on its way to the second computer
+if [[ "$offhost" != yes ]]; then
+    copies=1
+fi
 check_storage() {
     sudo -n python3 -I -B "$release/scripts/paper_storage_capacity.py" --paper-db "$paper_data/bot.db" \
-        --stock-db /var/lib/hyperliquid-stock-paper/orders.sqlite3 --rollbacks "$rollback_dir" --require-rollout-space
+        --stock-db /var/lib/hyperliquid-stock-paper/orders.sqlite3 --rollbacks "$rollback_dir" --copies "$copies" --require-rollout-space
 }
 check_storage
 
 if [[ "$mode" != --crypto-only ]]; then
-    # Building the locked scientific stack consumes Docker's active filesystem.
+    # A new version takes 0.6 GiB of the disk that the bot writes to. It was several while PyTorch was part of it.
     docker_root=$(sudo -n docker info --format '{{.DockerRootDir}}')
-    sudo -n python3 -I -c 'from shutil import disk_usage; import sys; sys.exit(0 if disk_usage(sys.argv[1]).free >= 12*1024**3 else "Docker storage reserve below 12 GiB")' "$docker_root"
+    sudo -n python3 -I -c 'from shutil import disk_usage; import sys; sys.exit(0 if disk_usage(sys.argv[1]).free >= 4*1024**3 else "Docker storage reserve below 4 GiB")' "$docker_root"
     sudo -n docker build --build-arg RUN_AS_USER=bot --build-arg "BOT_BUILD_REVISION=$rev" \
         --label "org.opencontainers.image.revision=$rev" -t "$tag" "$release"
     sudo -n docker run --rm --network=none --entrypoint python "$tag" -B -c \
@@ -107,10 +114,12 @@ fi
 snapshot_dir=$rollback_dir
 if [[ "$mode" == --crypto-only ]]; then
     [[ $(sudo -n docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag") == "$rev" ]]
-    receipt=/var/lib/hyperliquid-dashboard/offhost-restore.json
-    [[ $(sudo -n stat -c '%u %a' "$receipt") == "0 600" ]]
-    sudo -n test ! -L "$receipt"
-    sudo -n python3 -I -B "$release/scripts/stop_paper.py" "$paper_data/bot.db" --check-only --receipt "$receipt"
+    if [[ "$offhost" == yes ]]; then
+        receipt=/var/lib/hyperliquid-dashboard/offhost-restore.json
+        [[ $(sudo -n stat -c '%u %a' "$receipt") == "0 600" ]]
+        sudo -n test ! -L "$receipt"
+        sudo -n python3 -I -B "$release/scripts/stop_paper.py" "$paper_data/bot.db" --check-only --receipt "$receipt"
+    fi
     # Never reuse files from a previous attempt at deploying this revision.
     snapshot_dir=$(sudo -n mktemp -d "$rollback_dir/crypto-pre-$rev.XXXXXXXX")
 fi
@@ -147,14 +156,15 @@ PY
 printf '%s\n' "Verified SQLite rollback snapshots: $snapshot_dir"
 old_container=$(sudo -n docker inspect --format '{{.Id}}' hyperliquid-bot)
 old_id=$(sudo -n docker inspect --format '{{.Image}}' "$old_container")
-rollback_compose=("${base_compose[@]}")
 if sudo -n docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$old_container" |
     grep -Fx 'DASHBOARD_V2_PRIMARY=true' >/dev/null; then
-    rollback_compose=("${compose[@]}")
+    rollback_compose+=(-f "$overlay")
 fi
 sudo -n docker tag "$old_id" "hyperliquid-bot:pre-$rev"
 rollback() {
-    printf '%s\n' "Rollout failed; restoring previous image (no database restore attempted)." >&2
+    printf '%s\n' "Rollout failed. The last lines of the new version:" >&2
+    sudo -n docker logs --tail 15 hyperliquid-bot 2>&1 | cut -c 1-300 >&2 || true
+    printf '%s\n' "Restoring previous image (no database restore attempted)." >&2
     sudo -n docker tag "$old_id" "$runtime"
     "${rollback_compose[@]}" up -d --no-build --no-deps --force-recreate bot
 }
@@ -163,7 +173,11 @@ if [[ "$mode" == --crypto-only ]]; then
     [[ $(sudo -n docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{.Source}}{{end}}{{end}}' "$old_container") == "bind $paper_data" ]]
     verify_paper configuration "$old_container"
     # Open paper trades may stay open: the next start fills a stop that was reached in between.
-    if ! sudo -n python3 -I -B "$release/scripts/stop_paper.py" "$paper_data/bot.db" --container "$old_container" --receipt "$receipt"; then
+    stop=(docker stop -t 120 "$old_container")
+    if [[ "$offhost" == yes ]]; then
+        stop=(python3 -I -B "$release/scripts/stop_paper.py" "$paper_data/bot.db" --container "$old_container" --receipt "$receipt")
+    fi
+    if ! sudo -n "${stop[@]}"; then
         if [[ $(sudo -n docker inspect --format '{{.State.Running}}' "$old_container") == false ]]; then
             sudo -n docker start "$old_container"
         fi
@@ -198,4 +212,5 @@ if [[ "$ready" != true ]]; then
     rollback
     exit 1
 fi
+sudo -n install -m 0644 "$release/deploy/vps/compose.vps.yaml" "$release/deploy/vps/compose.vps.postgres.yaml" "$previous/"
 printf '%s\n' "Verified crypto paper release $rev; stock and research services were not changed"
