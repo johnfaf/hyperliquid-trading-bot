@@ -35,13 +35,12 @@ def prepare_environment(env):
 def main():
     try:
         env = prepare_environment(os.environ)
-        for directory in (Path("/data"), Path("/app/models")):
-            with TemporaryFile(dir=directory):
-                pass
+        with TemporaryFile(dir=Path("/data")):
+            pass
     except ValueError as exc:
         raise SystemExit(f"Paper startup blocked: {exc}") from None
     except OSError:
-        raise SystemExit("Paper data and model mounts must be writable") from None
+        raise SystemExit("The folder for paper data must be writable") from None
     print(f"Paper boot: SQLite authoritative (backend={env['DB_BACKEND']})", flush=True)
     os.execve(sys.executable, [sys.executable, "-u", "/app/main.py"], env)
 

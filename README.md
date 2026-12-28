@@ -140,7 +140,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   ├── notifications/               # Telegram, and following wallets over a WebSocket
 │   └── ui/v2/                       # The dashboard
 ├── tests/
-├── data/, logs/, reports/, models/  # Written by the bot, not in the repository
+├── data/, logs/, reports/          # Written by the bot, not in the repository
 ```
 
 ## CLI Reference
