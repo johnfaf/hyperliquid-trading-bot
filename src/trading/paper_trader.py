@@ -39,6 +39,7 @@ from src.signals.agent_scoring import AgentScorer
 from src.analysis.features import FeatureEngine
 from src.signals.kelly_sizing import KellySizer
 from src.trading.trade_memory import TradeMemory
+from src.trading.equity_risk import just_opened
 from src.trading.portfolio_rotation import PortfolioRotationManager
 from src.trading.paper_gap import catch_up
 from src.trading.paper_risk import PaperEntryBlocked, paper_fill, size_for_planned_stop, slippage_cost
@@ -2030,7 +2031,8 @@ class PaperTrader:
             except (TypeError, ValueError):
                 current_price = 0.0
             if not math.isfinite(current_price) or current_price <= 0:
-                logger.warning("Paper exit deferred: no valid quote for %s (trade %s)", trade["coin"], trade["id"])
+                if not just_opened(trade, now_utc):     # Else the prices were asked for before it was there.
+                    logger.warning("Paper exit deferred: no valid quote for %s (trade %s)", trade["coin"], trade["id"])
                 continue
 
             should_close = False

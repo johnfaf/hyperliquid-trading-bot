@@ -25,7 +25,8 @@ def guarded(monkeypatch):
     monkeypatch.setattr(config, "PAPER_WATCH_ENABLED", True)
     monkeypatch.setattr(watch, "WATCH", monitor)
     monkeypatch.setattr(watch, "time", SimpleNamespace(monotonic=lambda: 80.))
-    monkeypatch.setattr(watch, "clock_provider", SimpleNamespace(unix_ms=lambda: NOW * 1000, unix_now=lambda: NOW))
+    monkeypatch.setattr(watch, "clock_provider", SimpleNamespace(
+        unix_ms=lambda: NOW * 1000, unix_now=lambda: NOW, utc_now=lambda: datetime.fromtimestamp(NOW, timezone.utc)))
     return monitor
 
 

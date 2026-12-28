@@ -170,6 +170,7 @@ class EquityRiskLedger:
 
 PAPER_ACCOUNT = "hyperliquid-paper:main"
 MARK_SECONDS = 900      # A price older than this says nothing about a trade any more.
+ENTRY_SECONDS = 15      # So long what a trade paid is a fresh price.
 
 
 def opened_at(trade):
@@ -178,6 +179,12 @@ def opened_at(trade):
         return utc(trade["opened_at"])
     except (AttributeError, TypeError, ValueError):
         return None
+
+
+def just_opened(trade, now):
+    """A look at the prices that began before it opened cannot know it.  Its own entry is the newest price then."""
+    at = opened_at(trade)
+    return at is not None and abs((utc(now)-at).total_seconds()) <= ENTRY_SECONDS
 
 
 def paper_ledger():
@@ -199,7 +206,8 @@ def observe_paper(mids, *, now):
         if conn.backend == "sqlite":
             conn.execute("BEGIN")
         account = conn.execute("SELECT balance FROM paper_account WHERE id=1").fetchone()
-        trades = [dict(row) for row in conn.execute("SELECT coin,side,entry_price,size,leverage FROM paper_trades WHERE status='open'")]
+        trades = [dict(row) for row in conn.execute(
+            "SELECT coin,side,entry_price,size,leverage,opened_at FROM paper_trades WHERE status='open'")]
         if not account:
             return
         account = dict(account)
@@ -208,6 +216,8 @@ def observe_paper(mids, *, now):
     for trade in trades:
         mark = amount(mids.get(trade["coin"]) or mids.get(exchange_coin(trade["coin"])))
         entry, size, leverage = (amount(trade.get(k)) for k in ("entry_price", "size", "leverage"))
+        if mark is None and just_opened(trade, now):
+            mark = entry
         if None in (mark, entry, size, leverage) or min(mark, entry, size, leverage) <= 0 or trade["side"] not in {"long", "short"}:
             complete = False
             continue
@@ -241,13 +251,13 @@ def ensure_paper_entry_risk(conn, *, coin, side, entry, size, leverage, stop, me
     positions = conn.execute("SELECT coin,side,entry_price,size,leverage,stop_loss,opened_at FROM paper_trades WHERE status='open'").fetchall()
 
     def newest(trade):
-        """The price of the last look, or of the trade's own entry if that came later.
+        """The price of the last look, or of the trade's own entry if that look did not know the trade yet.
 
         Without the second a round could open one trade only: the next idea waited for a look at the first.
         """
         price, at = fields(marks.get("mids")).get(trade["coin"]), seen
         opened = opened_at(trade)
-        if opened and (not seen or opened >= seen):
+        if opened and (not seen or opened >= seen or price is None and just_opened(trade, now)):
             price, at = trade["entry_price"], opened
         if not at or not 0 <= (utc(now)-at).total_seconds() <= MARK_SECONDS:
             raise PaperEntryBlocked("portfolio_marks_unavailable", "paper portfolio marks unavailable or stale")

@@ -1,4 +1,4 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import os
@@ -15,7 +15,7 @@ from src.core.cycles import trading_cycle as cycle
 from src.data import database as db
 from src.signals.decision_firewall import DecisionFirewall
 from src.signals.signal_schema import TradeSignal, SignalSide, SignalSource
-from src.trading.equity_risk import EquityRiskLedger, PAPER_ACCOUNT, paper_ledger
+from src.trading.equity_risk import EquityRiskLedger, PAPER_ACCOUNT, observe_paper, paper_ledger
 from src.trading.hyperliquid_order_recovery import recover_submissions
 from src.trading.order_journal import OrderJournal
 
@@ -155,8 +155,8 @@ def guarded_book(tmp_path, monkeypatch):
     return path
 
 
-def candidate(coin="BTC", key=None):
-    return db.open_paper_trade(None, coin, "long", 100., .9, stop_loss=98., take_profit=105.,
+def candidate(coin="BTC", key=None, size=.9):
+    return db.open_paper_trade(None, coin, "long", 100., size, stop_loss=98., take_profit=105.,
                                idempotency_key=key, metadata={"entry_decision": {"firewall": "approved"}})
 
 
@@ -215,6 +215,40 @@ except ValueError as exc:
             if worker.poll() is None:
                 worker.kill()
                 worker.communicate()
+
+
+@pytest.mark.parametrize("seconds, complete", [(-1, True), (15, True), (16, False)])
+def test_a_new_trade_without_a_look_is_worth_what_it_paid(guarded_book, seconds, complete):
+    """Minus one second: it opened after the look had taken the time and before that read the trades."""
+    candidate(size=.2)
+    paper_ledger().forget(PAPER_ACCOUNT)
+    observe_paper({}, now=NOW+timedelta(seconds=seconds))
+    state = paper_ledger().status(PAPER_ACCOUNT, now=NOW+timedelta(seconds=20))
+    assert (state["reason"], state["equity"]) == (("active", 1000.) if complete else ("equity_quotes_incomplete", None))
+
+
+@pytest.mark.parametrize("meanwhile", ["another trade", "a new look at the prices"])
+def test_what_is_stored_while_a_trade_waits_for_the_lock_is_not_from_the_future(guarded_book, monkeypatch, meanwhile):
+    """The time was once taken before the lock.  What came in between looked newer than now, and the trade was refused."""
+    candidate("ETH", size=.2)
+    clock, connect = [NOW], db.get_connection
+    monkeypatch.setattr("src.core.clock_provider.utc_now", lambda: clock[0])
+
+    @contextmanager
+    def after_the_other(*args, **kwargs):
+        monkeypatch.setattr(db, "get_connection", connect)
+        clock[0] += timedelta(seconds=1)
+        if meanwhile == "another trade":
+            candidate("SOL", size=.2)
+        else:
+            db.set_bot_state("paper_mark_prices", {"observed_at": clock[0].isoformat(), "mids": {"ETH": 100.}})
+        with connect(*args, **kwargs) as conn:
+            yield conn
+
+    monkeypatch.setattr(db, "get_connection", after_the_other)
+    trade = candidate("BTC", size=.2)
+    opened = {row["id"]: row["opened_at"] for row in db.get_open_paper_trades()}
+    assert opened[trade] == max(opened.values()) == clock[0].isoformat()
 
 
 def test_recovery_after_partial_fill_does_not_resubmit_or_invent_remaining_size(tmp_path):

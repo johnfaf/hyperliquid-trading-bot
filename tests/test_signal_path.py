@@ -167,6 +167,25 @@ def test_a_round_can_open_more_than_one_trade(bot, monkeypatch):
     assert [t["coin"] for t in db.get_open_paper_trades()] == ["BTC", "ETH", "kPEPE"], verdicts()
 
 
+def test_a_trade_that_opens_while_the_prices_are_fetched_holds_no_other_back(bot, monkeypatch):
+    """That look cannot know it.  The bot took its account for half measured, and refused every idea until the next look."""
+    as_on_the_server(bot, monkeypatch)
+    bot.paper_trader.execute_strategy_signals(ideas("BTC"), regime_data=dict(CALM))
+    answer = Exchange().post
+
+    def slow(payload):
+        monkeypatch.setattr(paper_watch, "public", answer)
+        bot.paper_trader.execute_strategy_signals(ideas("ETH"), regime_data=dict(CALM))
+        clock_provider.install(ReplayClock(start_ts_ms=NOW + 1_000, label="a second later"))
+        return answer(payload)
+
+    monkeypatch.setattr(paper_watch, "public", slow)
+    with ThreadPoolExecutor(2) as pool:
+        paper_watch.WATCH.tick(bot.paper_trader, pool)
+    copied_wallet(bot)
+    assert [t["coin"] for t in db.get_open_paper_trades()] == ["BTC", "ETH", "kPEPE"], verdicts()
+
+
 def test_an_idea_without_a_strategy_leaves_a_copied_trade_alone(bot):
     """Neither has a strategy number.  The bot took the copy for the idea's own older trade, and wanted to replace it."""
     copied_wallet(bot)

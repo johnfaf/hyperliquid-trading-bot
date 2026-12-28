@@ -1227,11 +1227,9 @@ def open_paper_trade(strategy_id, coin, side, entry_price, size, leverage=1,
     New rows must pass the serialized position-admission checks. An existing
     idempotency key is returned before admission, without creating a new row.
     """
-    now = _trade_event_now_iso()
     metadata = dict(metadata or {})
     captured = metadata.get("entry_decision")
     captured = dict(captured) if isinstance(captured, dict) else {}
-    captured["recorded_at"] = now
     captured["initial_stop"] = stop_loss
     captured["initial_target"] = take_profit
     metadata["entry_decision"] = captured
@@ -1268,6 +1266,8 @@ def open_paper_trade(strategy_id, coin, side, entry_price, size, leverage=1,
                 )
                 return int(existing["id"])
 
+        # Only now: what others stored while this one waited for the lock would otherwise lie in the future.
+        now = captured["recorded_at"] = _trade_event_now_iso()
         from src.trading.equity_risk import ensure_paper_entry_risk
         from src.trading.paper_risk import PaperEntryBlocked
         ensure_paper_entry_risk(conn, coin=coin, side=_normalize_trade_side_value(side), entry=entry_price,
