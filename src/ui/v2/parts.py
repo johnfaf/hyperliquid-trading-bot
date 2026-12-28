@@ -69,9 +69,10 @@ def copied_wallets():
 
 
 def _strategies(bot, facts):
-    looked = f"It searches once a day, last {ago(facts['searched'])}."
+    looked = (f"It searches once a day, last {ago(facts['searched'])}." if facts["searched"] is not None else
+              "It searches now, which takes about 40 minutes.")
     if not facts["strategies"]:
-        return WAITING, "No strategy found yet. A search takes about 40 minutes. " + looked
+        return WAITING, "No strategy found yet. " + looked
     return ON, f"{many(facts['strategies'], 'strategy', 'strategies')} from {many(facts['traders'], 'wallet')}. {looked}"
 
 

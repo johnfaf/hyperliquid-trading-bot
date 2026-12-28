@@ -252,6 +252,14 @@ def test_a_source_shows_what_its_ideas_became(client):
     assert (seen["ideas"], seen["trades"], seen["refused"]) == (3, 1, "Too little confidence")
 
 
+def test_the_first_wallet_search_is_not_called_the_last():
+    """The page said "last never" for as long as it ran."""
+    running("strategy_identifier")
+    assert row("Strategies of other wallets")["now"] == "No strategy found yet. It searches now, which takes about 40 minutes."
+    db.set_bot_state("last_wallet_search", NOW.timestamp() - 7_200)
+    assert row("Strategies of other wallets")["now"] == "No strategy found yet. It searches once a day, last 2 hours ago."
+
+
 def test_the_options_market_shows_which_way_it_leans():
     running("options_flow")
     feeds = DataSourceRegistry()
