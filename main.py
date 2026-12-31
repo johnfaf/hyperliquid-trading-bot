@@ -765,7 +765,7 @@ class HyperliquidResearchBot:
         """
         3-tier continuous loop:
           Tier 1 — Fast (60s):     position SL/TP, copy-trade scan
-          Tier 2 — Trading (5m):   regime, scoring, paper+live trading
+          Tier 2 — Trading (15m):  regime, scoring, paper+live trading
           Tier 3 — Discovery (24h): leaderboard scan, strategy ID
         """
         self.running = True
@@ -883,7 +883,7 @@ class HyperliquidResearchBot:
                 ):
                     self._start_discovery_async("scheduled_cycle")
 
-                # Tier 2: Trading (5 min)
+                # Tier 2: Trading (15 min)
                 if now - self._last_research >= config.TRADING_CYCLE_INTERVAL:
                     self._run_trading_cycle()
                     self._ensure_deferred_background_tasks_started()
