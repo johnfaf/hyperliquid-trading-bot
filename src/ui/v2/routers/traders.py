@@ -142,8 +142,8 @@ def _trader_payload(address):
             if held is None:
                 rows = conn.execute("""
                     SELECT coin, side, size, entry_price, leverage, timestamp FROM position_snapshots
-                    WHERE lower(trader_address) = ? ORDER BY timestamp DESC, id DESC LIMIT 60
-                """, (key,)).fetchall()
+                    WHERE trader_address IN (?, ?) ORDER BY timestamp DESC, id DESC LIMIT 60
+                """, (row["address"], key)).fetchall()
                 # The search writes the wallet, then what it holds.  Older rows are from an earlier search.
                 held = {r["coin"]: dict(r) for r in rows if (_seconds(r["timestamp"]) or 0) >= (checked or 0) - 60}
             trades = conn.execute(f"SELECT {COLUMNS} FROM paper_trades WHERE metadata LIKE ? ORDER BY id DESC LIMIT 500",
@@ -153,8 +153,8 @@ def _trader_payload(address):
             fall = test and test[0]
             fills = [dict(r) for r in conn.execute("""
                 SELECT coin, side, direction, original_price AS price, size, time_ms, closed_pnl, is_liquidation
-                FROM wallet_fills WHERE lower(wallet_address) = ? ORDER BY time_ms DESC LIMIT 30
-            """, (key,))]
+                FROM wallet_fills WHERE wallet_address IN (?, ?) ORDER BY time_ms DESC LIMIT 30
+            """, (row["address"], key))]
     except sqlite3.Error:
         log.warning("Not everything about wallet %s can be read", short(key), exc_info=True)
     done = [trade["pnl"] for trade in copies if trade["status"] == "closed" and trade["pnl"] is not None]

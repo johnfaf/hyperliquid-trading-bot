@@ -253,7 +253,8 @@ def test_probe_db_audit_auto_repairs_safe_paper_account_findings(monkeypatch):
 
     calls = {"audit": 0, "repair": 0}
 
-    def fake_audit(include_candle_cache=True, include_code_scan=False):
+    def fake_audit(quick):
+        assert quick
         calls["audit"] += 1
         if calls["audit"] == 1:
             return _Report([_Finding("paper_account_total_pnl")])

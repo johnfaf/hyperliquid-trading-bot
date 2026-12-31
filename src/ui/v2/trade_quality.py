@@ -35,7 +35,7 @@ def _venue_entries(path, now):
         with closing(open_readonly(path)) as ledger:
             decisions = ledger.execute("""
                 SELECT decision_id FROM decision_snapshots
-                WHERE julianday(created_at)>=julianday(?) AND julianday(created_at)<julianday(?) LIMIT ?
+                WHERE created_at>=? AND created_at<? LIMIT ?
             """, ((now-timedelta(hours=24)).isoformat(), now.isoformat(), MAX_CLOSES+1)).fetchall()
         if not decisions or len(decisions) > MAX_CLOSES:
             return None

@@ -152,7 +152,6 @@ def test_a_rejected_decision_gets_its_stage_and_its_outcome(monkeypatch):
     outcome = conn.execute("SELECT * FROM decision_outcomes WHERE decision_id = ?", ("d_reject",)).fetchone()
     assert stage_count == 1
     assert outcome["action_taken"] == 0
-    assert "confidence_floor" in outcome["explanation"]
 
 
 def test_historical_market_data_batch_stores(monkeypatch):

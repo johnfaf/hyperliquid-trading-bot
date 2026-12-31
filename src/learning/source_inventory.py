@@ -254,23 +254,22 @@ def _derive_hyperliquid_orderbook_health() -> Dict[str, Any]:
         )
 
 
-def _derive_timestamp_table_health(source_name: str, table: str, column: str) -> Dict[str, Any]:
+def _derive_timestamp_table_health(source_name: str, table: str) -> Dict[str, Any]:
     from src.data import database as db
 
     try:
+        # Bitcoin is always among the coins that are stored, and its newest row is found without reading them all.
         with db.get_connection(for_read=True) as conn:
-            row = conn.execute(
-                f"SELECT COUNT(*) AS c, MAX({column}) AS latest_ts FROM {table}"
-            ).fetchone()
-        count = int(row["c"] if hasattr(row, "keys") else row[0] or 0)
-        latest_ts = row["latest_ts"] if hasattr(row, "keys") else row[1]
-        if count <= 0 or latest_ts in (None, "", 0):
+            latest_ts = conn.execute(
+                f"SELECT MAX(timestamp_ms) AS latest_ts FROM {table} WHERE coin = 'BTC'"
+            ).fetchone()["latest_ts"]
+        if not latest_ts:
             return _snapshot_row(
                 source_name,
                 "DEGRADED",
                 freshness_seconds=None,
                 reason=f"{table} has no persisted rows",
-                metadata={"table": table, "row_count": count},
+                metadata={"table": table},
             )
         freshness = time.time() - (float(latest_ts) / 1000.0)
         return _snapshot_row(
@@ -278,7 +277,7 @@ def _derive_timestamp_table_health(source_name: str, table: str, column: str) ->
             "UP",
             freshness_seconds=freshness,
             reason=f"{table} contains persisted history",
-            metadata={"table": table, "row_count": count},
+            metadata={"table": table},
         )
     except Exception as exc:
         return _snapshot_row(
@@ -321,15 +320,7 @@ def _derive_decision_journal_health() -> Dict[str, Any]:
 
     try:
         with db.get_connection(for_read=True) as conn:
-            journal_row = conn.execute(
-                """
-                SELECT COUNT(*) AS c,
-                       MAX(COALESCE(updated_at, created_at)) AS latest_ts
-                FROM decision_snapshots
-                """
-            ).fetchone()
-        count = int(journal_row["c"] if hasattr(journal_row, "keys") else journal_row[0] or 0)
-        latest_raw = journal_row["latest_ts"] if hasattr(journal_row, "keys") else journal_row[1]
+            latest_raw = conn.execute("SELECT MAX(created_at) AS latest_ts FROM decision_snapshots").fetchone()["latest_ts"]
         freshness = None
         if latest_raw:
             try:
@@ -344,10 +335,7 @@ def _derive_decision_journal_health() -> Dict[str, Any]:
             "UP",
             freshness_seconds=0.0,
             reason="decision journal tables available",
-            metadata={
-                "decision_count": count,
-                "last_activity_age_seconds": freshness,
-            },
+            metadata={"last_decision_age_seconds": freshness},
         )
     except Exception as exc:
         return _snapshot_row(
@@ -424,10 +412,10 @@ def collect_source_health_snapshot_rows(registry=None) -> List[Dict[str, Any]]:
     rows_by_source["binance_candles"] = _derive_candle_cache_health("binance_candles")
     rows_by_source["hyperliquid_orderbook"] = _derive_hyperliquid_orderbook_health()
     rows_by_source["hyperliquid_funding"] = _derive_timestamp_table_health(
-        "hyperliquid_funding", "funding_history", "timestamp_ms"
+        "hyperliquid_funding", "funding_history"
     )
     rows_by_source["binance_open_interest"] = _derive_timestamp_table_health(
-        "binance_open_interest", "open_interest_history", "timestamp_ms"
+        "binance_open_interest", "open_interest_history"
     )
     rows_by_source["deribit_options"] = _alias_registry_row(
         "deribit_options", registry_snapshot, ["options_flow"]

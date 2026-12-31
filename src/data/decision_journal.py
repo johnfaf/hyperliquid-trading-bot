@@ -492,9 +492,8 @@ def record_decision_snapshot(
             "live_order_id",
             "features",
             "source_health",
-            "regime",
             "raw_signal",
-            "metadata",
+            "metadata",         # With the market as this idea saw it.
         ]
         values = {
             "decision_id": decision_id,
@@ -531,14 +530,13 @@ def record_decision_snapshot(
             "live_order_id": None,
             "features": _json(features),
             "source_health": _json(source_health or context.get("source_health") or {}),
-            "regime": _json(regime_data or context.get("regime_data") or {}),
             "raw_signal": _json(raw),
             "metadata": _json(enriched_metadata),
         }
         placeholders = ", ".join(["?"] * len(columns))
         # Keep what was observed at the first decision separate from later outcomes.
         observed = {"decision_id", "created_at", "signal_timestamp", "raw_confidence",
-                    "features", "raw_signal", "source_health", "regime", "entry_price"}
+                    "features", "raw_signal", "source_health", "entry_price"}
         update_columns = [c for c in columns if c not in observed]
         update_parts = []
         for column in update_columns:
@@ -837,157 +835,6 @@ def finalize_decision(
     return bool(event_ok or status_ok)
 
 
-def _brief_json_items(value: Any, limit: int = 5) -> list[str]:
-    data = _loads(value)
-    items: list[str] = []
-    for key, raw in data.items():
-        if len(items) >= limit:
-            break
-        if raw in (None, "", {}, []):
-            continue
-        try:
-            if isinstance(raw, float):
-                rendered = f"{raw:.4g}"
-            else:
-                rendered = str(raw)
-        except Exception:
-            rendered = "?"
-        items.append(f"{key}={rendered}")
-    return items
-
-
-def _source_health_items(value: Any, limit: int = 5) -> list[str]:
-    data = _loads(value)
-    if not data:
-        return []
-    items: list[str] = []
-
-    def walk(prefix: str, raw: Any) -> None:
-        if len(items) >= limit:
-            return
-        if isinstance(raw, dict):
-            status = str(raw.get("status") or raw.get("state") or "").strip()
-            if status:
-                if status.lower() not in {"up", "healthy", "ok"}:
-                    items.append(f"{prefix or raw.get('source', 'source')}={status}")
-                return
-            for key, child in raw.items():
-                walk(f"{prefix}.{key}" if prefix else str(key), child)
-            return
-        status = str(raw or "").strip()
-        if status and status.lower() not in {"up", "healthy", "ok"}:
-            items.append(f"{prefix}={status}")
-
-    walk("", data)
-    return items[:limit]
-
-
-def build_decision_explanation(
-    decision: Dict[str, Any],
-    *,
-    outcome: Optional[Dict[str, Any]] = None,
-    stage_summary: Optional[Dict[str, Any]] = None,
-) -> str:
-    """Create a compact human-readable explanation for training review."""
-    outcome = outcome or {}
-    stage_summary = stage_summary or {}
-    parts = []
-    source = decision.get("source") or "unknown"
-    source_key = decision.get("source_key") or source
-    side = decision.get("side") or "?"
-    coin = decision.get("coin") or "?"
-    confidence = _float(decision.get("calibrated_confidence"), None)
-    if confidence is None:
-        confidence = _float(decision.get("raw_confidence"), None)
-    confidence_text = f", confidence={confidence:.2f}" if confidence is not None else ""
-    parts.append(f"Opened candidate: {side} {coin} from {source_key}{confidence_text}.")
-
-    status_bits = []
-    for label, column in (
-        ("firewall", "firewall_decision"),
-        ("status", "final_status"),
-        ("reject", "rejection_reason"),
-    ):
-        val = decision.get(column)
-        if val not in (None, ""):
-            status_bits.append(f"{label}={val}")
-    if status_bits:
-        parts.append("Decision: " + ", ".join(status_bits) + ".")
-
-    risk_bits = []
-    for label, column in (
-        ("SL_ROE", "proposed_sl_roe"),
-        ("TP_ROE", "proposed_tp_roe"),
-        ("SL_price", "proposed_sl_price"),
-        ("TP_price", "proposed_tp_price"),
-        ("size_usd", "proposed_size_usd"),
-        ("lev", "proposed_leverage"),
-    ):
-        val = decision.get(column)
-        if val not in (None, ""):
-            risk_bits.append(f"{label}={val}")
-    if risk_bits:
-        parts.append("Risk: " + ", ".join(str(v) for v in risk_bits) + ".")
-
-    feature_bits = _brief_json_items(decision.get("features"), limit=4)
-    if feature_bits:
-        parts.append("Key features: " + ", ".join(feature_bits) + ".")
-
-    regime_bits = _brief_json_items(decision.get("regime"), limit=3)
-    if regime_bits:
-        parts.append("Regime: " + ", ".join(regime_bits) + ".")
-
-    unhealthy_sources = _source_health_items(decision.get("source_health"), limit=5)
-    if unhealthy_sources:
-        parts.append("Data health: " + ", ".join(unhealthy_sources) + ".")
-
-    if stage_summary:
-        last_stage = stage_summary.get("last_stage")
-        last_reason = stage_summary.get("last_reason")
-        if last_stage:
-            parts.append(f"Decision path ended at {last_stage}: {last_reason or 'no reason'}.")
-
-    if outcome:
-        pnl = outcome.get("outcome_pnl")
-        label = outcome.get("label_win")
-        exit_reason = outcome.get("exit_reason") or outcome.get("close_reason")
-        result = "win" if label == 1 else "loss" if label == 0 else "unlabelled"
-        outcome_bits = [result]
-        if pnl is not None:
-            outcome_bits.append(f"pnl={pnl}")
-        if exit_reason:
-            outcome_bits.append(f"exit={exit_reason}")
-        parts.append("Outcome: " + ", ".join(outcome_bits) + ".")
-
-    return " ".join(parts)
-
-
-def _fetch_stage_summary(conn: Any, decision_id: str) -> Dict[str, Any]:
-    try:
-        rows = conn.execute(
-            """
-            SELECT stage, status, reason, created_at
-            FROM decision_stage_events
-            WHERE decision_id = ?
-            ORDER BY created_at ASC
-            """,
-            (decision_id,),
-        ).fetchall()
-    except Exception:
-        return {}
-    if not rows:
-        return {}
-    stages = [dict(row) for row in rows]
-    last = stages[-1]
-    return {
-        "count": len(stages),
-        "stages": [row.get("stage") for row in stages],
-        "last_stage": last.get("stage"),
-        "last_status": last.get("status"),
-        "last_reason": last.get("reason"),
-    }
-
-
 _EXECUTED_STATUSES = {
     "paper_opened",
     "live_opened",
@@ -1187,7 +1034,6 @@ def record_decision_outcome(
     *,
     outcome: Optional[Dict[str, Any]] = None,
     forward_labels: Optional[Dict[str, Any]] = None,
-    explanation: Optional[str] = None,
 ) -> bool:
     """Upsert the one-row training outcome for a decision snapshot."""
     if not _enabled() or not decision_id:
@@ -1246,25 +1092,6 @@ def record_decision_outcome(
             return_pct = outcome.get("outcome_return_pct")
             if return_pct is None and pnl_float is not None and notional > 0:
                 return_pct = pnl_float / notional
-            decision_meta = _loads(decision.get("metadata"))
-            decision_meta.update(
-                {
-                    "raw_confidence": decision.get("raw_confidence"),
-                    "calibrated_confidence": decision.get("calibrated_confidence"),
-                    "firewall_decision": decision.get("firewall_decision"),
-                    "final_status": decision.get("final_status"),
-                    "proposed_size_usd": decision.get("proposed_size_usd"),
-                    "proposed_position_pct": decision.get("proposed_position_pct"),
-                    "proposed_leverage": decision.get("proposed_leverage"),
-                    "proposed_sl_roe": decision.get("proposed_sl_roe"),
-                    "proposed_tp_roe": decision.get("proposed_tp_roe"),
-                    "proposed_sl_price": decision.get("proposed_sl_price"),
-                    "proposed_tp_price": decision.get("proposed_tp_price"),
-                    "rejection_reason": decision.get("rejection_reason"),
-                    "source_health": _loads(decision.get("source_health")),
-                    "regime": _loads(decision.get("regime")),
-                }
-            )
             outcome_meta = dict(outcome.get("metadata") or {})
             if paper_dict.get("metadata"):
                 outcome_meta["paper_metadata"] = _loads(paper_dict.get("metadata"))
@@ -1284,18 +1111,6 @@ def record_decision_outcome(
             }
             if forward_extra:
                 outcome_meta["forward_label_metadata"] = forward_extra
-            stage_summary = _fetch_stage_summary(conn, decision_id)
-            payload = {
-                "outcome_pnl": pnl_float,
-                "label_win": label_win,
-                "exit_reason": outcome.get("exit_reason") or outcome_meta.get("close_reason"),
-                "close_reason": outcome.get("close_reason") or outcome_meta.get("close_reason"),
-            }
-            explanation_text = explanation or build_decision_explanation(
-                decision,
-                outcome=payload,
-                stage_summary=stage_summary,
-            )
             columns = [
                 "decision_id", "created_at", "updated_at", "coin", "side",
                 "source", "source_key", "strategy_type", "final_status",
@@ -1304,7 +1119,7 @@ def record_decision_outcome(
                 "max_favorable_r", "max_adverse_r", "forward_return_15m",
                 "forward_return_1h", "forward_return_4h", "forward_return_24h",
                 "would_have_won", "side_correct", "missed_profit_usd",
-                "features", "decision_metadata", "outcome_metadata", "explanation",
+                "features", "outcome_metadata",
             ]
             values = {
                 "decision_id": decision_id,
@@ -1321,7 +1136,7 @@ def record_decision_outcome(
                 "label_win": label_win,
                 "outcome_pnl": pnl_float,
                 "outcome_return_pct": _float(return_pct, None),
-                "exit_reason": payload["exit_reason"],
+                "exit_reason": outcome.get("exit_reason") or outcome_meta.get("close_reason"),
                 "hold_minutes": _float(outcome.get("hold_minutes"), None),
                 "max_favorable_r": _float(outcome.get("max_favorable_r"), None),
                 "max_adverse_r": _float(outcome.get("max_adverse_r"), None),
@@ -1333,9 +1148,7 @@ def record_decision_outcome(
                 "side_correct": forward.get("side_correct"),
                 "missed_profit_usd": _float(forward.get("missed_profit_usd"), None),
                 "features": _json(_loads(decision.get("features"))),
-                "decision_metadata": _json({**decision_meta, "stage_summary": stage_summary}),
                 "outcome_metadata": _json(outcome_meta),
-                "explanation": explanation_text,
             }
             placeholders = ", ".join(["?"] * len(columns))
             update_sql = ", ".join(

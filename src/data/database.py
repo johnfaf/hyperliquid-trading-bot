@@ -1820,7 +1820,7 @@ def backup_to_json(filepath: str = None):
 
         # Golden wallets + fills (the most expensive data to regenerate)
         try:
-            with get_connection() as conn:
+            with get_connection(for_read=True) as conn:     # Otherwise nobody else could write meanwhile.
                 if table_exists("golden_wallets"):
                     columns = [
                         "address",
@@ -1862,12 +1862,12 @@ def backup_to_json(filepath: str = None):
                         getattr(config, "HL_BOT_BACKUP_MAX_WALLET_FILLS", 5000) or 0
                     )
                     if max_fills > 0:
+                        # Not as a join: SQLite would go through the fills of every wallet to find those of a few.
                         rows = conn.execute("""
                             SELECT * FROM (
-                                SELECT wf.* FROM wallet_fills wf
-                                JOIN golden_wallets gw ON wf.wallet_address = gw.address
-                                WHERE gw.is_golden = 1
-                                ORDER BY wf.time_ms DESC
+                                SELECT * FROM wallet_fills
+                                WHERE wallet_address IN (SELECT address FROM golden_wallets WHERE is_golden = 1)
+                                ORDER BY time_ms DESC
                                 LIMIT ?
                             ) recent_fills
                             ORDER BY time_ms

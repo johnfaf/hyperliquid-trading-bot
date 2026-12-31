@@ -93,6 +93,8 @@ POSTGRES_APP_NAME = os.environ.get("POSTGRES_APP_NAME", "hyperliquid-bot").strip
 
 # Runtime DB audit/readiness guardrails. The audit is read-only; readiness
 # blocks when findings at or above READINESS_DB_AUDIT_BLOCK_SEVERITY are found.
+# The running bot leaves out every part that reads whole large tables. Those run
+# at the start, with ``--db-audit`` and in the server update's check of its copy.
 READINESS_DB_AUDIT_ENABLED = os.environ.get(
     "READINESS_DB_AUDIT_ENABLED", "true"
 ).lower() in ("true", "1", "yes")
@@ -129,15 +131,8 @@ DB_AUDIT_DUALWRITE_MAX_FAILURES = int(
 DB_SAFE_AUTO_REPAIR_ON_BOOT = os.environ.get(
     "DB_SAFE_AUTO_REPAIR_ON_BOOT", "true"
 ).lower() in ("true", "1", "yes")
-# ★ MITIGATION (May 2026): on a large /data/bot.db the boot-time
-# ``run_startup_safe_repair`` call can take 10+ minutes scanning
-# bloated tables (strategies, strategy_scores, paper_trades,
-# pending_decisions, source_health).  Safe-repair is purely cleanup
-# (idempotent, bounded per-call), so running it on a daemon thread
-# lets boot proceed immediately and the repair completes whenever
-# the DB is available.  Default ON (non-blocking).  Set to false to
-# restore the legacy blocking behaviour, or use
-# DB_SAFE_AUTO_REPAIR_ON_BOOT=false to skip safe-repair entirely.
+# Runs the clean-up of the start beside the start instead of before it.
+# DB_SAFE_AUTO_REPAIR_ON_BOOT=false skips it.
 BOOT_SAFE_REPAIR_BACKGROUND = os.environ.get(
     "BOOT_SAFE_REPAIR_BACKGROUND", "true"
 ).lower() in ("true", "1", "yes")
@@ -150,28 +145,12 @@ DB_REPAIR_STARTUP_STRATEGY_PRUNE_LIMIT = int(
 BOOT_DB_AUDIT_INCLUDE_CANDLE_CACHE = os.environ.get(
     "BOOT_DB_AUDIT_INCLUDE_CANDLE_CACHE", "false"
 ).lower() in ("true", "1", "yes")
-# ★ MITIGATION (May 2026): when the runtime SQLite DB at /data/bot.db grows
-# past a few thousand strategies + traders, the startup ``run_db_audit``
-# call in ``main.py`` can hang for 10+ minutes on the PRAGMA
-# integrity_check pass + the per-table scans, preventing the bot from
-# ever reaching its trading cycles.  Observed in production on
-# 2026-05-25 after a heavy discovery cycle saved 1817 strategies.  The
-# audit is informational (it only logs findings, never blocks the bot)
-# so skipping it on boot is safe; the bot still runs the same audit on
-# demand via the CLI / readiness endpoints.  Default OFF (audit runs)
-# to preserve current behaviour; set ``BOOT_DB_AUDIT_SKIP=true`` to
-# bypass when the DB is large enough to cause the hang.
+# Skips the audit at the start. It reads the whole file (13 minutes for the 25 GB
+# of the server) and only logs what it finds.
 BOOT_DB_AUDIT_SKIP = os.environ.get(
     "BOOT_DB_AUDIT_SKIP", "false"
 ).lower() in ("true", "1", "yes")
-# ★ MITIGATION (May 2026): on large /data/bot.db the boot DB audit
-# can take 10+ minutes (PRAGMA integrity_check + per-table scans).
-# Since the audit is purely informational (it never blocks trades or
-# mutates state, just logs findings), running it on a daemon thread
-# lets boot proceed immediately and the audit reports its findings
-# when it eventually finishes.  Default ON (non-blocking) -- set to
-# false to restore the legacy blocking behaviour, or use
-# BOOT_DB_AUDIT_SKIP=true to skip it entirely.
+# Runs that audit beside the start instead of before it.
 BOOT_DB_AUDIT_BACKGROUND = os.environ.get(
     "BOOT_DB_AUDIT_BACKGROUND", "true"
 ).lower() in ("true", "1", "yes")

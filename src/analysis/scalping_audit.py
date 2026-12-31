@@ -77,7 +77,7 @@ def _candidate_funnel(db, window):
                p.opened_at AS linked_opened_at
         FROM decision_snapshots s LEFT JOIN paper_trades p ON p.id=s.paper_trade_id AND p.coin=s.coin
         WHERE s.coin='BTC' AND (s.strategy_type='scalping' OR s.source_key='strategy:scalping')
-          AND julianday(s.created_at)>=julianday(?) AND julianday(s.created_at)<julianday(?)
+          AND s.created_at>=? AND s.created_at<?
         ORDER BY s.created_at,s.decision_id LIMIT ?
     """, (*window, MAX_ROWS+1)).fetchall()
     if len(rows) > MAX_ROWS:
