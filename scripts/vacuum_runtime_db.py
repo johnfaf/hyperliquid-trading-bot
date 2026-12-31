@@ -4,8 +4,8 @@ SQLite keeps the room of deleted rows inside the file and fills it again later. 
 for example by ``src/data/housekeeping.py`` on a database that had grown for months, this makes the file small.
 
 It writes a second copy of the data beside the database for a moment, so it needs up to twice the size of what is left
-on that disk, and refuses to start without it.  Nothing else can write until it is done, which takes seconds to a few
-minutes.  Best run it while the bot is stopped; while it runs, the bot may report "database is locked" for a while.
+on that disk, and refuses to start without it.  Nothing else can write until it is done, which can take some minutes, so
+stop the bot first: docs/paper-vps-storage.md has the command for the server.
 
     python -m scripts.vacuum_runtime_db --dry-run    # How much it would give back
     python -m scripts.vacuum_runtime_db

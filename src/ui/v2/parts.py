@@ -222,7 +222,7 @@ def _database(bot, facts):
     size, spare = page * pages / 1e9, page * empty / 1e9
     text = f"The file has {size:,.1f} GB."
     if spare > 1 and spare > size / 2:
-        return LIMITED, f"{text} {spare:,.1f} GB of it are empty: python -m scripts.vacuum_runtime_db gives them back."
+        return LIMITED, f"{text} {spare:,.1f} GB of it are empty. docs/paper-vps-storage.md says how to give them back."
     failed = decision_journal.write_failures()
     if failed:
         return LIMITED, f"{text} {many(failed, 'entry', 'entries')} about ideas could not be stored since the start. The log says why."
