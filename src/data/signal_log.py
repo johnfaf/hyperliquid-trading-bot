@@ -318,7 +318,17 @@ def status_line() -> str:
         return "off (SIGNAL_LOG_ENABLED=false)"
     if not log.path.exists():
         return "NOT RECORDING: no signal log yet"
-    state = summary(log.path)
-    counts = ", ".join(f"{s['source']} {s['last_day']}" for s in state["sources"] if s["last_day"]) or "none"
+    with closing(sqlite3.connect(log.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        # Every round asks for this line and the table grows for ever, so only the index is read: name after name.
+        recent = db.execute("""
+            WITH RECURSIVE known(source) AS (
+                SELECT MIN(source) FROM signals
+                UNION ALL SELECT (SELECT MIN(source) FROM signals WHERE source > known.source) FROM known WHERE source IS NOT NULL)
+            SELECT source, (SELECT COUNT(*) FROM signals WHERE source = known.source
+                            AND observed_ms >= (SELECT MAX(last_ms) FROM recording_days) - 86400000) AS last_day
+            FROM known WHERE last_day > 0
+        """).fetchall()
+        days = db.execute("SELECT COUNT(DISTINCT day) FROM recording_days").fetchone()[0]
+    counts = ", ".join(f"{source} {last_day}" for source, last_day in recent) or "none"
     trouble = f"; {log.failures} FAILED WRITES since start" if log.failures else ""
-    return f"last 24h: {counts}; {state['days']} day(s) recorded, {state['bytes'] / 1e6:.1f} MB{trouble}"
+    return f"last 24h: {counts}; {days} day(s) recorded, {log.path.stat().st_size / 1e6:.1f} MB{trouble}"

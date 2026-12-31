@@ -46,12 +46,13 @@ def public_readiness(*, live: bool = False) -> tuple[dict, int]:
     ready = bool(snapshot["live_ready"] if live else snapshot["ready"])
     return {"ready": ready, "live_ready": bool(snapshot["live_ready"]),
             "status": "ready" if ready else "not_ready"}, 200 if ready else 503
+
+
 _DB_AUDIT_SAFE_REPAIR_CHECKS = {
     "paper_account_singleton",
     "paper_account_trade_count",
     "paper_account_winning_trades",
     "paper_account_total_pnl",
-    "stale_pending_decisions",
     "source_health_history",
 }
 
@@ -130,7 +131,7 @@ def _probe_db_audit(ttl_s: Optional[int] = None) -> tuple[bool, Dict[str, Any], 
         try:
             from src.data.db_audit import run_db_audit
 
-            report = run_db_audit(include_candle_cache=True, include_code_scan=False)
+            report = run_db_audit(quick=True)
             payload = report.to_dict(block_severity=block_severity)
             blockers = [finding.to_dict() for finding in report.findings_at_or_above(block_severity)]
 
@@ -143,7 +144,7 @@ def _probe_db_audit(ttl_s: Optional[int] = None) -> tuple[bool, Dict[str, Any], 
                     from src.data.db_audit import run_startup_safe_repair
 
                     actions = run_startup_safe_repair()
-                    report = run_db_audit(include_candle_cache=True, include_code_scan=False)
+                    report = run_db_audit(quick=True)
                     payload = report.to_dict(block_severity=block_severity)
                     payload["auto_repair_actions"] = [action.to_dict() for action in actions]
                     blockers = [

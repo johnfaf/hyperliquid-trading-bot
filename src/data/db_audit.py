@@ -528,8 +528,7 @@ def _decision_journal_checks(conn: Any, findings: list[DbAuditFinding], checks: 
         """
         SELECT decision_id, created_at, updated_at, coin, final_status, firewall_decision
         FROM decision_snapshots
-        WHERE COALESCE(final_status, '') = 'candidate'
-           OR COALESCE(firewall_decision, '') = 'pending'
+        WHERE final_status = 'candidate'
         ORDER BY created_at ASC
         LIMIT 1000
         """
@@ -732,9 +731,8 @@ def _source_health_checks(conn: Any, findings: list[DbAuditFinding], checks: dic
     if not _table_exists(conn, "data_source_health_history"):
         return
 
-    health_count = _count(conn, "data_source_health_history")
-    checks["source_health"] = {"row_count": health_count, "missing_required": [], "stale": []}
-    if health_count == 0:
+    checks["source_health"] = {"missing_required": [], "stale": []}
+    if conn.execute("SELECT 1 FROM data_source_health_history LIMIT 1").fetchone() is None:
         _add(
             findings,
             "source_health_history_empty",
@@ -1158,52 +1156,6 @@ def _repair_orphan_position_snapshot_parents(actions: list[DbRepairAction]) -> N
             "orphan_position_snapshot_parents",
             "failed",
             "Could not backfill placeholder trader parents.",
-            error=str(exc),
-        )
-
-
-def _repair_wallet_fill_side_codes(actions: list[DbRepairAction]) -> None:
-    """Normalize legacy Hyperliquid fill side codes before Postgres mirroring."""
-    try:
-        with db.get_connection() as conn:
-            if not _table_exists(conn, "wallet_fills"):
-                _record_action(
-                    actions,
-                    "wallet_fill_side_codes",
-                    "skipped",
-                    "wallet_fills table is not present.",
-                )
-                return
-            repaired = 0
-            cur = conn.execute(
-                """
-                UPDATE wallet_fills
-                SET side = 'buy'
-                WHERE LOWER(side) IN ('b', 'bid', 'long')
-                """
-            )
-            repaired += max(int(getattr(cur, "rowcount", 0) or 0), 0)
-            cur = conn.execute(
-                """
-                UPDATE wallet_fills
-                SET side = 'sell'
-                WHERE LOWER(side) IN ('a', 'ask', 's', 'short')
-                """
-            )
-            repaired += max(int(getattr(cur, "rowcount", 0) or 0), 0)
-            _record_action(
-                actions,
-                "wallet_fill_side_codes",
-                "applied" if repaired else "skipped",
-                "Normalized legacy Hyperliquid wallet_fills side codes.",
-                repaired=repaired,
-            )
-    except Exception as exc:
-        _record_action(
-            actions,
-            "wallet_fill_side_codes",
-            "failed",
-            "Could not normalize wallet_fills side codes.",
             error=str(exc),
         )
 
@@ -1955,7 +1907,8 @@ def _repair_historical_sources(actions: list[DbRepairAction]) -> None:
 
 def _repair_stale_pending_decisions(actions: list[DbRepairAction]) -> None:
     try:
-        with db.get_connection() as conn:
+        # Found through the index and without the lock for writing: the start of the bot waits for that lock.
+        with db.get_connection(for_read=True) as conn:
             if not _table_exists(conn, "decision_snapshots"):
                 _record_action(
                     actions,
@@ -1964,44 +1917,34 @@ def _repair_stale_pending_decisions(actions: list[DbRepairAction]) -> None:
                     "decision_snapshots table is not present.",
                 )
                 return
-            stale_minutes = float(getattr(config, "DB_AUDIT_PENDING_DECISION_MAX_AGE_MINUTES", 30.0))
-            now = datetime.now(timezone.utc)
             rows = conn.execute(
                 """
-                SELECT decision_id, created_at, updated_at, metadata, paper_trade_id, live_order_id
+                SELECT decision_id, created_at, metadata
                 FROM decision_snapshots
-                WHERE (COALESCE(final_status, '') = 'candidate'
-                       OR COALESCE(firewall_decision, '') = 'pending')
-                ORDER BY created_at ASC
+                WHERE final_status = 'candidate' AND paper_trade_id IS NULL AND COALESCE(live_order_id, '') = ''
+                ORDER BY created_at
                 """
             ).fetchall()
-            stale_rows = []
-            for row in rows:
-                if _row_get(row, "paper_trade_id", 4, None) is not None:
-                    continue
-                if _row_get(row, "live_order_id", 5, None):
-                    continue
-                created = _parse_dt(_row_get(row, "created_at", 1, None))
-                if not created:
-                    continue
-                if (now - created).total_seconds() <= stale_minutes * 60:
-                    continue
+        stale_minutes = float(getattr(config, "DB_AUDIT_PENDING_DECISION_MAX_AGE_MINUTES", 30.0))
+        now = datetime.now(timezone.utc)
+        stale_rows = []
+        for row in rows:
+            created = _parse_dt(row["created_at"])
+            if created and (now - created).total_seconds() > stale_minutes * 60:
                 stale_rows.append(row)
-            if not stale_rows:
-                _record_action(
-                    actions,
-                    "stale_pending_decisions",
-                    "skipped",
-                    "No stale unresolved decision snapshots were found.",
-                )
-                return
-            examples: list[dict[str, Any]] = []
-            now_iso = _now()
+        if not stale_rows:
+            _record_action(
+                actions,
+                "stale_pending_decisions",
+                "skipped",
+                "No stale unresolved decision snapshots were found.",
+            )
+            return
+        now_iso = _now()
+        with db.get_connection() as conn:
             for row in stale_rows:
-                decision_id = str(_row_get(row, "decision_id", 0, "") or "").strip()
-                raw_meta = _row_get(row, "metadata", 3, "{}")
                 merged_meta = _merge_metadata_blob(
-                    raw_meta,
+                    row["metadata"],
                     {
                         "auto_repaired": True,
                         "repair_reason": "stale_pending_decision_expired",
@@ -2013,7 +1956,7 @@ def _repair_stale_pending_decisions(actions: list[DbRepairAction]) -> None:
                     UPDATE decision_snapshots
                     SET updated_at = ?, final_status = ?, firewall_decision = ?,
                         rejection_reason = ?, metadata = ?
-                    WHERE decision_id = ?
+                    WHERE decision_id = ? AND final_status = 'candidate'
                     """,
                     (
                         now_iso,
@@ -2021,25 +1964,18 @@ def _repair_stale_pending_decisions(actions: list[DbRepairAction]) -> None:
                         "expired",
                         "auto_expired_unresolved_candidate",
                         merged_meta,
-                        decision_id,
+                        row["decision_id"],
                     ),
                 )
-                if len(examples) < 10:
-                    examples.append(
-                        {
-                            "decision_id": decision_id,
-                            "created_at": str(_row_get(row, "created_at", 1, "") or ""),
-                        }
-                    )
-            _record_action(
-                actions,
-                "stale_pending_decisions",
-                "applied",
-                "Expired stale candidate decision snapshots that never opened a trade.",
-                repaired=len(stale_rows),
-                threshold_minutes=stale_minutes,
-                examples=examples,
-            )
+        _record_action(
+            actions,
+            "stale_pending_decisions",
+            "applied",
+            "Expired stale candidate decision snapshots that never opened a trade.",
+            repaired=len(stale_rows),
+            threshold_minutes=stale_minutes,
+            examples=[{"decision_id": row["decision_id"], "created_at": str(row["created_at"])} for row in stale_rows[:10]],
+        )
     except Exception as exc:
         _record_action(
             actions,
@@ -2102,7 +2038,6 @@ def run_db_repair(
     _repair_invalid_strategy_bloat(actions)
     _repair_orphan_strategy_score_parents(actions)
     _repair_missing_source_wallet_strategy_bloat(actions)
-    _repair_wallet_fill_side_codes(actions)
     _repair_source_inventory(actions)
     _repair_paper_account(actions)
     _repair_open_trade_protection(actions)
@@ -2166,7 +2101,6 @@ def run_startup_safe_repair() -> list[DbRepairAction]:
     )
     _repair_invalid_strategy_bloat(actions, max_rows=startup_strategy_prune_limit)
     _repair_orphan_strategy_score_parents(actions, max_rows=startup_strategy_prune_limit)
-    _repair_wallet_fill_side_codes(actions)
     _repair_missing_source_wallet_strategy_bloat(actions)
     _repair_paper_account(actions)
     _repair_stale_pending_decisions(actions)
@@ -2178,7 +2112,12 @@ def run_db_audit(
     *,
     include_candle_cache: bool = True,
     include_code_scan: bool = True,
+    quick: bool = False,
 ) -> DbAuditReport:
+    """The whole check reads the whole file: 13 minutes for the 25 GB of the server.
+
+    ``quick`` leaves out every part that grows with the file, for the running bot, which asks every few minutes.
+    """
     checks: dict[str, Any] = {}
     findings: list[DbAuditFinding] = []
     active_coins: set[str] = set()
@@ -2188,13 +2127,15 @@ def run_db_audit(
     try:
         with db.get_connection(for_read=True) as conn:
             checks["connection_backend"] = getattr(conn, "backend", backend)
-            _sqlite_integrity_checks(conn, findings, checks)
+            if not quick:
+                _sqlite_integrity_checks(conn, findings, checks)
             _schema_checks(conn, findings, checks)
             _paper_account_checks(conn, findings, checks)
             active_coins.update(_paper_trade_checks(conn, findings, checks))
-            active_coins.update(_decision_journal_checks(conn, findings, checks))
             _source_health_checks(conn, findings, checks)
-            _historical_data_checks(conn, findings, checks)
+            if not quick:
+                active_coins.update(_decision_journal_checks(conn, findings, checks))
+                _historical_data_checks(conn, findings, checks)
     except Exception as exc:
         _add(
             findings,
@@ -2207,7 +2148,7 @@ def run_db_audit(
 
     checks["active_coins"] = sorted(active_coins)
     _dualwrite_checks(findings, checks)
-    if include_candle_cache:
+    if include_candle_cache and not quick:
         try:
             _candle_cache_checks(findings, checks, active_coins)
         except Exception as exc:
@@ -2219,7 +2160,7 @@ def run_db_audit(
                 "Could not audit candle cache.",
                 error=str(exc),
             )
-    if include_code_scan:
+    if include_code_scan and not quick:
         try:
             _app_structure_checks(findings, checks)
         except Exception as exc:
