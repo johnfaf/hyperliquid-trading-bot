@@ -38,16 +38,24 @@ something reads the whole database, such as the check after a start, SQLite
 cannot empty its log. Then the deletions wait as soon as the log has 64 MB.
 
 SQLite keeps the room of deleted rows inside the file. The Status page of the
-dashboard says when most of the file is empty. To make it small once:
+dashboard says when most of the file is empty. This says how much, and changes
+nothing:
 
 ```bash
-docker exec hyperliquid-bot python -m scripts.vacuum_runtime_db --dry-run
-docker exec hyperliquid-bot python -m scripts.vacuum_runtime_db
+sudo docker exec hyperliquid-bot python -m scripts.vacuum_runtime_db --dry-run
+```
+
+This makes the file small. The paper bot is off for that time, which can take
+some minutes. Its trades stay open, and at its next start it closes those that
+reached a stop or a target meanwhile:
+
+```bash
+sudo docker stop -t 120 hyperliquid-bot && sudo docker run --rm --user bot --network none --volumes-from hyperliquid-bot hyperliquid-bot:vps python -m scripts.vacuum_runtime_db --db-path /data/bot.db; sudo docker start hyperliquid-bot
 ```
 
 It needs free room for two copies of what is left, and refuses to start without
-it. Nothing can write while it runs, so for that time the bot may report
-"database is locked".
+it. Do not run it beside the running bot: nothing else can write until it is
+done, so the bot's own work fails, for example the daily search for wallets.
 
 ## Off-host restore drill
 
