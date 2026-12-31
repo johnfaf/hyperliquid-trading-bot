@@ -47,10 +47,11 @@ sudo docker exec hyperliquid-bot python -m scripts.vacuum_runtime_db --dry-run
 
 This makes the file small. The paper bot is off for that time, which can take
 some minutes. Its trades stay open, and at its next start it closes those that
-reached a stop or a target meanwhile:
+reached a stop or a target meanwhile. `trap true HUP` lets the command go on
+when the connection breaks; without it the bot would stay off then:
 
 ```bash
-sudo docker stop -t 120 hyperliquid-bot && sudo docker run --rm --user bot --network none --volumes-from hyperliquid-bot hyperliquid-bot:vps python -m scripts.vacuum_runtime_db --db-path /data/bot.db; sudo docker start hyperliquid-bot
+trap true HUP; sudo docker stop -t 120 hyperliquid-bot && sudo docker run --rm --user bot --network none --volumes-from hyperliquid-bot hyperliquid-bot:vps python -m scripts.vacuum_runtime_db --db-path /data/bot.db; sudo docker start hyperliquid-bot
 ```
 
 It needs free room for two copies of what is left, and refuses to start without
