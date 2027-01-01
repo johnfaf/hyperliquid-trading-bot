@@ -415,16 +415,16 @@ def run_fast_cycle(container, cycle_count: int) -> bool:
                     container.live_trader.snapshot_balance()
                     _set_snapshot_backoff_state(container, next_try=0.0, failures=0)
                 except Exception as exc:
-                    failures = prior_failures + 1
-                    backoff = min(300.0, float(2 ** min(failures, 8)))
+                    in_a_row = prior_failures + 1
+                    backoff = min(300.0, float(2 ** min(in_a_row, 8)))
                     _set_snapshot_backoff_state(
                         container,
                         next_try=now_ts + backoff,
-                        failures=failures,
+                        failures=in_a_row,
                     )
                     logger.warning(
                         "[fast] snapshot_balance error (failure #%d): %s; backing off %.0fs",
-                        failures,
+                        in_a_row,
                         exc,
                         backoff,
                     )
