@@ -46,6 +46,12 @@ It starts with the bot at `http://127.0.0.1:8080`. `DASHBOARD_AUTH_TOKEN` is wha
 | Audit | Every single decision, step by step |
 | Settings | What is switched on |
 
+## Email Alarm
+
+The bot cannot tell you that its own server is down. A free account at [Healthchecks.io](https://healthchecks.io) can: you get an email when nothing was heard from the bot for an hour, and when it hangs or its index dip buyer cannot do its job.
+
+- [How to set it up, and **what to do when you get one**](docs/email-alarm.md)
+
 ## Crash Buyer
 
 It passes the [strategy check](docs/strategy-check.md): it buys market-wide crashes and sells a day later. It trades on paper, or with play money on Hyperliquid's test network, and runs alone in a small container. [Real money](docs/crash-buyer.md#real-money) is locked until those two have shown enough.
@@ -161,6 +167,7 @@ python main.py --core-only        # Minimal profile (no optional scanners)
 python main.py --report           # Generate a report and exit
 python main.py --status           # Print current status
 python main.py --reset-paper      # Delete the paper trades and start again with $10,000, or with --reset-balance 2000
+python -m scripts.email_alarm     # Get an email when the bot stops. See docs/email-alarm.md
 
 # Backtester
 python -m src.backtest.backtester --all-golden                  # Backtest the wallets whose copies would have paid

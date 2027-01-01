@@ -2,7 +2,6 @@
 from datetime import datetime, timezone
 import json
 import logging
-from pathlib import Path
 import sqlite3
 
 import config
@@ -12,7 +11,6 @@ from src.ui.v2.parts import many
 
 log = logging.getLogger(__name__)
 
-FOLDER = Path("/crash-status")   # Where deploy/dashboard mounts what those containers write
 KINDS = {"paper": ("Paper money", "Real prices, made-up money"),
          "test": ("Test orders", "Real orders with play money, on Hyperliquid's test network. Prices there are not real, so only the orders matter"),
          "real": ("Real money", "Real orders with your money")}
@@ -65,7 +63,7 @@ def snapshot() -> dict:
     sources = [("paper", "Inside this bot", lambda: crash_report.about(path_for(), int(now.timestamp() * 1000), crash_lock.missing(path_for())))
                ] if config.CRASH_BUYER_ENABLED and path_for().exists() else []
     for kind in KINDS:
-        file = FOLDER / f"{kind}.json"
+        file = crash_report.FOLDER / f"{kind}.json"
         if file.exists():
             sources.append((kind, "In its own container", lambda file=file: crash_report.read(file, int(now.timestamp() * 1000))))
     for kind, where, read in sources:

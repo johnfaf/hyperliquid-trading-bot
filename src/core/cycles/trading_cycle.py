@@ -203,12 +203,13 @@ def _execute_signal_live(container, trade_signal, source_label: str, bypass_fire
 # Main trading cycle
 # ---------------------------------------------------------------------------
 
-def run_trading_cycle(container, cycle_count: int) -> None:
+def run_trading_cycle(container, cycle_count: int) -> bool:
+    """Returns whether it came to its end."""
     with decision_coverage.track_cycle(cycle_count):
-        _run_trading_cycle(container, cycle_count)
+        return _run_trading_cycle(container, cycle_count)
 
 
-def _run_trading_cycle(container, cycle_count: int) -> None:
+def _run_trading_cycle(container, cycle_count: int) -> bool:
     """
     Execute one trading cycle using the subsystems in *container*.
     """
@@ -452,10 +453,12 @@ def _run_trading_cycle(container, cycle_count: int) -> None:
             publish_event("cycle", cycle=cycle_count)
         except Exception:
             pass
+        return True
 
     except Exception as exc:
         decision_coverage.mark_failed()
         logger.error("Error in cycle #%d: %s", cycle_count, exc, exc_info=True)
+        return False
 
 
 # ---------------------------------------------------------------------------

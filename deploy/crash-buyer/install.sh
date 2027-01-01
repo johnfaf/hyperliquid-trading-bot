@@ -31,6 +31,7 @@ main() {
     local version=main name=hyperliquid-crash-buyer flag="" money="on paper money" account=bot.crash_buyer.sqlite3
     local paper=/var/lib/hyperliquid-crash-buyer test=/var/lib/hyperliquid-crash-buyer-test real=/var/lib/hyperliquid-crash-buyer-real
     local shown=/var/lib/hyperliquid-crash-status   # Read by the main bot's dashboard.  Holds results, never a key
+    local bot=/srv/hyperliquid-bot/paper            # The main bot has an alarm too
     local guide=https://github.com/johnfaf/hyperliquid-trading-bot/blob/main/docs/crash-buyer.md
     local state work commit image started looked argument box alarm other shared locked=""
     for argument in "$@"; do
@@ -125,12 +126,12 @@ main() {
             while { : </dev/tty; } 2>/dev/null; do   # Only when somebody is there to answer
                 [[ -e "$alarm" ]] || docker exec -it "$name" python -m scripts.crash_buyer alarm $flag </dev/tty || break
                 shared=""
-                for other in "$paper"/*.alarm "$test"/*.alarm "$real"/*.alarm; do
+                for other in "$paper"/*.alarm "$test"/*.alarm "$real"/*.alarm "$bot"/*.alarm; do
                     [[ "$other" == "$alarm" ]] || ! cmp -s "$alarm" "$other" || shared=yes
                 done
                 [[ -n "$shared" ]] || break
                 rm "$alarm"
-                printf '\nBut your other crash buyer has this address too, and each would hide that the other has stopped.\n'
+                printf '\nBut another of your alarms has this address too, and each would hide that the other has stopped.\n'
                 printf 'This one needs its own.\n\n'
             done
             [[ -e "$alarm" ]] || printf 'To set up the email alarm later:\n  sudo docker exec -it %s python -m scripts.crash_buyer alarm %s\n' "$name" "$flag"

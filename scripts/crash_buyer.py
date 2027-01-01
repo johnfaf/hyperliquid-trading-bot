@@ -42,8 +42,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config  # noqa: E402
-from src.trading import crash_alarm, crash_report  # noqa: E402
-from src.trading.crash_buyer import STOP_AT, CrashBuyer, path_for, status  # noqa: E402
+from src.core import email_alarm  # noqa: E402
+from src.trading import crash_report  # noqa: E402
+from src.trading.crash_buyer import ALARM_GUIDE, STOP_AT, CrashBuyer, alarm_for, path_for, status  # noqa: E402
 from src.trading.crash_lock import GUIDE, missing  # noqa: E402
 
 logger = logging.getLogger("crash_buyer")
@@ -115,7 +116,7 @@ def run(args) -> int:
     else:
         from src.trading.crash_orders import OrderBuyer
 
-        venue = exchange(args, saved_key(args), crash_alarm.file_for(account_file(args)))
+        venue = exchange(args, saved_key(args), email_alarm.file_for(account_file(args)))
         buyer = OrderBuyer(account_file(args), venue, balance)
     logger.info("Crash buyer started in %s mode. Account file: %s", buyer.money, buyer.path)
     shared, told = os.environ.get("CRASH_BUYER_STATUS_DIR"), 0.0
@@ -222,23 +223,7 @@ def alarm(args) -> int:
     path = account_file(args)
     if not path.exists():
         raise SystemExit(f"no account at {path}; the bot creates it when it runs")
-    print("Email alarm: Healthchecks.io sends you an email when this crash buyer stops. It is free.\n"
-          "Sign up at https://healthchecks.io with your email address, and open the link it sends you.\n"
-          "Then copy the address beside \"My First Check\". It starts with https://hc-ping.com/\n"
-          "If another crash buyer uses that one already, click Add Check and take the new one's.")
-    try:
-        while pasted := input("Paste the address, or press Enter to skip this: ").strip():
-            try:
-                crash_alarm.arm(path, pasted)
-            except crash_alarm.Unsent as exc:
-                print(f"That did not work: {exc}.")
-                continue
-            print("The alarm is set. You should get two emails: a test alarm, DOWN, about now, and UP within ten\n"
-                  "minutes, when the crash buyer reports that it is ready. If not, look in your spam folder.")
-            return 0
-    except EOFError:
-        print("\nThere is no terminal to answer in. With Docker, use: docker exec -it")
-    print("Nothing was changed.")
+    alarm_for(path).set_up()
     return 0
 
 
@@ -261,7 +246,7 @@ def _day(ms: int) -> str:
 def report(args) -> dict:
     path = account_file(args)
     lock = {"paper": lambda: missing(path), "test": lambda: None,
-            "real": lambda: missing(*practice(), crash_alarm.file_for(path))}[args.kind]()
+            "real": lambda: missing(*practice(), email_alarm.file_for(path))}[args.kind]()
     return crash_report.about(path, int(time.time() * 1000), lock)
 
 
@@ -283,8 +268,8 @@ def show(args) -> int:
         print(f"Bitcoin is {s['btc_dip']:+.2%} from its hourly average; buying starts at {s['btc_needs']:+.2%}")
     else:
         print("Not ready to buy: it has too little price history yet")
-    print({"on": "Email alarm: on", "off": f"Email alarm: off. How to set it up: {crash_alarm.GUIDE}",
-           "broken": f"Email alarm: NOT WORKING since {_day(s['alarm_ms'] or 0)} UTC. What to do: {crash_alarm.GUIDE}"}[s["alarm"]])
+    print({"on": "Email alarm: on", "off": f"Email alarm: off. How to set it up: {ALARM_GUIDE}",
+           "broken": f"Email alarm: NOT WORKING since {_day(s['alarm_ms'] or 0)} UTC. What to do: {ALARM_GUIDE}"}[s["alarm"]])
     print(f"{s['closed']} finished trades on {s['crash_days']} crash days, {s['open']} open")
     if s["orders"]:
         print("Orders: " + ", ".join(f"{s['orders'].get(state, 0)} {words}" for state, words in (

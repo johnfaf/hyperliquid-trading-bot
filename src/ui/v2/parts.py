@@ -10,6 +10,7 @@ import sqlite3
 import time
 
 import config
+from src.core import email_alarm
 from src.core.api_manager import get_manager
 from src.data import database as db, decision_journal, refusals, signal_log
 from src.trading.crash_buyer import path_for as crash_buyer_file
@@ -229,6 +230,16 @@ def _database(bot, facts):
     return ON, text
 
 
+def _alarm(bot, facts):
+    heard = email_alarm.heard(Path(config.DB_PATH))
+    if heard is None:
+        return OFF, "Nobody hears when the bot stops. docs/email-alarm.md says how to set it up."
+    silent = time.time() - heard / 1000
+    if silent * 1000 > email_alarm.SILENT_MS:
+        return BROKEN, f"The last signal got through {ago(silent)}. docs/email-alarm.md says what to do."
+    return ON, "You get an email when nothing is heard from the bot for an hour."
+
+
 HELPERS = (
     ("Prices", "Live prices of Hyperliquid, for every decision.", None, _prices),
     ("Requests to Hyperliquid", "The exchange refuses who asks for too much in a minute.", None, _requests),
@@ -244,6 +255,7 @@ HELPERS = (
     ("Loss limits", "Stop new paper trades after a bad day or a long fall.", None, _loss_limits),
     ("Idea recorder", "Writes down every idea, to test it on real prices later.", None, _recorder),
     ("Database", "Holds everything the bot knows. Old prices are deleted.", "bg-housekeeping", _database),
+    ("Email alarm", "Tells you when the bot stops or hangs, or when its index dip buyer cannot do its job.", "bg-alarm", _alarm),
 )
 
 

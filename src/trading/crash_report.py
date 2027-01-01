@@ -10,22 +10,27 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from src.trading import crash_alarm
+from src.core import email_alarm
 from src.trading.crash_buyer import overdue, status
 
-EVERY_S = 60.0           # How often the shared file is written
+FOLDER = Path("/crash-status")   # Where the main bot finds the shared files, see deploy/dashboard
+EVERY_S = 60.0           # How often they are written
 SILENT_MS = 180_000      # Without a price check for so long, it is not running
 MAX_TRADES = 200         # The file must stay small, however long the account runs
 
 
 def about(path: Path, now: int, lock: Optional[List[str]] = None) -> Dict[str, Any]:
-    """The account's results, whether its email alarm works, and ``lock``: what real money still waits for."""
+    """The account's results, whether its email alarm works, and ``lock``: what real money still waits for.
+
+    With ``alarm_mark`` the main bot can refuse the same address for its own alarm.
+    """
     s = status(path)
-    alarm = crash_alarm.file_for(path)
-    heard = int(alarm.stat().st_mtime * 1000) if alarm.exists() else None
+    heard = email_alarm.heard(path)
     running = is_running(s, now)
-    works = "off" if heard is None else "broken" if running and now - heard > SILENT_MS else "on"
-    return {**s, "running": running, "late": overdue(s, s["trades"], now), "alarm": works, "alarm_ms": heard, "lock": lock}
+    works = "off" if heard is None else "broken" if running and now - heard > email_alarm.SILENT_MS else "on"
+    mark = heard and email_alarm.mark(email_alarm.file_for(path).read_text())
+    return {**s, "running": running, "late": overdue(s, s["trades"], now), "alarm": works, "alarm_ms": heard,
+            "alarm_mark": mark, "lock": lock}
 
 
 def is_running(account: Dict[str, Any], now: int) -> bool:

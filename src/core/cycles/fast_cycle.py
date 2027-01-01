@@ -369,13 +369,15 @@ def _record_fast_cycle_failure(container, exc: Exception) -> None:
                 logger.error("[fast] activate_kill_switch failed during escalation: %s", ks_exc)
 
 
-def run_fast_cycle(container, cycle_count: int) -> None:
+def run_fast_cycle(container, cycle_count: int) -> bool:
     """
     Check SL/TP on open positions and scan for copy-trade signals.
 
     Bookkeeping and live exits are independent: if one step fails, the remaining
     exit steps still run.  The failure is then raised, so it counts towards the
     kill-switch threshold and no new trades are opened on a broken cycle.
+
+    Returns whether all of it worked.
     """
     failures = []
     signal_log.beat()
@@ -391,7 +393,7 @@ def run_fast_cycle(container, cycle_count: int) -> None:
     try:
         if check_file_kill_switch(container):
             logger.critical("[fast] Emergency stop requested by KILL_SWITCH file")
-            return
+            return False
 
         # Always run paper SL/TP monitoring — even when live trading is active,
         # paper positions still need stop-loss/take-profit/time-exit checks.
@@ -467,14 +469,16 @@ def run_fast_cycle(container, cycle_count: int) -> None:
 
         if check_file_kill_switch(container):
             logger.critical("[fast] Emergency stop requested after fast cycle work")
-            return
+            return False
 
         # Clean pass — reset the consecutive-failure counter.
         _record_fast_cycle_success(container)
+        return True
 
     except Exception as exc:
         logger.error("Error in fast cycle: %s", exc)
         _record_fast_cycle_failure(container, exc)
+        return False
 
 
 def _followed_wallet_signals(container) -> list:

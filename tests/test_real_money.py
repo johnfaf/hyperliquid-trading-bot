@@ -7,8 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import crash_buyer as command
+from src.core import email_alarm
 from src.signals.crash_dips import Rule
-from src.trading import crash_alarm, crash_lock, hyperliquid_account, real_money, testnet
+from src.trading import crash_lock, hyperliquid_account, real_money, testnet
 from src.trading.crash_buyer import CrashBuyer, status
 from src.trading.crash_orders import OrderBuyer, drill
 from src.trading.hyperliquid_account import Refused
@@ -297,7 +298,7 @@ def test_the_alarm_says_what_keeps_real_money_from_buying(running, exchange, pra
     def signal(url, data, timeout):
         signals.append((url.rsplit("/", 1)[1], " ".join(data.decode().split())))
         return SimpleNamespace(status_code=200, text="OK")
-    monkeypatch.setattr(crash_alarm.requests, "post", signal)
+    monkeypatch.setattr(email_alarm.requests, "post", signal)
     buyer.alarm.file.write_text("https://hc-ping.com/an-address")
     minutes(70)
     assert {event for event, _ in signals} == {"an-address", "start"}

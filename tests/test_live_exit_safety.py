@@ -738,7 +738,7 @@ def test_fast_cycle_runs_every_live_exit_step_despite_a_failure(monkeypatch, bro
     monkeypatch.setattr(fast_cycle, "is_live_trading_active", lambda container: True)
     monkeypatch.setattr(fast_cycle, "sync_shadow_book_to_live", step("reconcile", []))
 
-    fast_cycle.run_fast_cycle(container, cycle_count=5)
+    assert fast_cycle.run_fast_cycle(container, cycle_count=5) is (broken is None)
 
     assert ran[:5] == ["paper", "daily_pnl", "reconcile", "manage", "audit"]
     # A broken step still counts towards the kill switch and still stops new trades.

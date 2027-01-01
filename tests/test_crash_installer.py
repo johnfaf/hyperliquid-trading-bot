@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import crash_buyer as command
-from src.trading import crash_alarm, crash_lock
+from src.core import email_alarm
+from src.trading import crash_lock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "deploy/crash-buyer/install.sh"
@@ -54,10 +55,10 @@ class Server:
         return self.lib / NAMES[kind] / Path("bot.db").with_suffix(command.ACCOUNTS[kind])
 
     def alarm(self, kind: str) -> Path:
-        return crash_alarm.file_for(self.account(kind))
+        return email_alarm.file_for(self.account(kind) if kind in NAMES else self.folder / "srv/hyperliquid-bot/paper/bot.db")
 
     def write(self, file: Path, text="from before\n") -> None:
-        file.parent.mkdir(exist_ok=True)
+        file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
 
     def install(self, kind: str, typed=None, locked="", broken=""):
@@ -67,7 +68,9 @@ class Server:
             (self.folder / name).unlink(missing_ok=True)
             if text or name in ("sshd", "calls", "typed") and text is not None:
                 (self.folder / name).write_text(text)
-        script = SCRIPT.read_text().replace("/var/lib", str(self.lib)).replace("/dev/tty", str(self.folder / "typed"))
+        script = SCRIPT.read_text()
+        for place, here in (("/var/lib", self.lib), ("/srv", self.folder / "srv"), ("/dev/tty", self.folder / "typed")):
+            script = script.replace(place, str(here))
         ran = subprocess.run(["bash", "-c", script, "install.sh", *([] if kind == "paper" else [f"{kind}-orders"])],
                              capture_output=True, text=True, timeout=60, env={"PATH": f"{self.folder / 'bin'}:/usr/bin:/bin"})
         calls = (self.folder / "calls").read_text().splitlines()
@@ -160,8 +163,8 @@ def test_only_real_money_sees_the_other_accounts_and_it_cannot_change_them(serve
              ("CRASH_BUYER_TEST_FILE", f"/test/{server.account('test').name}")])
 
 
-@pytest.mark.parametrize("kind, other", list(permutations(NAMES, 2)))
-def test_two_crash_buyers_cannot_have_one_alarm(server, kind, other):
+@pytest.mark.parametrize("kind, other", [*permutations(NAMES, 2), ("real", "main bot")])
+def test_two_alarms_cannot_have_one_address(server, kind, other):
     server.write(server.alarm(other), "https://hc-ping.com/one\n")
     ran = server.install(kind, ["https://hc-ping.com/one", "https://hc-ping.com/two"])
     assert ran.code == 0 and sum(step.startswith("alarm") for step in ran.steps) == 2 and "This one needs its own." in ran.out
@@ -175,7 +178,8 @@ def test_the_alarm_can_wait(server, typed):
 
 
 def test_it_refuses_odd_arguments_and_leaves_other_containers_alone():
-    assert "hyperliquid-bot" not in SCRIPT.read_text()
+    assert re.findall(r".*hyperliquid-bot\b.*", SCRIPT.read_text()) == [
+        "    local bot=/srv/hyperliquid-bot/paper            # The main bot has an alarm too"]
     for odd in ("main;reboot", "real", "--real-orders", "a1a1a1a"):
         ran = subprocess.run(["bash", str(SCRIPT), odd], capture_output=True, text=True)
         assert ran.returncode == 1 and "Give test-orders, real-orders" in ran.stderr and ran.stdout == ""

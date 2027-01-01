@@ -16,8 +16,9 @@ from eth_account import Account
 from eth_account.messages import encode_typed_data
 
 from scripts import crash_buyer as command
+from src.core import email_alarm
 from src.signals.crash_dips import Rule
-from src.trading import crash_alarm, hyperliquid_account, testnet
+from src.trading import hyperliquid_account, testnet
 from src.trading.crash_buyer import CrashBuyer, path_for, status
 from src.trading.crash_orders import OrderBuyer, drill
 
@@ -697,7 +698,7 @@ def test_the_alarm_tells_when_the_test_network_or_the_key_fails(running, exchang
     def post(url, body):
         asked[body.get("type")] += 1
         return answer(url, body)
-    monkeypatch.setattr(crash_alarm.requests, "post", signal)
+    monkeypatch.setattr(email_alarm.requests, "post", signal)
     monkeypatch.setattr(hyperliquid_account, "post", post)
     buyer.alarm.file.write_text("https://hc-ping.com/an-address")
 

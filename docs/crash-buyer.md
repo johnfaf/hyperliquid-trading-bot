@@ -167,6 +167,7 @@ After that an email comes only when something is wrong. The reason stands at its
 | it could not sell in time | Nobody is bidding, or the order book is missing | It tries again every minute. Look at `sudo docker logs --tail 50 hyperliquid-crash-buyer` |
 | it has stopped for good | It lost 30%, or you used `close` | Look at its results with `status`, then [remove it](#run-it) and pause the check |
 | too little, or no new, price history | Hyperliquid sends prices but not the past ones it needs | Run the installer again |
+| it cannot see how it is doing | Its account file cannot be read | Look at `sudo docker logs --tail 50 hyperliquid-crash-buyer` |
 | too small for the exchange's smallest order | The account has lost so much that its buys would be under $10 | It can only sell what it holds. It buys again if the account recovers |
 | the test network does not answer | Only play money is affected | Wait for the UP email |
 | Hyperliquid does not answer | It gets prices, but its account cannot be reached | Wait for the UP email. If it holds coins and none comes for hours, sell them [by hand](#while-it-runs) |
@@ -176,7 +177,8 @@ After that an email comes only when something is wrong. The reason stands at its
 | its account has too little money for a crash | There is less than a third of the amount it counts with | Put money back. If it is there but under Spot, transfer it to Perps |
 
 - Trouble that lasts less than half an hour causes no email, so a short outage or an update does not wake you.
-- When something else goes wrong while the alarm is on already, two emails come at once: UP, and DOWN with the new reason.
+- When something else goes wrong while the alarm is on already, two emails come at once: UP, and DOWN with the new
+  reason. The same happens half an hour after a restart that did not help.
 - If you remove the crash buyer on purpose, pause the check there afterwards. Not before: the next signal would
   start it again.
 - If `status` says that the alarm is not working, Healthchecks.io cannot be reached or no longer knows the address.
@@ -185,7 +187,7 @@ After that an email comes only when something is wrong. The reason stands at its
   you a month before. Log in then.
 - A signal says which coins are held and what is wrong. It holds no amounts, wallet addresses or keys.
 - The alarm also works for the crash buyer inside the main bot: take another address of its own, and use the
-  command of step 3 with the name of that container.
+  command of step 3 with the name of that container. The main bot itself has [another alarm](email-alarm.md).
 
 ## Test orders
 
