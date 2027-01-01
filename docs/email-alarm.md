@@ -11,7 +11,7 @@ their own and have [alarms of their own](crash-buyer.md#email-alarm).
 
 1. **Log in** at Healthchecks.io, or sign up there with your email address.
 2. **Click "Add Check"** if another alarm uses the first one already. With one address for two, each would hide that the
-   other has stopped. Leave the settings as they are.
+   other has stopped. Type a name such as `Main bot`, which the emails will show, and leave the rest as it is.
 3. **Copy the address** of the new check. It starts with `https://hc-ping.com/`. Keep it to yourself: whoever has it can
    silence the alarm.
 4. **On your server:**
