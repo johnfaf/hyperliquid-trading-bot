@@ -330,6 +330,21 @@ class HyperliquidResearchBot:
             except Exception as exc:
                 self.logger.warning("Polymarket reward offers not started: %s", exc)
 
+        if config.INDEX_DIP_BUYER_ENABLED:
+            try:
+                from src.trading import index_dip_buyer
+
+                self.task_runner.register(
+                    "bg-index-dip-buyer",
+                    index_dip_buyer.IndexDipBuyer(index_dip_buyer.path_for(), config.INDEX_DIP_BUYER_BALANCE).tick,
+                    interval_seconds=20,
+                    max_retries=10,
+                )
+                health_registry.register("bg-index-dip-buyer", affects_trading=False)
+                self._startup_background_task_names.append("bg-index-dip-buyer")
+            except Exception as exc:
+                self.logger.warning("Index dip buyer not started: %s", exc)
+
         from src.analysis import refused_signals
 
         self.task_runner.register("bg-refused-signals", refused_signals.update,

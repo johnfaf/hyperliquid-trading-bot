@@ -3,7 +3,7 @@
 {% block content %}
 <div class="desk-content">
   <header class="desk-pagehead">
-    <div><div class="desk-kicker">{{ icon("chart", 15) }} The one strategy that passed the tests</div><h1>Crash buyer</h1>
+    <div><div class="desk-kicker">{{ icon("chart", 15) }} Passed the tests on past prices</div><h1>Crash buyer</h1>
       <p class="desk-muted">Buys large coins that fall far below their hourly average together with Bitcoin, and sells them a day later &middot; <a class="desk-table-link" href="{{ report.guide }}" target="_blank" rel="noopener noreferrer">How it was tested</a></p></div>
     <div class="desk-actions"><time datetime="{{ report.updated.isoformat() }}">As of {{ report.updated.strftime("%H:%M UTC") }}</time>
       <a href="/crash-buyer" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>

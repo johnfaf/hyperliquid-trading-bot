@@ -24,8 +24,13 @@
     </div>
     <div class="desk-venue">
       <span class="desk-venue-icon crypto-icon">{{ icon("shield", 21) }}</span>
-      <div><b><a href="/crash-buyer">Crash buyer</a></b><span>{{ crash.accounts|map(attribute="name")|unique|join(" · ") or "The one strategy that passed the tests" }}</span></div>
+      <div><b><a href="/crash-buyer">Crash buyer</a></b><span>{{ crash.accounts|map(attribute="name")|unique|join(" · ") or "Large coins after a crash" }}</span></div>
       {{ badge(*crash.state) }}
+    </div>
+    <div class="desk-venue">
+      <span class="desk-venue-icon crypto-icon">{{ icon("chart", 21) }}</span>
+      <div><b><a href="/index-dip-buyer">Index dip buyer</a></b><span>US indices after a fall</span></div>
+      {{ badge(*dips.state) }}
     </div>
     <div class="desk-venue">
       <span class="desk-venue-icon stock-icon">{{ icon("chart", 21) }}</span>

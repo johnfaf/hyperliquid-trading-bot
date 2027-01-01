@@ -20,7 +20,8 @@ python -m scripts.strategy_check run --strategies volume_breakout --timeframe 4h
 `--strategies` takes candle strategy names, `all`, the rules of the former Arena as
 `agent:breakout`, or `agents`. These use their own sizing, exits and risk policy; run them
 on `1h`, the timeframe the bot used. `crash_buyer` has its own rule and size too. `--json report.json`
-saves the full numbers.
+saves the full numbers. The [index dip buyer](index-dip-buyer.md) trades stock indices, so a command of its own puts it
+through the same check: `python -m scripts.index_dip_buyer check`.
 
 ## What it takes to pass
 
@@ -53,8 +54,8 @@ because of it, it no longer counts as unseen, and you need newer data.
 
 ## First results (25 December 2026)
 
-The [crash buyer](crash-buyer.md) passed; its page has the numbers. Everything the bot already
-had failed. Ten coins, selection from December 2023, holdout 24 December 2025 to 30 November 2026.
+The [crash buyer](crash-buyer.md) passed, and on 1 January 2027 the [index dip buyer](index-dip-buyer.md) did too; their
+pages have the numbers. Everything the bot already had failed. Ten coins, selection from December 2023, holdout 24 December 2025 to 30 November 2026.
 
 | Checked together | Passed | Best in the holdout | Worst in the holdout |
 |---|---|---|---|
@@ -195,10 +196,32 @@ The test also showed three faults of the scanner, all repaired: after a start it
 24 hours, with more than 500 large trades in a day it forgot the largest ones, and if Deribit did not say how many contracts
 were open, every trade counted as a new bet.
 
+## Ideas from TradingView and other sites (1 January 2027)
+
+Thirty ideas, with the costs that Hyperliquid charges. Their rules were taken as published or written down first, and
+nothing was tuned. One passed: the [index dip buyer](index-dip-buyer.md). The others:
+
+| Idea | Tried on | Result after costs |
+|---|---|---|
+| 15 well-known TradingView scripts with their own settings: SuperTrend, UT Bot, Squeeze Momentum, WaveTrend, Chandelier Exit, Hull Suite, Range Filter, SSL Channel, QQE MOD, Ichimoku, Nadaraya-Watson Envelope, Trendlines with Breaks, Smart Money structure breaks, Bollinger with RSI, Lorentzian Classification | 14 coins, 2020 to November 2026 | 1-hour candles: all 15 lost, 17% to 93% a year since 2023. 4-hour candles: 14 lost. Daily candles: the best, Trendlines with Breaks, fell by up to 50%, and among 90 tries such a result can be luck |
+| Following trends in the 20 most traded coins ([a paper of April 2025](https://concretumgroup.com/catching-crypto-trends-a-tactical-approach-for-bitcoin-and-altcoins/)) | 2021 to November 2026 | +5.8% a year until 2023, +0.8% since then, -0.1% since the paper |
+| Grid bots, and bots that buy more the deeper it falls | Bitcoin, Ether, Solana, 2020 to 2026 | Like holding the coin with part of the money, with falls of 37% to 95% |
+| Pairs of coins that move alike | The 50 most traded, 2020 to 2026 | -10% a year until 2023, and -8% since then |
+| Bitcoin from 21:00 to 23:00 UTC | 2020 to 2026 | It rose by 0.06% a day since 2023, and the costs are 0.19% |
+| Day trading after two papers of 2023 and 2024 | S&P 500 and Nasdaq-100, since each paper | Opening range: -24% a year in one and -11% in the other. Momentum during the day: -4% and +3% |
+| The turn of the month | S&P 500 and Nasdaq-100, since 2009 | +1.7% and +3.3% a year, which luck can do |
+| Held only overnight | S&P 500 and Nasdaq-100, since 2013 | -6.5% and -3.2% a year |
+| Held above the 200-day average | S&P 500 and Nasdaq-100, since 2013 | +2.9% and +9.9% a year, with falls of 27% and 24% |
+| Trends of 12 months in 13 markets, from stocks to gold and currencies | Since 2013 | +1.2% a year, with a fall of 28% |
+| What stock markets on Hyperliquid did on the weekend goes on, or comes back, on Monday | 29 weekends of 2026 | Neither, as far as 29 weekends can tell |
+| The same stock in two places on Hyperliquid, for the difference in funding | 18 pairs, up to 120 days | -0.5% |
+| The crash buyer's rule on US stocks | 2013 to September 2026 | 56 trades in all. With the crash buyer's costs they lost 0.25% each before 2020, and 0.89% since then |
+
 ## Limits
 
 - Prices and funding are from Binance USD-M futures, because Hyperliquid's API only serves
-  the last 5,000 candles. Its prices, funding and liquidity differ, most of all for small coins.
+  the last 5,000 candles. Its prices, funding and liquidity differ, most of all for small coins. Stock indices and
+  stocks were tried on the prices of US funds and shares.
 - Fills do not depend on order size, and every fill is a taker fill.
 - What copy trading, the options scanner and the LLM filter really said can only be checked on what the
   [signal recorder](signal-recorder.md) has kept since it was switched on.

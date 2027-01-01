@@ -16,7 +16,7 @@
     <div class="desk-actions"><a class="desk-text-link" href="/research">Studies still running {{ icon("arrow", 15) }}</a></div>
   </header>
   <section class="desk-kpis" aria-label="Tests at a glance">
-    <div><span>Strategy tests passed</span><strong>1 of 46</strong><small>The crash buyer</small></div>
+    <div><span>Strategy tests passed</span><strong>2 of 76</strong><small>The crash buyer and the index dip buyer</small></div>
     <div><span>Entry rules in use</span><strong>{{ in_use|length }} of {{ rules.rows|length }}</strong><small>The others were removed or never built</small></div>
     <div><span>Hours in which a side is refused</span><strong>{{ "{:.0%}".format(rules.refused.today.one) }}</strong><small>It was {{ "{:.0%}".format(rules.refused.before.one) }} before the test</small></div>
     <div><span>Ideas recorded for later tests</span><strong>{{ "{:,}".format(recorded.ideas) if recorded and not recorded.broken else 0 if not recorded else "Not readable" }}</strong><small>{% if recorded and recorded.days %}In {{ recorded.days }} day{{ "" if recorded.days == 1 else "s" }}{% else %}The bot writes them down as they come{% endif %}</small></div>
@@ -28,8 +28,11 @@
       <table class="desk-table desk-parts"><thead><tr><th scope="col">Strategy</th><th scope="col">Result</th><th scope="col">Test</th></tr></thead>
         <tbody>{% for name, tried, result, verdict, tone in (
             ("Crash buyer", "474 coins, 2023 to November 2026", "+86% in almost four years, +12% in 2026. Lowest point: 25% below the start.", "Passed", "good"),
+            ("Index dip buyer", "S&P 500 and Nasdaq-100, May 2013 to December 2026", "+140% in over thirteen years, 6.6% a year. Largest fall: 12%. On Hyperliquid's own prices since 20 September 2026: −3.8%.", "Passed", "good"),
             ("14 chart strategies, 4-hour candles", "Ten coins, December 2025 to November 2026", "From +3.8% (volume breakout, no better than luck) down to −41.7% (MACD histogram).", "Failed", "bad"),
             ("14 chart strategies, 1-hour candles", "Ten coins, December 2025 to November 2026", "From −19.4% (supertrend) down to −76.7% (stochastic).", "Failed", "bad"),
+            ("15 well-known TradingView scripts", "14 coins, 2020 to November 2026", "1-hour candles: all lost. 4-hour candles: 14 lost. Daily candles: the best one fell by up to 50%.", "Failed", "bad"),
+            ("14 more ideas from papers and websites", "Coins, stock indices and US stocks, up to December 2026", "Grid bots, trends, pairs of coins, day trading stock indices and others: a loss, a deep fall, or no more than luck.", "Failed", "bad"),
             ("The Arena: ten built-in strategies, the lately best may trade", "14 coins, 2020 to November 2026", "−0.20% per trade, a loss in every year. Those that had just earned money: −0.29%. It is no longer in the bot.", "Failed", "bad"),
             ("Trading against forced sales", "14 coins, 2022 to November 2026", "−14% to −21%. It is no longer in the bot.", "Failed", "bad"),
             ("The three strongest coins bought, the three weakest shorted", "14 coins, 2020 to November 2026", "−0.08% a day after costs, a loss in every year since 2022. It is no longer in the bot.", "Failed", "bad"),

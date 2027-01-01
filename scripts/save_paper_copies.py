@@ -21,7 +21,8 @@ CHECK_S = 300
 LOOK_AFTER = 100_000    # Steps of SQLite, which is several times a second
 LEDGERS = (("bot", "bot.db"), ("decisions", "bot.decisions.sqlite3"), ("orders", "bot.orders.sqlite3"),
            ("risk", "bot.risk.sqlite3"), ("funding", "bot.funding.sqlite3"), ("signals", "bot.signals.sqlite3"),
-           ("crash", "bot.crash_buyer.sqlite3"), ("rewards", "bot.polymarket_rewards.sqlite3"))
+           ("crash", "bot.crash_buyer.sqlite3"), ("rewards", "bot.polymarket_rewards.sqlite3"),
+           ("dips", "bot.index_dip_buyer.sqlite3"))
 
 
 def tenths():

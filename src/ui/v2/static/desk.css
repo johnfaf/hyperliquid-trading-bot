@@ -91,7 +91,7 @@ svg { display: block; vertical-align: middle; }
 .desk-muted, .desk-actions time { color: var(--desk-muted); }
 .desk-actions { display: flex; gap: 10px; align-items: center; font-size: 12px; }
 .desk-actions time { white-space: nowrap; }
-.desk-venue-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--desk-line); border-radius: 8px; margin-bottom: 18px; }
+.desk-venue-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--desk-line); border-radius: 8px; margin-bottom: 18px; }
 .desk-venue { display: flex; align-items: center; gap: 11px; padding: 12px 15px; min-width: 0; }
 .desk-venue + .desk-venue { border-inline-start: 1px solid var(--desk-line); }
 .desk-venue > div { flex: 1; min-width: 0; }
@@ -182,7 +182,7 @@ svg { display: block; vertical-align: middle; }
 .review-table th, .review-table td, .timeline-table td:first-child { white-space: nowrap; }
 .desk-overlap { margin-inline-start: 6px; color: var(--desk-warn); }
 .timeline-table { min-width: 590px; }
-:is(#standing-offers, #reward-trades) table { min-width: 760px; }
+:is(#standing-offers, #reward-trades, #index-markets) table { min-width: 760px; }
 .timeline-table td:last-child, .timeline-table th:last-child { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .evidence-list > div { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
 .evidence-list dd { white-space: normal; }
@@ -207,7 +207,7 @@ svg { display: block; vertical-align: middle; }
 .desk-dialog .desk-actions { justify-content: flex-end; }
 .desk-dialog .desk-actions button { height: 36px; padding: 0 14px; border: 1px solid var(--desk-line); border-radius: 6px; background: var(--desk-raised); color: var(--desk-ink); cursor: pointer; }
 .desk-dialog .desk-actions .desk-danger { border-color: var(--desk-bad); background: var(--desk-bad-bg); color: var(--desk-bad); }
-.desk-decisions small { display: block; margin-top: 2px; font-size: 12px; color: var(--desk-muted); overflow-wrap: anywhere; }
+.desk-decisions small { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--desk-muted); overflow-wrap: anywhere; }
 .desk-decisions tbody th { white-space: nowrap; }
 .desk-decisions.desk-table td:nth-child(5) { white-space: normal; min-width: 220px; }
 .desk-review-controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--desk-muted); font-size: 12px; }
@@ -224,6 +224,13 @@ svg { display: block; vertical-align: middle; }
 .desk-login-form button { display: flex; justify-content: center; align-items: center; gap: 6px; cursor: pointer; width: 100%; min-height: 41px; margin-top: 14px; border: 0; border-radius: 6px; background: var(--desk-good); color: #14231a; font-weight: 700; }
 .desk-login-error { border: 1px solid var(--desk-bad); border-radius: 6px; background: var(--desk-bad-bg); color: var(--desk-bad); padding: 6px 9px; }
 
+@media (max-width: 1340px) {
+  .desk-nav { gap: 2px; }
+  .desk-nav a { padding-inline: 6px; }
+  .desk-venue-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .desk-venue:nth-child(3) { border-inline-start: 0; }
+  .desk-venue:nth-child(n+3) { border-top: 1px solid var(--desk-line); }
+}
 @media (max-width: 820px) {
   .desk-main { padding: 22px 20px 36px; }
   .desk-shell-inner { padding-inline: 20px; }

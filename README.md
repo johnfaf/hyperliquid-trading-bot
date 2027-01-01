@@ -2,7 +2,7 @@
 
 A research bot for Hyperliquid. It looks for profitable traders, works out how they trade, scores what it finds and trades the best of it **on paper**, next to ideas from large option trades. A private dashboard shows what it does and why.
 
-**It has not shown a profit yet.** Of everything in here only the [crash buyer](docs/crash-buyer.md) passes the [check on past prices](docs/strategy-check.md). Everything runs on paper by default, and new real trades of the main bot are held back whatever the settings say.
+**It has not shown a profit yet.** Of everything in here only the [crash buyer](docs/crash-buyer.md) and the [index dip buyer](docs/index-dip-buyer.md) pass the [check on past prices](docs/strategy-check.md). Everything runs on paper by default, and new real trades of the main bot are held back whatever the settings say.
 
 ## Quick Start
 
@@ -41,17 +41,23 @@ It starts with the bot at `http://127.0.0.1:8080`. `DASHBOARD_AUTH_TOKEN` is wha
 | Status | Every part of the bot: whether it works right now, and what it waits for |
 | Refusals | Why ideas did not become trades, and whether refusing them was right |
 | Positions, Trades | Open and closed trades, with the reasons to open and close each |
-| Crash Buyer, Rewards, Stock Pilot | The three accounts that trade by rules of their own |
+| Crash Buyer, Dip Buyer, Rewards, Stock Pilot | The accounts that trade by rules of their own |
 | Sources, Traders | Where ideas come from, how each source did, and which wallets are followed |
 | Audit | Every single decision, step by step |
 | Settings | What is switched on |
 
 ## Crash Buyer
 
-The one strategy here that passes the [strategy check](docs/strategy-check.md): it buys market-wide crashes and sells a day later. It trades on paper, or with play money on Hyperliquid's test network, and runs alone in a small container. [Real money](docs/crash-buyer.md#real-money) is locked until those two have shown enough.
+It passes the [strategy check](docs/strategy-check.md): it buys market-wide crashes and sells a day later. It trades on paper, or with play money on Hyperliquid's test network, and runs alone in a small container. [Real money](docs/crash-buyer.md#real-money) is locked until those two have shown enough.
 
 - [How it works, how it was tested, and how to run it](docs/crash-buyer.md)
 - [Its email alarm](docs/crash-buyer.md#email-alarm): how to set it up, and **what to do when you get one**
+
+## Index Dip Buyer
+
+The second strategy that passes the [strategy check](docs/strategy-check.md): it buys falls of the S&P 500 and the Nasdaq-100 on Hyperliquid at the close of the US stock market, and sells a day or a few days later. The main bot runs it, on paper only.
+
+- [Its rules, how it was tested, and how to follow it](docs/index-dip-buyer.md)
 
 ## Reward Offers on Polymarket
 
@@ -115,6 +121,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── kelly_sizing.py          # Size
 │   │   ├── alpha_arena.py           # Rules of the former Arena, for tests only
 │   │   ├── crash_dips.py            # When to buy a market-wide crash
+│   │   ├── index_dips.py            # When to buy a fall of the S&P 500 or the Nasdaq-100
 │   │   └── polymarket_offers.py     # Where to rest offers that earn Polymarket's rewards
 │   ├── trading/
 │   │   ├── paper_trader.py          # The paper account
@@ -126,6 +133,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── crash_buyer.py           # Paper account of the crash buyer
 │   │   ├── crash_orders.py          # The same with orders on Hyperliquid
 │   │   ├── crash_lock.py            # When it may use real money
+│   │   ├── index_dip_buyer.py       # Paper account that buys falls of the two stock indices
 │   │   ├── polymarket_rewards.py    # Practice account that earns Polymarket's rewards
 │   │   ├── live_trader.py           # Real orders of the main bot
 │   │   └── scaling_tiers.py         # Steps from small to larger real orders
@@ -133,6 +141,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   ├── backtest/
 │   │   ├── simulator.py             # One market for all tests: fills, exits, costs, funding
 │   │   ├── strategy_check.py        # Pass or fail for a strategy
+│   │   ├── index_dip_check.py       # The same for the index dip buyer, on prices since 2003
 │   │   ├── history.py               # Checked 5-minute prices and funding since 2020
 │   │   ├── backtester.py            # Replays the fills of wallets
 │   │   └── replay/                  # Runs the whole bot on stored prices
@@ -166,12 +175,17 @@ python -m scripts.strategy_check download --from 2024-01 --to 2026-11
 python -m scripts.strategy_check run --strategies all,agents --holdout 2025-12-24
 python -m scripts.strategy_check recorded    # What copy, options and LLM signals have been kept. See docs/signal-recorder.md
 
-# The one strategy that passes the check, on paper. Runs inside the bot, or alone on a small server. See docs/crash-buyer.md
+# Buys market-wide crashes, on paper. Runs inside the bot, or alone on a small server. See docs/crash-buyer.md
 python -m scripts.crash_buyer status
 python -m scripts.crash_buyer run
 python -m scripts.crash_buyer alarm                # Get an email when it stops
 python -m scripts.crash_buyer run --test-orders    # Real orders with play money, after test-setup and test-drill
 python -m scripts.crash_buyer real-check           # What real money is still waiting for
+
+# Buys falls of the S&P 500 and the Nasdaq-100, on paper. Runs inside the bot. See docs/index-dip-buyer.md
+python -m scripts.index_dip_buyer status
+python -m scripts.index_dip_buyer check            # Put its rules through the strategy check, on prices since 2003
+python -m scripts.index_dip_buyer close            # Sell everything and stop for good
 
 # Polymarket's rewards for resting offers, with practice money. Runs inside the bot. See docs/polymarket-rewards.md
 python -m scripts.polymarket_rewards status
@@ -354,6 +368,8 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `SIGNAL_LOG_MIN_FREE_MB` | `1024` | Stop recording signals below this much free disk |
 | `CRASH_BUYER_ENABLED` | `true` | Buy market-wide crashes in a paper account of its own. See [docs/crash-buyer.md](docs/crash-buyer.md) |
 | `CRASH_BUYER_BALANCE` | `2000` | Starting balance of that account |
+| `INDEX_DIP_BUYER_ENABLED` | `true` | Buy falls of the S&P 500 and the Nasdaq-100 in a paper account of its own. See [docs/index-dip-buyer.md](docs/index-dip-buyer.md) |
+| `INDEX_DIP_BUYER_BALANCE` | `2000` | Starting balance of that account |
 | `POLYMARKET_REWARDS_ENABLED` | `true` | Earn Polymarket's rewards for resting offers with practice money. See [docs/polymarket-rewards.md](docs/polymarket-rewards.md) |
 | `POLYMARKET_REWARDS_BALANCE` | `2000` | Practice money of that account |
 | `DASHBOARD_AUTH_TOKEN` | _(none)_ | What you type to sign in to the dashboard. Without one nobody gets in |
