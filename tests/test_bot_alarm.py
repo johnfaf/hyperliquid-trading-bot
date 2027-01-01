@@ -39,7 +39,7 @@ class Bot:
     def __init__(self, service):
         exchange = Exchange([*rising(), Day(MON, *ALL_THREE), quiet(TUE, 6_940), quiet(WED, 6_945)])
         self.service, self.now = service, session(MON).closes - 3 * HOUR
-        self.rounds = self.trading_rounds = self.dip_buyer_looks = True
+        self.rounds = self.trading_rounds = self.dip_buyer_looks = self.prices = True
         self.failed = lambda minute: False
         self.health = SubsystemHealthRegistry()
         self.health.register("bg-housekeeping")
@@ -74,6 +74,7 @@ def bot(tmp_path, monkeypatch, service):
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "bot.db"))
     monkeypatch.setattr(db, "get_open_paper_trades", lambda: [{}, {}])
     monkeypatch.setattr(bot_alarm.shutil, "disk_usage", lambda folder: SimpleNamespace(free=15e9))
+    monkeypatch.setattr(bot_alarm, "get_all_mids", lambda: {"BTC": 87_000.0} if bot.prices else {})
     monkeypatch.setattr(clock_provider, "unix_ms", lambda: bot.now)
     bot = SimpleNamespace(now=session(MON).closes - 3 * HOUR)
     bot = Bot(service)
@@ -105,6 +106,11 @@ def test_an_email_comes_an_hour_after_it_stopped_but_not_for_an_update(bot, serv
 
 def hangs(bot, monkeypatch):
     bot.rounds = False
+
+
+def gets_no_prices(bot, monkeypatch):
+    bot.prices = False
+    gets_no_prices_for_it(bot, monkeypatch)
 
 
 def fails_every_trading_round(bot, monkeypatch):
@@ -165,6 +171,7 @@ def cannot_read_its_account(bot, monkeypatch):
 
 
 @pytest.mark.parametrize("trouble, within, words", [
+    (gets_no_prices, 52, "it gets no prices from Hyperliquid: none since 2027-03-08 18:59 UTC"),
     (hangs, 52, "it hangs or keeps failing: no good round since 2027-03-08 18:59 UTC"),
     (fails_every_trading_round, 82, "it cannot look for new trades: no good look since 2027-03-08 18:45 UTC"),
     (fails_one_trading_round_in_two, None, None),

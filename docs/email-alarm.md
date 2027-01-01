@@ -31,6 +31,7 @@ The reason stands at its top or under "Last Ping Body":
 | The email says | What happened | What to do |
 |---|---|---|
 | success signal did not arrive on time | Nothing was heard for an hour. The server, the bot or its network is down | [Restart it](#restart-it). If you cannot log in to the server, restart that on your host's website |
+| it gets no prices from Hyperliquid | Its paper trades are not looked after. Mostly Hyperliquid is down then | Wait for the UP email. If Hyperliquid's website works, [restart it](#restart-it) |
 | it hangs or keeps failing | For a quarter of an hour no round of it has worked, so its paper trades are not looked after | [Restart it](#restart-it) |
 | it cannot look for new trades | It still closes its paper trades, but opens none | [Restart it](#restart-it) |
 | the index dip buyer has not started, or does not look at its markets any more | It buys and sells nothing | [Restart the bot](#restart-it) |

@@ -14,12 +14,13 @@ from src.core import clock_provider
 from src.core.email_alarm import MINUTE_MS, Alarm, utc
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
 from src.data import database as db
+from src.data.hyperliquid_client import get_all_mids
 from src.trading import index_dip_buyer
 
 GUIDE = "https://github.com/johnfaf/hyperliquid-trading-bot#email-alarm"   # Short, or phones shrink the whole email
 HOUR_MS = 60 * MINUTE_MS
 DAY_MS = 24 * HOUR_MS
-ROUND_MS = 15 * MINUTE_MS     # A round takes seconds or a few minutes
+LATE_MS = 15 * MINUTE_MS      # Without a good round or a price.  A round takes seconds or a few minutes
 FAILED_MS = 15 * MINUTE_MS    # A part that keeps failing is started again after a while, and looks well for some minutes
 MIN_FREE = 2e9                # Bytes on the disk.  Everything on the server stops when it is full
 
@@ -32,6 +33,7 @@ class BotAlarm:
     def __init__(self, health: SubsystemHealthRegistry):
         self.health, self.alarm, self._started = health, alarm(), clock_provider.unix_ms()
         self._round = self._trading_round = 0   # When one last worked.  Until one has, the alarm does not say that all is well
+        self._priced = self._started            # When there were prices last
         self._failed: Dict[str, int] = {}    # When a part was last seen broken
         self._since: Dict[str, int] = {}     # What is wrong, and since when
 
@@ -64,10 +66,14 @@ class BotAlarm:
 
     def _wrong(self, now: int, dips: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str, str, bool]]:
         """(What, details, whether it can last), the worst first."""
-        if now > self._round + ROUND_MS:
+        if get_all_mids():
+            self._priced = now
+        if now > self._priced + LATE_MS:
+            yield "it gets no prices from Hyperliquid", f"none since {utc(self._priced)}", False
+        if now > self._round + LATE_MS:
             yield "it hangs or keeps failing", f"no good round since {utc(self._round or self._started)}", False
         last = self._trading_round or self._started
-        if now > last + 2 * config.TRADING_CYCLE_INTERVAL * 1_000 + ROUND_MS:
+        if now > last + 2 * config.TRADING_CYCLE_INTERVAL * 1_000 + LATE_MS:
             yield "it cannot look for new trades", f"no good look since {utc(last)}", False
         if config.INDEX_DIP_BUYER_ENABLED:
             if not dips:
