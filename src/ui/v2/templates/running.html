@@ -46,8 +46,7 @@
 
   <section class="desk-panel" id="real-money">
     <div class="desk-panel-heading"><div><h2>Real money</h2>
-      <p>{% if report.real_money %}The settings ask for real orders. Check them on the settings page.{% else %}Off. No source above has shown in a test on past prices that it makes money after costs. The crash buyer has, and it has a lock of its own.{% endif %}</p></div>
-      <a href="/crash-buyer" class="desk-text-link">Crash buyer {{ icon("arrow", 15) }}</a></div>
+      <p>{% if report.real_money %}The settings ask for real orders. Check them on the settings page.{% else %}Off. No source above has shown in a test on past prices that it makes money after costs. The <a class="desk-table-link" href="/crash-buyer">crash buyer</a> has, and it has a lock of its own. The <a class="desk-table-link" href="/index-dip-buyer">index dip buyer</a> has too, and it trades on paper only.{% endif %}</p></div></div>
   </section>
 </div>
 {% endblock %}

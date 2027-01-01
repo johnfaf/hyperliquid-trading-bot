@@ -1,4 +1,4 @@
-"""The pages that say what the bot does right now: Status, Refusals, Crash Buyer, Positions, Traders, Audit and What was tested."""
+"""The pages that say what the bot does right now: Status, Refusals, the two dip buyers, Positions, Traders, Audit and What was tested."""
 import json
 import re
 import sqlite3
@@ -15,9 +15,10 @@ from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
 from src.core.price_text import price_text
 from src.data import database as db, decision_journal, refusals, signal_log
 from src.notifications import telegram_bot
-from src.trading import crash_buyer
+from src.signals import index_dips
+from src.trading import crash_buyer, index_dip_buyer
 from src.ui.reporter import Reporter
-from src.ui.v2 import crash_page, parts, refusal_report, state
+from src.ui.v2 import crash_page, dip_page, parts, refusal_report, state
 from src.ui.v2.app import _TEMPLATES_DIR, create_app
 from src.ui.v2.cache import invalidate
 from src.ui.v2.routers import audit, tested, traders
@@ -25,7 +26,7 @@ from src.ui.v2.trade_review import open_book
 from src.ui.v2.words import plain
 
 NOW = datetime.now(timezone.utc)
-PAGES = ("/running", "/refusals", "/crash-buyer", "/positions", "/traders", "/audit", "/tested")
+PAGES = ("/running", "/refusals", "/crash-buyer", "/index-dip-buyer", "/positions", "/traders", "/audit", "/tested")
 
 
 @pytest.fixture(autouse=True)
@@ -413,6 +414,50 @@ def test_the_crash_buyer_inside_the_bot_is_shown_too(client):
     assert "Two paper accounts make the same trades." in client.get("/crash-buyer").text
 
 
+# ── Index dip buyer ──────────────────────────────────────────────
+
+def dips(fee=0.00009, done=True, ago_s=20, **changes):
+    """The account after a weak close of the S&P 500, before it has any price of the Nasdaq-100."""
+    now, path = int(time.time() * 1000), index_dip_buyer.path_for()
+    last = index_dips.last_session(now)
+    index_dip_buyer.IndexDipBuyer(path, 2_000.0, feed=None)
+    with sqlite3.connect(path) as file:
+        for name, value in {"started_ms": last.opens, "value": 2_010, "seen_ms": now - ago_s * 1000, **changes}.items():
+            file.execute(f"UPDATE account SET {name} = ?", (value,))
+        file.execute("UPDATE markets SET fee = ?, price = 6980, done_ms = ?", (fee, last.closes if done else 0))
+        file.executemany("INSERT INTO days VALUES ('S&P 500', ?, ?, ?, ?)", [
+            ((last.day - timedelta(days=1)).isoformat(), 7_030, 6_990, 7_010), (last.day.isoformat(), 7_015, 6_975, 6_978)])
+        file.executemany("INSERT INTO trades (market, why, opened_ms, quantity, entry_mid, entry, fees, funded_ms, closed_ms, exit, net) "
+                         "VALUES ('S&P 500', ?, ?, 0.1, 6978, 6979, 0.06, 0, ?, ?, ?)", [
+                             ("Falling Monday, then Weak close", last.closes - 7 * 86_400_000, last.closes - 6 * 86_400_000, 6_900, -8.03),
+                             ("Weak close", last.closes, None, None, None)])
+
+
+def test_the_index_dip_buyer_shows_its_account_and_what_its_rules_see(client):
+    assert "No account to show." in client.get("/index-dip-buyer").text and "No account" in client.get("/").text
+    dips()
+    invalidate()
+    text = client.get("/index-dip-buyer").text
+    for shown in ("$2,010.00", "+0.5% since", "$698.00", "Holds 1 position", "0% won", "-1.15% on average", "At 8% of the day&#39;s range",
+                  "Says hold", "1 held", "Until the next close", "No prices yet", "0.009%", "-$8.03 (-1.15%)", "Falling Monday, then Weak close"):
+        assert shown in text, shown
+    assert "Holds 1 position" in client.get("/").text
+    index_dip_buyer.path_for().write_text("not a database")
+    invalidate()
+    assert "No account to show." in client.get("/index-dip-buyer").text
+
+
+@pytest.mark.parametrize("changes, words, tone", [
+    ({"ago_s": 600}, "Not running", "bad"), ({"stopped_ms": 5}, "Stopped for good", "bad"),
+    ({"done": False, "ago_s": -600}, "No closing prices", "bad"), ({"fee": 0.0009}, "Fee too high to buy", "warn"),
+    ({"done": False, "started_ms": 2**42}, "Loading prices", "neutral"),
+])
+def test_trouble_of_the_index_dip_buyer_is_seen_on_the_overview(client, changes, words, tone):
+    dips(**changes)
+    assert dip_page.snapshot(index_dip_buyer.path_for())["state"] == (words, tone)
+    assert words in client.get("/").text and words in client.get("/index-dip-buyer").text
+
+
 # ── Positions ────────────────────────────────────────────────────
 
 def hold(coin="BTC", side="long", entry=100.0, size=2.0, leverage=2.0):
@@ -714,7 +759,7 @@ def test_a_stop_of_real_orders_is_kept_and_shown(client):
 
 def test_the_tests_of_the_past_are_shown_with_their_numbers(client):
     page = client.get("/tested").text
-    assert "1 of 46" in page and "12 of 31" in page and "33%" in page
+    assert "2 of 76" in page and "12 of 31" in page and "33%" in page
     for rule in tested.ENTRY_RULES["rows"]:
         assert str(rule["name"]).replace("'", "&#39;") in page, rule
         assert rule["used"] in tested.USED

@@ -183,7 +183,8 @@ Their earlier results look better than they were.
 
 - **This is no proof of a profit.** Rules like these sort out entries that are worse than average, and the average
   entry earns nothing after costs: a long made +3 after 24 hours, a short -33. An idea still has to be good by itself.
-  The one strategy that passed the [strategy check](strategy-check.md) is the [crash buyer](crash-buyer.md).
+  Only the [crash buyer](crash-buyer.md) and the [index dip buyer](index-dip-buyer.md) passed the
+  [strategy check](strategy-check.md).
 - The rules were chosen on the same prices that are shown here. Only prices from December 2026 on can say whether they
   still hold. The dashboard page Refusals checks that for the bot's own ideas, some hours after each refusal.
 - All 14 coins still trade today, so coins that went to nothing are missing. That makes longs look better than they were.

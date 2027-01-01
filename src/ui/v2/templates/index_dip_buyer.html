@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge, money %}
+{% block content %}
+{% set a = report.account %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("chart", 15) }} S&amp;P 500 and Nasdaq-100 on Hyperliquid</div><h1>Index dip buyer</h1>
+      <p class="desk-muted">Paper money. Buys a fall when the US stock market closes, and sells it a day or a few days later &middot; <a class="desk-table-link" href="{{ report.guide }}" target="_blank" rel="noopener noreferrer">How it was tested</a></p></div>
+    <div class="desk-actions">{{ badge(*report.state) }}<time datetime="{{ report.updated.isoformat() }}">As of {{ report.updated.strftime("%H:%M UTC") }}</time>
+      <a href="/index-dip-buyer" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
+  </header>
+  {% if not a %}
+  <section class="desk-panel"><p class="desk-decision-empty">No account to show. The main bot creates it unless INDEX_DIP_BUYER_ENABLED is false, and backups open without it.</p></section>
+  {% else %}
+  <section class="desk-kpis" aria-label="Results">
+    <div><span>Account</span><strong>{{ money(a.value) }}</strong><small>{{ "%+.1f%%"|format(100 * (a.value / a.start - 1)) }} since {{ a.started }} &middot; Lowest {{ "%+.1f%%"|format(100 * (a.lowest / a.start - 1)) }}</small></div>
+    <div><span>In the market now</span><strong>{{ money(a.invested) }}</strong><small>{{ a.open }} position{{ "" if a.open == 1 else "s" }} &middot; Never more than the account</small></div>
+    <div><span>Finished trades</span><strong>{{ a.closed }}</strong><small>{% if a.closed %}{{ "{:.0%}".format(a.won / a.closed) }} won &middot; {{ "%+.2f%%"|format(100 * a.average) }} on average{% else %}About 95 a year are normal{% endif %}</small></div>
+    <div><span>Next decision</span><strong>{{ "None" if a.stopped_ms else a.next }}</strong><small>{{ "Stopped for good" if a.stopped_ms else "UTC, when the US stock market closes" }}</small></div>
+  </section>
+  {% if report.state[1] == "bad" %}
+  <section class="desk-panel"><p class="desk-decision-empty">
+    {% if a.state == "not running" %}Last look: {{ a.seen or "never" }} UTC. {% endif %}
+    {% if a.state == "stuck" %}The exchange did not send the prices of the last session. It keeps asking, and trades when it has them. {% endif %}
+    {% if a.stopped_ms %}It buys nothing more, after its loss limit or the close command.{% endif %}</p></section>
+  {% endif %}
+  <section class="desk-panel" id="index-markets">
+    <div class="desk-panel-heading"><div><h2>What the rules see</h2><p>At the last close. Each rule buys a third of the account, and a position passes from a rule that ends to one that begins</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="What the rules see">
+      <table class="desk-table desk-decisions"><thead><tr><th scope="col">Market</th><th scope="col">Weak close<small>Buys below 10%</small></th><th scope="col">Dip in a rise<small>Buys with an RSI under 10, above the average</small></th><th scope="col">Falling Monday<small>Buys when it is negative</small></th><th scope="col">Position</th><th scope="col">Cost of an order<small>Buys up to {{ "%.2f%%"|format(100 * report.max_fee) }}</small></th></tr></thead>
+        <tbody>{% for m in a.markets %}
+          <tr><th scope="row">{{ m.market }}{% if m.day %}<small>{{ "{:,.1f}".format(m.close) }} on {{ m.day }}</small>{% endif %}</th>
+            {% for rule, text in m.sees.items() %}<td>{{ text }}{% if rule in m.holds %}<small class="tone-text-good">Says hold</small>{% endif %}</td>{% else %}<td colspan="3">No prices yet</td>{% endfor %}
+            <td>{% if m.until %}{{ m.until|length }} held<small>Until {{ m.until|unique|join(" and ") }}</small>{% else %}None{% endif %}</td>
+            <td>{% if m.fee is none %}Not known yet{% else %}<span class="{{ 'tone-text-bad' if m.fee > report.max_fee }}">{{ "%.3f%%"|format(100 * m.fee) }}</span>{% endif %}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+  </section>
+  <section class="desk-panel" id="index-trades">
+    <div class="desk-panel-heading"><div><h2>Trades</h2><p>Newest first &middot; Results after fees and funding</p></div></div>
+    {% if a.trades %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Trades">
+      <table class="desk-table review-table"><thead><tr><th scope="col">Bought (UTC)</th><th scope="col">Market</th><th scope="col">Why</th><th scope="col">Amount</th><th scope="col">Price</th><th scope="col">Sold (UTC)</th><th scope="col">Result</th></tr></thead>
+        <tbody>{% for t in a.trades %}
+          <tr><td>{{ t.opened }}</td><th scope="row">{{ t.market }}</th><td>{{ t.why }}</td><td>{{ money(t.dollars) }}</td><td>{{ "{:,.1f}".format(t.entry) }}</td><td>{{ t.closed or "At " ~ t.until }}</td>
+            <td>{% if t.closed_ms %}<span class="{{ 'tone-text-bad' if t.net < 0 else 'tone-text-good' }}">{{ money(t.net, true) }} ({{ "%+.2f%%"|format(100 * t.net / t.dollars) }})</span>{% else %}Open{% endif %}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+    {% else %}<p class="desk-decision-empty">No trade yet.</p>{% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

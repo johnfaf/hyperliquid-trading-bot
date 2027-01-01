@@ -6,7 +6,7 @@ from shutil import disk_usage
 
 GIB = 1024**3
 RUN_RESERVE = 2*GIB
-SIDECARS = ("decisions", "orders", "risk", "funding", "signals", "crash_buyer", "polymarket_rewards")
+SIDECARS = ("decisions", "orders", "risk", "funding", "signals", "crash_buyer", "polymarket_rewards", "index_dip_buyer")
 
 
 def sources(primary, stock):

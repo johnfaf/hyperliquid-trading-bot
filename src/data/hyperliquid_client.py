@@ -188,6 +188,21 @@ def get_asset_contexts():
     return {}
 
 
+def get_builder_markets(dex: str) -> Dict[str, Dict[str, Any]]:
+    """Settings and live numbers of the markets that somebody else runs on Hyperliquid, such as "xyz" for "xyz:SP500"."""
+    data = _post({"type": "metaAndAssetCtxs", "dex": dex}, priority=Priority.NORMAL)
+    try:
+        return {market["name"]: {**market, **live} for market, live in zip(data[0]["universe"], data[1])}
+    except (TypeError, KeyError, IndexError):
+        return {}
+
+
+def get_funding_history(coin: str, start_time: int) -> Optional[List[Dict[str, Any]]]:
+    """The hourly funding rates since then, oldest first, or None if the exchange does not answer."""
+    data = _post({"type": "fundingHistory", "coin": coin, "startTime": start_time}, priority=Priority.NORMAL)
+    return data if isinstance(data, list) else None
+
+
 def get_user_fee_rate(address: str) -> Optional[dict]:
     """Fetch the account's current maker/taker fee rates from Hyperliquid.
 

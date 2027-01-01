@@ -1,7 +1,7 @@
 # Crash buyer
 
-Buys market-wide crashes and sells a day later. It is the only strategy in this repository
-that passes the [strategy check](strategy-check.md). It runs on paper, or with [test orders](#test-orders) on
+Buys market-wide crashes and sells a day later. It passes the [strategy check](strategy-check.md), as only the
+[index dip buyer](index-dip-buyer.md) does besides it. It runs on paper, or with [test orders](#test-orders) on
 Hyperliquid's test network, which uses play money. **[Real money](#real-money) is locked** until those two have
 shown enough.
 
