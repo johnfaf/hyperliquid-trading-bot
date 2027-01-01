@@ -224,7 +224,9 @@ svg { display: block; vertical-align: middle; }
 .desk-login-form button { display: flex; justify-content: center; align-items: center; gap: 6px; cursor: pointer; width: 100%; min-height: 41px; margin-top: 14px; border: 0; border-radius: 6px; background: var(--desk-good); color: #14231a; font-weight: 700; }
 .desk-login-error { border: 1px solid var(--desk-bad); border-radius: 6px; background: var(--desk-bad-bg); color: var(--desk-bad); padding: 6px 9px; }
 
-@media (max-width: 1180px) {
+@media (max-width: 1340px) {
+  .desk-nav { gap: 2px; }
+  .desk-nav a { padding-inline: 6px; }
   .desk-venue-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .desk-venue:nth-child(3) { border-inline-start: 0; }
   .desk-venue:nth-child(n+3) { border-top: 1px solid var(--desk-line); }
