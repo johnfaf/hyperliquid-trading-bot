@@ -24,7 +24,7 @@
   </section>
   {% if report.state[1] == "bad" %}
   <section class="desk-panel"><p class="desk-decision-empty">
-    {% if a.state == "not running" %}It does not run, or the exchange sends no prices. Last look: {{ a.seen or "never" }} UTC. {% endif %}
+    {% if a.state == "not running" %}It does not run, or the exchange sends no prices. Last look: {{ a.seen ~ " UTC" if a.seen else "never" }}. {% endif %}
     {% if a.state == "stuck" %}The exchange did not send all it needs for its last decision. It keeps asking, and trades when it has it. {% endif %}
     {% if a.stopped_ms %}It buys nothing more, after its loss limit or the close command.{% endif %}</p></section>
   {% endif %}

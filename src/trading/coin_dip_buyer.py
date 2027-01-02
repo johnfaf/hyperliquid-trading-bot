@@ -300,6 +300,6 @@ def status(path: Path, now: Optional[int] = None) -> Dict[str, Any]:
         "won": sum(trade["net"] > 0 for trade in closed),
         "average": sum(trade["net"] / (trade["quantity"] * trade["entry"]) for trade in closed) / len(closed) if closed else None,
         "decided_ms": decided, "next_ms": (now // HOUR_MS + 1) * HOUR_MS,
-        "state": ("not running" if now - seen > GAP_MS else "stopped" if account["stopped_ms"] else "stuck" if late
+        "state": ("not running" if now - (seen or account["started_ms"]) > GAP_MS else "stopped" if account["stopped_ms"] else "stuck" if late
                   else "running" if decided else "starting"),
     }

@@ -514,6 +514,11 @@ def test_trouble_of_the_coin_dip_buyer_is_seen_on_the_overview(client, changes, 
     assert words in client.get("/").text and words in client.get("/coin-dip-buyer").text
 
 
+def test_a_page_says_when_an_account_was_never_looked_after(client):
+    coin_dips(seen_ms=0, started_ms=5)
+    assert "Last look: never." in client.get("/coin-dip-buyer").text
+
+
 def test_the_heat_map_is_the_table_that_decides():
     seen = coin_dip_page.snapshot(None)["table"]
     known = moments.table()

@@ -67,7 +67,7 @@ The second strategy that passes the [strategy check](docs/strategy-check.md): it
 
 ## Coin Dip Buyer
 
-It buys a coin after a deep fall and sells it a day later. That is the one kind of trade that paid when all decisions of the main bot were measured on real prices. It has earned money in most years since 2021 but nothing in the last half year, and it fails the strict check, so it trades on paper only. The main bot runs it.
+It buys a coin after a deep fall and sells it a day later. That is the one kind of trade that paid when all decisions of the main bot were measured on real prices. On past prices it made money in most years since 2021, but nothing in the last half year, and it fails the strict check. So it trades on paper only. The main bot runs it.
 
 - [Its rule, how it was tested, and how to follow it](docs/coin-dip-buyer.md)
 

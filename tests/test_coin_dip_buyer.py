@@ -311,11 +311,12 @@ def test_half_size_after_15_percent_and_the_end_after_30(start):
 
 # ── What others see ───────────────────────────────────────────────
 
-def test_the_states(start, tmp_path):
+def test_the_states(tmp_path, monkeypatch):
     feed = Exchange()
+    monkeypatch.setattr(module.clock_provider, "unix_ms", lambda: feed.now)
     feed.silent.add("candles")
     buyer = CoinDipBuyer(tmp_path / "new.sqlite3", 2_000.0, feed)
-    assert status(buyer.path, feed.now)["state"] == "not running"
+    assert status(buyer.path, feed.now)["state"] == "starting" and status(buyer.path, feed.now + 4 * MINUTE)["state"] == "not running"
     assert minutes(buyer, 2)["state"] == "starting"
     assert minutes(buyer, 90)["state"] == "stuck"
     feed.silent.clear()

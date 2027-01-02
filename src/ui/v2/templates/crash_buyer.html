@@ -24,7 +24,7 @@
     </div>
     {% if a.stopped_ms or not a.running or a.late or a.orders %}
     <p class="desk-decision-empty">
-      {% if not a.running %}Last price check: {{ a.seen or "never" }} UTC. {% endif %}
+      {% if not a.running %}Last price check: {{ a.seen ~ " UTC" if a.seen else "never" }}. {% endif %}
       {% if a.late %}It could not sell {{ a.late|join(", ") }} in time, and keeps trying. {% endif %}
       {% if a.stopped_ms %}It buys nothing more, after its loss limit or the close command. {% endif %}
       {% if a.orders %}Orders: {{ a.orders.get("done", 0) }} traded, {{ a.orders.get("refused", 0) }} traded nothing, {{ a.orders.get("sent", 0) }} waiting for an answer.{% endif %}</p>

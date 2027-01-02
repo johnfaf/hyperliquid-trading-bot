@@ -81,8 +81,8 @@ python -m scripts.coin_dip_buyer check
 
 ## What could go wrong
 
-- **It may not work any more.** Until 2024 a trade brought 2.75% on average, since then 1.09%, and on Hyperliquid's own prices
-  of the last half year nothing.
+- **It may not work any more.** In the test a trade brought 2.75% on average until 2024 and 1.09% since then. On
+  Hyperliquid's own prices of the last half year it was about nothing.
 - **It may have been luck.** See above: it fails the strict check.
 - **It buys what others run from.** LUNA lost 94% in a day in May 2022. With 2.5% in each coin that cost 2.4% of the account.
   Many coins falling on together is worse: the 20 buys of 10 October 2025 cost 8%, those of 10 May 2022 14%.
