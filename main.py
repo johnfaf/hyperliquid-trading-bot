@@ -50,6 +50,7 @@ from src.core.boot import (
     init_database,
     log_persistence_info,
 )
+from src.core.bot_alarm import BotAlarm
 from src.core.health_registry import registry as health_registry
 from src.core.readiness import RuntimeIncidentMonitor
 from src.core.runtime_config import RuntimeConfigManager
@@ -284,6 +285,11 @@ class HyperliquidResearchBot:
             max_retries=3,
         )
         health_registry.register("bg-heartbeat", affects_trading=False)
+
+        self.alarm = BotAlarm(health_registry)
+        self.task_runner.register("bg-alarm", self.alarm.tick, interval_seconds=10)
+        health_registry.register("bg-alarm", affects_trading=False)
+        self._startup_background_task_names.append("bg-alarm")
 
         if self.container.options_scanner:
             self.task_runner.register(
@@ -535,13 +541,15 @@ class HyperliquidResearchBot:
         except Exception as exc:
             self.logger.warning("Kill-switch check failed before trading cycle: %s", exc)
         self._cycle_count += 1
-        run_trading_cycle(self.container, self._cycle_count)
+        worked = run_trading_cycle(self.container, self._cycle_count)
         run_reporting(self.container, self._cycle_count, health_registry)
         heartbeat_active(self.container, health_registry)
         self.runtime_monitor.evaluate_and_alert(
             container=self.container,
             health_registry=health_registry,
         )
+        if worked:
+            self.alarm.worked(trading=True)
 
     def _fast_cycle(self):
         self.runtime_config.poll(self.container)
@@ -550,7 +558,7 @@ class HyperliquidResearchBot:
             self.logger.critical("KILL_SWITCH triggered before fast cycle execution")
             self.running = False
             return
-        run_fast_cycle(self.container, self._fast_cycle_count)
+        worked = run_fast_cycle(self.container, self._fast_cycle_count)
         if getattr(self.container, "_stop_requested", False):
             self.logger.critical("Stop requested during fast cycle; exiting main loop")
             self.running = False
@@ -560,6 +568,8 @@ class HyperliquidResearchBot:
             container=self.container,
             health_registry=health_registry,
         )
+        if worked:
+            self.alarm.worked(trading=False)
 
     def _cancel_live_orders_for_shutdown(self, reason: str) -> None:
         # Use the same entry-only sweep as the file kill switch.

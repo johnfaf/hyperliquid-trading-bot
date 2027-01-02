@@ -714,9 +714,9 @@ def test_bot_shutdown_retries_and_records_the_confirmed_cancel(kill_file, cancel
 
 # --- 7. Bookkeeping failures must not skip live stop management ------------------------------
 
-@pytest.mark.parametrize("broken", ["paper", "daily_pnl", "reconcile", "manage", "audit", None])
+@pytest.mark.parametrize("broken", ["paper", "daily_pnl", "reconcile", "manage", "audit", "balance", None])
 def test_fast_cycle_runs_every_live_exit_step_despite_a_failure(monkeypatch, broken):
-    ran = []
+    ran, harmless = [], broken in ("balance", None)    # The balance is only shown.  It is asked for again a little later
 
     def step(name, result=None):
         def run(*args, **kwargs):
@@ -729,7 +729,7 @@ def test_fast_cycle_runs_every_live_exit_step_despite_a_failure(monkeypatch, bro
     container = SimpleNamespace(
         paper_trader=SimpleNamespace(check_open_positions=step("paper", [])),
         live_trader=SimpleNamespace(
-            snapshot_balance=lambda: None, update_daily_pnl_from_fills=step("daily_pnl"),
+            snapshot_balance=step("balance"), update_daily_pnl_from_fills=step("daily_pnl"),
             manage_open_positions=step("manage", {}), audit_live_order_hygiene=step("audit", {}),
         ),
         copy_trader=SimpleNamespace(scan_top_traders=step("new_copy_trades", [])),
@@ -738,12 +738,12 @@ def test_fast_cycle_runs_every_live_exit_step_despite_a_failure(monkeypatch, bro
     monkeypatch.setattr(fast_cycle, "is_live_trading_active", lambda container: True)
     monkeypatch.setattr(fast_cycle, "sync_shadow_book_to_live", step("reconcile", []))
 
-    fast_cycle.run_fast_cycle(container, cycle_count=5)
+    assert fast_cycle.run_fast_cycle(container, cycle_count=5) is harmless
 
-    assert ran[:5] == ["paper", "daily_pnl", "reconcile", "manage", "audit"]
+    assert ran[:6] == ["paper", "balance", "daily_pnl", "reconcile", "manage", "audit"]
     # A broken step still counts towards the kill switch and still stops new trades.
-    assert ("new_copy_trades" in ran) is (broken is None)
-    assert container._fast_cycle_consecutive_failures == (0 if broken is None else 1)
+    assert ("new_copy_trades" in ran) is harmless
+    assert container._fast_cycle_consecutive_failures == (0 if harmless else 1)
 
 
 # --- 8. Exits must work for coins the exchange lists in mixed case ---------------------------

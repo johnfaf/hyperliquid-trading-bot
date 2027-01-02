@@ -19,9 +19,9 @@ import numpy as np
 import config
 from src.backtest.simulator import DAY_MS, HOUR_MS
 from src.core import clock_provider
+from src.core.email_alarm import Alarm
 from src.data import hyperliquid_client
 from src.signals import crash_dips
-from src.trading.crash_alarm import Alarm
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ MAX_TRIES = 5          # Requests for one coin's history before going on without
 HALVE_AT = 0.15        # Down this much from the start: half-size buys, until half of it is won back
 STOP_AT = 0.30         # Down this much from the start: sell everything and stop for good
 SLOW_MS = 3 * MINUTE_MS   # What happens every minute is overdue after this
+ALARM_GUIDE = "https://github.com/johnfaf/hyperliquid-trading-bot#crash-buyer"   # Short, or phones shrink the whole email
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS account (
     id INTEGER PRIMARY KEY CHECK (id = 1), started_ms INTEGER NOT NULL, start REAL NOT NULL, cash REAL NOT NULL,
@@ -51,6 +52,10 @@ CREATE TABLE IF NOT EXISTS equity (hour INTEGER PRIMARY KEY, value REAL NOT NULL
 
 def path_for(db_path: Optional[str] = None) -> Path:
     return Path(db_path or config.DB_PATH).with_suffix(".crash_buyer.sqlite3")
+
+
+def alarm_for(account: Path) -> Alarm:
+    return Alarm(account, "the crash buyer", ALARM_GUIDE)
 
 
 def take(levels: Sequence[Dict[str, Any]], *, dollars: float = 0.0, quantity: float = 0.0) -> Optional[Tuple[float, float]]:
@@ -84,7 +89,7 @@ class CrashBuyer:
         self._filled_at: Dict[str, int] = {}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         now = self._checked_ms = clock_provider.unix_ms()   # When a price check last worked
-        self.alarm = Alarm(self.path)
+        self.alarm = alarm_for(self.path)
         with closing(self._connect()) as db, db:
             db.executescript(_SCHEMA)
             db.execute("INSERT OR IGNORE INTO account (id, started_ms, start, cash, value, funded_hour) "

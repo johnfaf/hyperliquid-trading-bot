@@ -369,13 +369,15 @@ def _record_fast_cycle_failure(container, exc: Exception) -> None:
                 logger.error("[fast] activate_kill_switch failed during escalation: %s", ks_exc)
 
 
-def run_fast_cycle(container, cycle_count: int) -> None:
+def run_fast_cycle(container, cycle_count: int) -> bool:
     """
     Check SL/TP on open positions and scan for copy-trade signals.
 
     Bookkeeping and live exits are independent: if one step fails, the remaining
     exit steps still run.  The failure is then raised, so it counts towards the
     kill-switch threshold and no new trades are opened on a broken cycle.
+
+    Returns whether all of it worked.
     """
     failures = []
     signal_log.beat()
@@ -391,7 +393,7 @@ def run_fast_cycle(container, cycle_count: int) -> None:
     try:
         if check_file_kill_switch(container):
             logger.critical("[fast] Emergency stop requested by KILL_SWITCH file")
-            return
+            return False
 
         # Always run paper SL/TP monitoring — even when live trading is active,
         # paper positions still need stop-loss/take-profit/time-exit checks.
@@ -413,16 +415,16 @@ def run_fast_cycle(container, cycle_count: int) -> None:
                     container.live_trader.snapshot_balance()
                     _set_snapshot_backoff_state(container, next_try=0.0, failures=0)
                 except Exception as exc:
-                    failures = prior_failures + 1
-                    backoff = min(300.0, float(2 ** min(failures, 8)))
+                    in_a_row = prior_failures + 1
+                    backoff = min(300.0, float(2 ** min(in_a_row, 8)))
                     _set_snapshot_backoff_state(
                         container,
                         next_try=now_ts + backoff,
-                        failures=failures,
+                        failures=in_a_row,
                     )
                     logger.warning(
                         "[fast] snapshot_balance error (failure #%d): %s; backing off %.0fs",
-                        failures,
+                        in_a_row,
                         exc,
                         backoff,
                     )
@@ -467,14 +469,16 @@ def run_fast_cycle(container, cycle_count: int) -> None:
 
         if check_file_kill_switch(container):
             logger.critical("[fast] Emergency stop requested after fast cycle work")
-            return
+            return False
 
         # Clean pass — reset the consecutive-failure counter.
         _record_fast_cycle_success(container)
+        return True
 
     except Exception as exc:
         logger.error("Error in fast cycle: %s", exc)
         _record_fast_cycle_failure(container, exc)
+        return False
 
 
 def _followed_wallet_signals(container) -> list:

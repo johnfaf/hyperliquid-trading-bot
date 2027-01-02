@@ -303,8 +303,9 @@ def status(path: Path, now: Optional[int] = None) -> Dict[str, Any]:
         trades = [{**dict(row), "until": index_dips.RULES[row["why"].split(THEN)[-1]]} for row in db.execute("SELECT * FROM trades ORDER BY id")]
         values = [row["value"] for row in db.execute("SELECT value FROM equity")]
         markets = [{**dict(row), **_seen(_stored(db, row["market"]))} for row in db.execute("SELECT * FROM markets ORDER BY rowid")]
-    closed, last = [trade for trade in trades if trade["closed_ms"]], index_dips.last_session(now)
-    behind = [market["market"] for market in markets if market["done_ms"] < last.closes]
+    closed = [trade for trade in trades if trade["closed_ms"]]
+    done = min(market["done_ms"] for market in markets)
+    due = index_dips.last_session(account["seen_ms"] - LATE_MS).closes   # It had long enough to act on this close
     return {
         **account, "trades": trades, "markets": markets, "open": len(trades) - len(closed), "closed": len(closed),
         "lowest": min(account["start"], account["value"], *values),
@@ -312,8 +313,8 @@ def status(path: Path, now: Optional[int] = None) -> Dict[str, Any]:
         "average": sum(trade["net"] / (trade["quantity"] * trade["entry"]) for trade in closed) / len(closed) if closed else None,
         "next_ms": index_dips.next_session(now).closes,
         "state": ("not running" if now - account["seen_ms"] > GAP_MS else "stopped" if account["stopped_ms"]
-                  else "stuck" if behind and account["seen_ms"] > max(last.closes, account["started_ms"]) + LATE_MS
-                  else "starting" if behind and not any(market["done_ms"] for market in markets)
+                  else "stuck" if done < due and account["seen_ms"] > account["started_ms"] + LATE_MS
+                  else "starting" if not done
                   else "fee" if all((market["fee"] or 0) > MAX_FEE for market in markets) else "running"),
     }
 

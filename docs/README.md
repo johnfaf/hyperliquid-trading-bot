@@ -16,6 +16,7 @@
 ## On the server
 
 - [Update a server](update-server.md): one command for the crash buyers and the paper bot.
+- [Email alarm](email-alarm.md): get an email when the bot stops or hangs, and what to do then.
 - [Private dashboard connection](private-dashboard-access.md): the SSH tunnel to the dashboard.
 - [Release checklist](INVESTMENT_AUDIT_REMEDIATION.md#hardened-paper-release-checklist): how the paper bot is set up and updated step by step, and what an audit asked for.
 - [Settings of the paper bot](audit-paper-1000.env.example): an example file.

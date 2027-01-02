@@ -90,7 +90,8 @@ sudo docker exec hyperliquid-bot python -m scripts.index_dip_buyer status
 
 It decides once a day and buys on about 50 days a year, so most of the time it waits. If the bot was off at a close, it
 sells late, and buys only until the next trading day opens. If the exchange does not answer, it asks again every minute,
-and after five minutes the dashboard says so.
+and after five minutes the dashboard says so. The [email alarm](email-alarm.md) of the main bot tells you when it cannot
+do its job.
 
 - **After two or three months** you can see whether orders cost what the tests assume.
 - **Whether the rules still earn money takes far longer.** It needs about 150 days with a buy, which is three years.
@@ -111,4 +112,6 @@ sudo docker exec hyperliquid-bot python -m scripts.index_dip_buyer close
 
 Not possible: there is no code for it. Hyperliquid's test network does not have these two markets either, so it could not
 even practise orders there. Before anybody builds it, the paper account has to show that costs are as low as in the tests,
-and you have to read the terms of trade.xyz. They exclude people from the USA and from some other countries.
+and you have to read the [terms of trade.xyz](https://trade.xyz/terms). In January 2027 they exclude everybody in the USA,
+Canada and the United Kingdom, in countries under sanctions, and wherever the law forbids such a market or asks for a
+licence. A VPN is forbidden too.

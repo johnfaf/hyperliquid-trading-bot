@@ -1,5 +1,6 @@
 """The pages that say what the bot does right now: Status, Refusals, the two dip buyers, Positions, Traders, Audit and What was tested."""
 import json
+import os
 import re
 import sqlite3
 import time
@@ -16,7 +17,7 @@ from src.core.price_text import price_text
 from src.data import database as db, decision_journal, refusals, signal_log
 from src.notifications import telegram_bot
 from src.signals import index_dips
-from src.trading import crash_buyer, index_dip_buyer
+from src.trading import crash_buyer, crash_report, index_dip_buyer
 from src.ui.reporter import Reporter
 from src.ui.v2 import crash_page, dip_page, parts, refusal_report, state
 from src.ui.v2.app import _TEMPLATES_DIR, create_app
@@ -36,10 +37,10 @@ def bot(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "_DB_PATH", config.DB_PATH)
     db.init_db()
     db.init_paper_account(10_000.0)
-    monkeypatch.setattr(crash_page, "FOLDER", tmp_path / "status")
+    monkeypatch.setattr(crash_report, "FOLDER", tmp_path / "status")
     monkeypatch.setattr(crash_page, "path_for", lambda: tmp_path / "bot.crash_buyer.sqlite3")
     monkeypatch.setattr(config, "PAPER_PORTFOLIO_GUARD_ENABLED", True)
-    crash_page.FOLDER.mkdir()
+    crash_report.FOLDER.mkdir()
     state.reset_components()
     invalidate()
     yield
@@ -243,6 +244,17 @@ def test_entries_that_could_not_be_stored_show_up(monkeypatch):
     assert row("Database")["state"] == parts.LIMITED and "3 entries about ideas could not be stored" in row("Database")["now"]
 
 
+def test_the_email_alarm_says_whether_it_works_and_never_its_address(client, tmp_path):
+    running("bg-alarm")
+    assert row("Email alarm")["state"] == parts.OFF and "docs/email-alarm.md says how to set it up" in row("Email alarm")["now"]
+    file = tmp_path / "bot.alarm"
+    file.write_text("https://hc-ping.com/abcdef01-2345-6789-abcd-ef0123456789")
+    assert row("Email alarm")["state"] == parts.ON
+    assert "Email alarm" in client.get("/running").text and "abcdef01" not in client.get("/running").text
+    os.utime(file, (time.time() - 7_260,) * 2)
+    assert row("Email alarm")["state"] == parts.BROKEN and "The last signal got through 2 hours ago" in row("Email alarm")["now"]
+
+
 def test_a_source_shows_what_its_ideas_became(client):
     running("options_flow")
     refuse("Low confidence 14% < 40%", source="options_flow")
@@ -348,7 +360,7 @@ def account(kind="paper", ago_s=20, **changes):
             "value": 2_050.0, "lowest": 1_990.0, "open": 0, "closed": 0, "won": 0, "average": None, "btc_dip": -0.001,
             "btc_needs": -0.012, "book_cost": None, "orders": {}, "trades": [], "late": [], "alarm": "on", "alarm_ms": now,
             "lock": ["the paper account has finished 0 of 3 crash days"], **changes}
-    (crash_page.FOLDER / f"{kind}.json").write_text(json.dumps(seen))
+    (crash_report.FOLDER / f"{kind}.json").write_text(json.dumps(seen))
 
 
 def trade(days_ago, coin="ETH", closed=True):
@@ -395,7 +407,7 @@ def test_real_money_is_shown_as_locked_until_the_lock_opens():
 
 def test_an_unreadable_account_is_named_and_the_others_stay(client):
     account("test")
-    (crash_page.FOLDER / "paper.json").write_text("{")
+    (crash_report.FOLDER / "paper.json").write_text("{")
     text = client.get("/crash-buyer").text
     assert "The account cannot be read: Paper money, in its own container." in text and "Play money" not in text
     assert "Test orders" in text and "No crash buyer reports here yet." not in text

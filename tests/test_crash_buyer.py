@@ -15,9 +15,10 @@ import config
 from scripts import crash_buyer as command
 from scripts import strategy_check
 from src.backtest.simulator import DAY_MS, HOUR_MS
+from src.core import email_alarm
 from src.signals.crash_dips import Rule, dips, most_traded, normal_move, orders
-from src.trading import crash_alarm, crash_report
-from src.trading.crash_buyer import CrashBuyer, path_for, status, take
+from src.trading import crash_report
+from src.trading.crash_buyer import ALARM_GUIDE, CrashBuyer, alarm_for, path_for, status, take
 
 MINUTE = 60_000
 NOON = 20_000 * DAY_MS + 12 * HOUR_MS
@@ -347,7 +348,7 @@ ADDRESS = "https://hc-ping.com/abcdef01-2345-6789-abcd-ef0123456789"   # Made up
 
 class Service:
     """Healthchecks.io with one new check, as its published source code works.  Nobody changed the check's settings."""
-    period, grace = DAY_MS, HOUR_MS
+    period, grace, guide = DAY_MS, HOUR_MS, ALARM_GUIDE
 
     def __init__(self):
         self.now, self.status, self.reported, self.started = NOON, "new", None, None
@@ -363,7 +364,7 @@ class Service:
         assert event in {"", "/start", "/fail"}
         self.signals.append((self.now, event))
         lines = data.decode().splitlines()
-        assert max(len(line) for line in lines if line != crash_alarm.GUIDE) <= 45 and lines[-1] == crash_alarm.GUIDE
+        assert max(len(line) for line in lines if line != self.guide) <= 45 and lines[-1] == self.guide
         self.last = " ".join(" ".join(lines).split())
         if event == "/start":
             self.started = self.now
@@ -387,7 +388,7 @@ class Service:
 @pytest.fixture
 def service(monkeypatch):
     fake = Service()
-    monkeypatch.setattr(crash_alarm.requests, "post", fake.post)
+    monkeypatch.setattr(email_alarm.requests, "post", fake.post)
     return fake
 
 
@@ -396,7 +397,7 @@ def watched(open_account, service):
     """A crash buyer with an alarm, the time that is now, and a way to let time pass for both it and the service."""
     buyer, now = open_account()
     buyer._checked_ms = now
-    crash_alarm.file_for(buyer.path).write_text(ADDRESS)
+    email_alarm.file_for(buyer.path).write_text(ADDRESS)
 
     def live(now, minutes, buyer=buyer):
         for t in range(now, now + minutes * MINUTE, MINUTE):
@@ -423,7 +424,7 @@ def test_an_email_comes_an_hour_after_it_goes_silent(watched, service, exchange)
     service.wait_until(last + HOUR_MS)
     ((state, when, text),) = service.emails
     assert (state, when) == ("DOWN", last + HOUR_MS)
-    assert "all is well, and it holds ETH, SOL. If the subject says DOWN, nothing was heard" in text and crash_alarm.utc(last) in text
+    assert "all is well, and it holds ETH, SOL. If the subject says DOWN, nothing was heard" in text and email_alarm.utc(last) in text
 
     live(last + 3 * HOUR_MS, 15, CrashBuyer(buyer.path, feed=exchange))
     assert [e[0] for e in service.emails] == ["DOWN", "UP"]
@@ -534,7 +535,7 @@ def test_an_email_says_what_is_wrong(watched, service, exchange, monkeypatch, tr
 def test_only_another_kind_of_trouble_causes_another_email(watched, service):
     """Else something harmless that goes on for a week would hide that a coin cannot be sold."""
     buyer, now, _ = watched
-    alarm, minute = crash_alarm.Alarm(buyer.path), 0
+    alarm, minute = alarm_for(buyer.path), 0
 
     def emails(minutes, *troubles):
         """What was sent while these were reported in turn, one each minute."""
@@ -555,7 +556,7 @@ def test_only_another_kind_of_trouble_causes_another_email(watched, service):
     up, down = emails(1, *worse[::-1])
     assert up == ("UP", "") and down[0] == "DOWN" and down[1] in worse
     told, other = down[1], worse[1 - worse.index(down[1])]
-    since = f"wrong since {crash_alarm.utc(began + 129 * MINUTE)}: {told}"
+    since = f"wrong since {email_alarm.utc(began + 129 * MINUTE)}: {told}"
     assert since in service.last and emails(300, told, told, other) == [] and since in service.last
     ((state, _),) = emails(10, "")
     assert state == "UP" and "all is well" in service.last
@@ -585,10 +586,20 @@ def test_a_broken_alarm_does_not_disturb_trading(watched, service, exchange, ans
     assert [event for _, event in service.signals] == ["", "/start"]
 
 
-def test_a_fault_in_the_alarm_itself_does_not_disturb_trading(watched, exchange, monkeypatch, caplog):
+def test_when_it_cannot_see_how_it_is_doing_it_goes_on_trading_and_says_so(watched, service, exchange, monkeypatch, caplog):
     buyer, now, live = watched
     crash(exchange, sol=1.0)
     monkeypatch.setattr(buyer, "_report", lambda now: {}[now])
+    live(now, 40)
+    assert [t["coin"] for t in trades(buyer)] == ["ETH"] and "cannot see how it is doing" in caplog.text
+    ((state, _, text),) = service.emails
+    assert state == "DOWN" and "it cannot see how it is doing: KeyError" in text
+
+
+def test_a_fault_in_the_alarm_itself_does_not_disturb_trading(watched, exchange, monkeypatch, caplog):
+    buyer, now, live = watched
+    crash(exchange, sol=1.0)
+    monkeypatch.setattr(buyer.alarm, "_send", lambda *_: {}["fault"])
     live(now, 10)
     assert [t["coin"] for t in trades(buyer)] == ["ETH"] and "the email alarm failed" in caplog.text
 
@@ -596,22 +607,33 @@ def test_a_fault_in_the_alarm_itself_does_not_disturb_trading(watched, exchange,
 def test_without_an_alarm_nothing_is_sent(watched, service, exchange):
     buyer, now, live = watched
     now = live(now, 10)
-    crash_alarm.file_for(buyer.path).unlink()
+    email_alarm.file_for(buyer.path).unlink()
     service.signals.clear()
     now = live(now, 30)
     exchange.silent = {"mids"}
     now = live(now, 90)
     assert service.signals == []
-    crash_alarm.file_for(buyer.path).write_text(ADDRESS)            # Set up in the middle of some trouble
+    email_alarm.file_for(buyer.path).write_text(ADDRESS)            # Set up in the middle of some trouble
     now = live(now, 25)
     assert service.signals == []                                    # It only counts from now on
     live(now, 10)
-    assert service.signals[0][1] == "/fail"
+    assert [event for _, event in service.signals][:2] == ["", "/fail"]
+
+
+def test_trouble_is_told_although_the_test_email_of_the_set_up_said_down_already(watched, service, exchange):
+    buyer, now, live = watched
+    exchange.silent = {"mids"}
+    service.now = now
+    email_alarm.file_for(buyer.path).unlink()
+    alarm_for(buyer.path).arm(ADDRESS)
+    live(now, 60)
+    assert [state for state, *_ in service.emails] == ["DOWN", "UP", "DOWN"]
+    assert "no price check has worked" in service.emails[-1][2]
 
 
 def test_setting_up_the_alarm(watched, service, exchange, monkeypatch, capsys):
     buyer, now, live = watched
-    file = crash_alarm.file_for(buyer.path)
+    file = email_alarm.file_for(buyer.path)
     file.unlink()
     service.wait_until(now)
 
@@ -647,7 +669,7 @@ def test_setting_up_the_alarm(watched, service, exchange, monkeypatch, capsys):
 
 def test_status_says_whether_the_alarm_works(watched, service, exchange, monkeypatch, capsys):
     buyer, now, live = watched
-    file, touch = crash_alarm.file_for(buyer.path), os.utime
+    file, touch = email_alarm.file_for(buyer.path), os.utime
 
     def shown(at):
         monkeypatch.setattr(command.time, "time", lambda: at / 1000)
@@ -655,7 +677,7 @@ def test_status_says_whether_the_alarm_works(watched, service, exchange, monkeyp
         return capsys.readouterr().out
 
     # Files get the real time, so move it to the made-up one
-    monkeypatch.setattr(crash_alarm.os, "utime", lambda path: touch(path, (service.now / 1000, service.now / 1000)))
+    monkeypatch.setattr(email_alarm.os, "utime", lambda path: touch(path, (service.now / 1000, service.now / 1000)))
     now = live(now, 12)
     assert "Email alarm: on" in shown(now)
     service.answer = lambda url: SimpleNamespace(status_code=200, text="OK (not found)")
@@ -665,7 +687,7 @@ def test_status_says_whether_the_alarm_works(watched, service, exchange, monkeyp
     late = shown(now + HOUR_MS)                                     # It does not run at all: then the email is on its way
     assert "NOT RUNNING" in late and "Email alarm: on" in late
     file.unlink()
-    assert f"Email alarm: off. How to set it up: {crash_alarm.GUIDE}" in shown(now)
+    assert f"Email alarm: off. How to set it up: {ALARM_GUIDE}" in shown(now)
 
 
 class Rounds:
@@ -686,7 +708,7 @@ def test_the_dashboard_hears_how_it_goes_but_no_secret(open_account, exchange, t
     buyer, now = open_account()
     crash(exchange)
     now = run(buyer, now, 1)
-    crash_alarm.file_for(buyer.path).write_text(ADDRESS)
+    email_alarm.file_for(buyer.path).write_text(ADDRESS)
     folder, writes, write = tmp_path / "shown", [], crash_report.write
     folder.mkdir()
     monkeypatch.setenv("CRASH_BUYER_STATUS_DIR", str(folder))
@@ -697,8 +719,9 @@ def test_the_dashboard_hears_how_it_goes_but_no_secret(open_account, exchange, t
     assert command.main(["run", "--file", str(buyer.path)]) == 0
     assert len(writes) == 3 and [f.name for f in folder.iterdir()] == ["paper.json"]    # Once a minute, whole files only
     text = (folder / "paper.json").read_text()
-    assert ADDRESS not in text and crash_alarm.ID.search(text) is None
+    assert ADDRESS not in text and email_alarm.ID.search(text) is None
     seen = crash_report.read(folder / "paper.json", now)
+    assert seen["alarm_mark"] == email_alarm.mark(ADDRESS + "\n") != email_alarm.mark(ADDRESS[:-1])
     assert seen["running"] and seen["trades"] == trades(buyer) and len(seen["trades"]) == 2
     assert seen["lock"] == ["the paper account has finished 0 of 3 crash days"]
     assert not crash_report.read(folder / "paper.json", now + 10 * MINUTE)["running"]
@@ -731,7 +754,7 @@ def test_the_link_in_the_emails_leads_to_the_guide():
     def headings(file):
         return {h.lower().replace(" ", "-") for h in re.findall(r"^#+ (.+)$", (ROOT / file).read_text(), re.M)}
 
-    assert crash_alarm.GUIDE.split("#")[1] in headings("README.md") and len(crash_alarm.GUIDE) < 65
+    assert ALARM_GUIDE.split("#")[1] in headings("README.md") and len(ALARM_GUIDE) < 65
     assert "(docs/crash-buyer.md#email-alarm)" in (ROOT / "README.md").read_text() and "email-alarm" in headings("docs/crash-buyer.md")
 
 
