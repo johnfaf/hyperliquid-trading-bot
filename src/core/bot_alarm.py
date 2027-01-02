@@ -1,4 +1,4 @@
-"""What the main bot tells its email alarm: whether it still works, and with it the two dip buyers.
+"""What the main bot tells its email alarm: whether it still works, and with it the accounts that run inside it.
 
 This runs in a thread of its own.  When the main loop hangs, nothing else notices: the other parts go on, and so does
 the dashboard.  When the whole bot is down, the alarm falls silent, and that causes an email too.
@@ -15,7 +15,7 @@ from src.core.email_alarm import MINUTE_MS, Alarm, utc
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
 from src.data import database as db
 from src.data.hyperliquid_client import get_all_mids
-from src.trading import coin_dip_buyer, index_dip_buyer
+from src.trading import coin_dip_buyer, index_dip_buyer, joint_account
 
 GUIDE = "https://github.com/johnfaf/hyperliquid-trading-bot#email-alarm"   # Short, or phones shrink the whole email
 HOUR_MS = 60 * MINUTE_MS
@@ -25,7 +25,8 @@ FAILED_MS = 15 * MINUTE_MS    # A part that keeps failing is started again after
 MIN_FREE = 2e9                # Bytes on the disk.  Everything on the server stops when it is full
 # The accounts that run inside the bot, the setting that switches each one on, and what it acts on
 BUYERS = (("the index dip buyer", "INDEX_DIP_BUYER_ENABLED", index_dip_buyer, "the last close of the stock market"),
-          ("the coin dip buyer", "COIN_DIP_BUYER_ENABLED", coin_dip_buyer, "the prices of the last hour"))
+          ("the coin dip buyer", "COIN_DIP_BUYER_ENABLED", coin_dip_buyer, "the prices of the last hour"),
+          ("the joint account", "JOINT_ACCOUNT_ENABLED", joint_account, None))     # It follows others, and acts on nothing
 
 
 def alarm() -> Alarm:
@@ -64,7 +65,7 @@ class BotAlarm:
             if what not in told:
                 return f"{what}: {details}" if details else what, ""
         count = len(db.get_open_paper_trades())
-        held = [f"{count} paper trade{'s' * (count != 1)}", *(f"{name} {buyer['open']}" for name, buyer in buyers.items() if buyer)]
+        held = [f"{count} paper trade{'s' * (count != 1)}", *(f"{name} {buyer['open']}" for name, buyer in buyers.items() if buyer and "open" in buyer)]
         return "", ", ".join(held) + (f". You know already that {' and that '.join(told)}" if told else "")
 
     def _wrong(self, now: int, buyers: Mapping[str, Optional[Mapping[str, Any]]]) -> Iterator[Tuple[str, str, bool]]:
@@ -83,7 +84,7 @@ class BotAlarm:
             if not buyer:
                 yield f"{name} has not started", "", False
             elif buyer["state"] == "not running":
-                yield f"{name} does not look at its markets any more", "", False
+                yield f"{name} does not work any more", "", False
             elif now // HOUR_MS > buyer["hour"] + 1:
                 yield f"{name} gets no answer from the exchange", "", False
             elif buyer["state"] == "stuck":
@@ -92,6 +93,10 @@ class BotAlarm:
                 yield f"{name} has stopped for good, by its loss limit or the close command", "", True
             elif buyer and buyer["state"] == "fee":
                 yield f"{name} buys nothing, because an order there costs too much now", "", True
+            elif buyer and buyer["state"] == "pool":
+                yield "Hyperliquid's own pool has lost money", f"it is {buyer['fall']:.1%} below its best value", True
+            elif buyer and buyer["state"] == "waiting":
+                yield f"{name} does not hear from the {' and the '.join(buyer['silent'])}", "", True
         free = shutil.disk_usage(Path(config.DB_PATH).resolve().parent).free
         if free < MIN_FREE:
             yield "the disk is nearly full", f"{free / 1e9:.1f} GB left", True

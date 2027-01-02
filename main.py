@@ -364,6 +364,20 @@ class HyperliquidResearchBot:
                 self._startup_background_task_names.append("bg-coin-dip-buyer")
             except Exception as exc:
                 self.logger.warning("Coin dip buyer not started: %s", exc)
+        if config.JOINT_ACCOUNT_ENABLED:
+            try:
+                from src.trading import joint_account
+
+                self.task_runner.register(
+                    "bg-joint-account",
+                    joint_account.JointAccount(joint_account.path_for(), config.JOINT_ACCOUNT_BALANCE).tick,
+                    interval_seconds=20,
+                    max_retries=10,
+                )
+                health_registry.register("bg-joint-account", affects_trading=False)
+                self._startup_background_task_names.append("bg-joint-account")
+            except Exception as exc:
+                self.logger.warning("Joint account not started: %s", exc)
 
         from src.analysis import refused_signals
 

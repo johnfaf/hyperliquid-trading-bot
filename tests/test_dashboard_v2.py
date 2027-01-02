@@ -17,6 +17,7 @@ pytest.importorskip("starlette")
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from src.data import database
 from src.signals.calibration import CalibrationTracker
 from src.ui.v2 import state as v2_state
 from src.ui.v2.app import create_app
@@ -26,6 +27,7 @@ from src.ui.v2.app import create_app
 def app(tmp_path, monkeypatch):
     monkeypatch.delenv("DASHBOARD_AUTH_TOKEN", raising=False)
     monkeypatch.delenv("DASHBOARD_PUBLIC_READ", raising=False)
+    database.init_db()  # A test before this one may have left a database with a few of its tables
     v2_state.reset_components()
     cal = CalibrationTracker(db_path=str(tmp_path / "cal.db"))
     # Seed enough records that the global summary returns non-None.

@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import config
 from scripts import publish_dashboard_status as publisher
+from src.data import database
 from src.ui.v2.app import create_app
 from src.ui.v2.desk import host_status
 from src.ui.v2.state import reset_components
@@ -54,6 +55,7 @@ def test_overview_uses_eligible_paper_costs(tmp_path, monkeypatch, operator_sess
     monkeypatch.setattr(config, "LIVE_TRADING_ENABLED", False)
     path = tmp_path / "bot.db"
     monkeypatch.setattr(config, "DB_PATH", str(path))
+    monkeypatch.setattr(database, "_DB_PATH", str(path))
     reset_components()
     now = datetime.now(timezone.utc).isoformat()
     with closing(sqlite3.connect(path)) as db, db:

@@ -17,9 +17,9 @@ from src.core.price_text import price_text
 from src.data import database as db, decision_journal, refusals, signal_log
 from src.notifications import telegram_bot
 from src.signals import index_dips, moments
-from src.trading import coin_dip_buyer, crash_buyer, crash_report, index_dip_buyer
+from src.trading import coin_dip_buyer, crash_buyer, crash_report, index_dip_buyer, joint_account
 from src.ui.reporter import Reporter
-from src.ui.v2 import coin_dip_page, crash_page, dip_page, parts, refusal_report, state
+from src.ui.v2 import coin_dip_page, crash_page, dip_page, joint_page, parts, refusal_report, state
 from src.ui.v2.app import _TEMPLATES_DIR, create_app
 from src.ui.v2.cache import invalidate
 from src.ui.v2.routers import audit, tested, traders
@@ -27,7 +27,8 @@ from src.ui.v2.trade_review import open_book
 from src.ui.v2.words import plain
 
 NOW = datetime.now(timezone.utc)
-PAGES = ("/running", "/refusals", "/crash-buyer", "/index-dip-buyer", "/coin-dip-buyer", "/positions", "/traders", "/audit", "/tested")
+PAGES = ("/running", "/refusals", "/joint-account", "/crash-buyer", "/index-dip-buyer", "/coin-dip-buyer", "/positions", "/traders", "/audit",
+         "/tested")
 
 
 @pytest.fixture(autouse=True)
@@ -515,6 +516,57 @@ def test_trouble_of_the_coin_dip_buyer_is_seen_on_the_overview(client, changes, 
     coin_dips(**changes)
     assert coin_dip_page.snapshot(coin_dip_buyer.path_for())["state"] == (words, tone)
     assert words in client.get("/").text and words in client.get("/coin-dip-buyer").text
+
+
+# ── Joint account ────────────────────────────────────────────────
+
+def joint(ago_s=20, silent=(), fall=0.0, hours=30, **changes):
+    """The account 30 hours after a gain of the crash buyer, with the index dip buyer at half size."""
+    now, path = int(time.time() * 1000), joint_account.path_for()
+    hour = (now - joint_account.LOOK_MS) // 3_600_000
+    joint_account.JointAccount(path, 2_000.0, feed=None, buyers={"crash": None, "dips": None})
+    with sqlite3.connect(path) as file:
+        for name, value in {"value": 2_031.5, "pool": 1_001.5, "seen_ms": now - ago_s * 1000, "hour": hour, **changes}.items():
+            file.execute(f"UPDATE account SET {name} = ?", (value,))
+        file.execute("UPDATE pool SET growth = ?, yearly = .0672", (1 - fall,))
+        file.executemany("UPDATE buyers SET invested = ?, size = ?, seen_ms = ?, silent = ? WHERE buyer = ?", [
+            (.05, 1, now, "crash" in silent, "crash"), (.66, .5, 0, "dips" in silent, "dips")])
+        file.executemany("INSERT INTO equity VALUES (?, ?, ?, ?, ?)", [(hour - hours, 1_970, -30, 0, 0), *(
+            (h, 2_031.5, 50 if h == hour else 0, 10 if h == hour else 0, 1.5 if h == hour else 0) for h in range(hour - hours + 1, hour + 1))])
+
+
+def test_the_joint_account_shows_what_each_part_brought(client):
+    assert "No account to show." in client.get("/joint-account").text and "No account" in client.get("/").text
+    joint()
+    invalidate()
+    text = client.get("/joint-account").text
+    for shown in ("$2,031.50", "+1.6% since", "Lowest -1.5%", "The server costs $20.00 a month", "$1,001.50", "49% of the account", "below 40% or above 60%",
+                  "$771.97", "Carried by $1,030.00 outside the pool", "Account +$31.50", "Without the pool +$30.00", "<polyline", "Holds 5% of the account",
+                  "Holds 33% of the account, at half size", "At its best value. The exchange shows 6.7% a year for it", "+$20.00", "+$10.00", "+$1.50"):
+        assert shown in text, shown
+    assert "+1.6% so far" in client.get("/").text and "desk-decision-empty" not in text
+    lines = dict(re.findall(r'line-(\w+)" points="([^"]+)"', text))
+    account, without = ([float(point.split(",")[1]) for point in lines[name].split()] for name in ("account", "without"))
+    assert f'y1="{account[0]}"' in text and account[0] == without[0]             # Both begin at nothing, where the line of zero is
+    assert account[1] == without[1] > account[0] > without[-1] > account[-1]     # Down at first, and the pool's gain on top at the end
+    joint_account.path_for().write_text("not a database")
+    invalidate()
+    assert "No account to show." in client.get("/joint-account").text
+
+
+@pytest.mark.parametrize("changes, badge, tone, words", [
+    ({"ago_s": 600}, "Not running", "bad", "Last look: "), ({"ago_s": 600, "seen_ms": 0, "started_ms": 5}, "Not running", "bad", "Last look: never."),
+    ({"stopped_ms": 5, "pool": 0}, "Stopped for good", "bad", "Taken out"), ({"hour": 5}, "Asks about the pool", "neutral", "It asks again every minute"),
+    ({"fall": .025}, "The pool lost money", "warn", "The pool is 2.5% below its best value."),
+    ({"silent": ("crash",)}, "No crash buyer", "warn", "install it again"),
+    ({"silent": ("crash", "dips")}, "No crash buyer and no index dip buyer", "warn", "No report yet"),
+    ({"hours": 5}, "+1.6% so far", "good", "Where the result comes from"),
+])
+def test_trouble_of_the_joint_account_is_seen_on_the_overview(client, changes, badge, tone, words):
+    joint(**changes)
+    assert joint_page.snapshot(joint_account.path_for())["state"] == (badge, tone)
+    text = client.get("/joint-account").text
+    assert badge in client.get("/").text and badge in text and words in text and ("<polyline" in text) is ("hours" not in changes)
 
 
 def test_a_page_says_when_an_account_was_never_looked_after(client):

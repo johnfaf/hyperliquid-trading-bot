@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge, money %}
+{% macro share(part) %}{% set shown = (100 * part)|round(1) %}{{ ("%+.1f%%" if shown else "%.1f%%")|format(shown or 0) }}{% endmacro %}
+{% macro dollars(amount) %}<span class="{{ 'tone-text-bad' if amount <= -0.005 else 'tone-text-good' if amount >= 0.005 }}">{{ money(amount, true) }}</span>{% endmacro %}
+{% block content %}
+{% set a = report.account %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("layers", 15) }} Crash buyer, index dip buyer and Hyperliquid's own pool</div><h1>Joint account</h1>
+      <p class="desk-muted">Paper money. Half of it lies in the pool, which earns most in crashes &middot; <a class="desk-table-link" href="{{ report.guide }}" target="_blank" rel="noopener noreferrer">How it was tested</a></p></div>
+    <div class="desk-actions">{{ badge(*report.state) }}<time datetime="{{ report.updated.isoformat() }}">As of {{ report.updated.strftime("%H:%M UTC") }}</time>
+      <a href="/joint-account" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
+  </header>
+  {% if not a %}
+  <section class="desk-panel"><p class="desk-decision-empty">No account to show. The main bot creates it unless JOINT_ACCOUNT_ENABLED is false, and backups open without it.</p></section>
+  {% else %}
+  <section class="desk-kpis" aria-label="Results">
+    <div><span>Account</span><strong>{{ money(a.value) }}</strong><small>{{ share(a.value / a.start - 1) }} since {{ a.started }} &middot; Lowest {{ share(a.lowest / a.start - 1) }}</small></div>
+    <div><span>After paying the server</span><strong>{{ money(a.value - a.server) }}</strong><small>{{ share((a.value - a.server) / a.start - 1) }} &middot; The server costs {{ money(report.cost) }} a month</small></div>
+    <div><span>In the pool</span><strong>{{ money(a.pool) }}</strong><small>{% if a.stopped_ms %}Taken out{% else %}{{ "{:.0%}".format(a.pool / a.value) }} of the account &middot; Back to half when below {{ "{:.0%}".format(report.least) }} or above {{ "{:.0%}".format(report.most) }}{% endif %}</small></div>
+    <div><span>In the market now</span><strong>{{ money(a.invested) }}</strong><small>Carried by {{ money(a.value - a.pool) }} outside the pool</small></div>
+  </section>
+  {% if a.state != "running" %}
+  <section class="desk-panel"><p class="desk-decision-empty">
+    {% if a.state == "not running" %}Last look: {{ a.seen ~ " UTC" if a.seen else "never" }}. {% endif %}
+    {% if a.state == "asking" %}The exchange gives no answer about the pool. It asks again every minute, and then adds what was earned meanwhile. {% endif %}
+    {% if a.stopped_ms %}Everything is taken out, after its loss limit or the close command.
+    {% else %}
+    {% if a.state == "pool" %}The pool is {{ "{:.1%}".format(a.fall) }} below its best value. From June 2024 to January 2027 it was never more than 0.9% below, on the dates that the exchange shows. With real money in the pool, look for news about Hyperliquid and read the guide before you take it out. {% endif %}
+    {% for name in a.silent %}It does not hear from the {{ name }}. What that one earns meanwhile is added when it is back. {% if name == "crash buyer" %}If it runs in its own container, <a class="desk-table-link" href="/crash-buyer#connect">install it again</a>. {% endif %}{% endfor %}
+    {% endif %}</p></section>
+  {% endif %}
+  {% if a.chart %}
+  <section class="desk-panel" id="joint-chart">
+    <div class="desk-panel-heading"><div><h2>Gain or loss</h2><p>With the pool, and without what it brought</p></div>
+      <ul class="chart-legend"><li><i class="line-account"></i>Account {{ money(a.chart.account, true) }}</li><li><i class="line-without"></i>Without the pool {{ money(a.chart.without, true) }}</li></ul></div>
+    <div class="desk-chart">
+      <svg viewBox="-6 0 612 170" preserveAspectRatio="none" role="img" aria-label="Gain or loss of the account since {{ a.started }}, with and without the pool">
+        <path class="chart-grid" d="M0 18H600M0 52H600M0 86H600M0 120H600M0 154H600"/>
+        <line class="chart-zero" x1="0" x2="600" y1="{{ a.chart.zero }}" y2="{{ a.chart.zero }}"/>
+        <polyline class="chart-line line-without" points="{{ a.chart.lines[1] }}" vector-effect="non-scaling-stroke"/>
+        <polyline class="chart-line line-account" points="{{ a.chart.lines[0] }}" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <div class="desk-chart-axis"><span>{{ a.started }}</span><span><i></i> As at the start</span><span>Now</span></div>
+    </div>
+  </section>
+  {% endif %}
+  <section class="desk-panel" id="joint-parts">
+    <div class="desk-panel-heading"><div><h2>Where the result comes from</h2><p>Since {{ a.started }}. The two buyers trade for the whole account, as large as in their own accounts. The pool works with its half only</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="Where the result comes from">
+      <table class="desk-table"><thead><tr><th scope="col">Part</th><th scope="col">Now</th><th scope="col">Brought</th></tr></thead>
+        <tbody>{% for name, link, does, brought in a.parts %}
+          <tr><th scope="row"><a class="desk-table-link" href="{{ link }}"{% if link[0] != "/" %} target="_blank" rel="noopener noreferrer"{% endif %}>{{ name }}</a></th><td>{{ does }}</td><td>{{ dollars(brought) }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+  </section>
+  <section class="desk-panel" id="joint-weeks">
+    <div class="desk-panel-heading"><div><h2>Week by week</h2><p>Newest first, from Monday to Sunday. The pool has to earn in weeks in which the crash buyer loses</p></div></div>
+    {% if a.weeks %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Week by week">
+      <table class="desk-table review-table"><thead><tr><th scope="col">Week from</th><th scope="col">Result</th><th scope="col">Crash buyer</th><th scope="col">Index dip buyer</th><th scope="col">Pool</th><th scope="col">Account then</th></tr></thead>
+        <tbody>{% for w in a.weeks %}
+          <tr><th scope="row">{{ w.monday }}</th><td>{{ share(w.value / w.before - 1) }}</td><td>{{ dollars(w.crash) }}</td><td>{{ dollars(w.dips) }}</td><td>{{ dollars(w.pool) }}</td><td>{{ money(w.value) }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+    {% else %}<p class="desk-decision-empty">Nothing to show yet.</p>{% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

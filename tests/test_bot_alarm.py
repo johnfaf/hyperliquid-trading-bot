@@ -1,4 +1,4 @@
-"""The main bot's email alarm: an email when it stops, hangs or fails, or when one of its dip buyers cannot do its job."""
+"""The main bot's email alarm: an email when it stops, hangs or fails, or when an account inside it cannot do its job."""
 import contextlib
 import json
 import os
@@ -18,8 +18,8 @@ from src.core.cycles import trading_cycle
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
 from src.data import database as db
 from src.signals.index_dips import Day, session
-from src.trading import coin_dip_buyer, crash_report, index_dip_buyer
-from tests import test_coin_dip_buyer
+from src.trading import coin_dip_buyer, crash_report, index_dip_buyer, joint_account
+from tests import test_coin_dip_buyer, test_joint_account
 from tests.test_crash_buyer import ADDRESS, Service
 from tests.test_index_dip_buyer import ALL_THREE, MON, TUE, WED, Exchange, quiet, rising
 
@@ -47,7 +47,7 @@ class Bot:
         self.health.register("bg-housekeeping")
         self.start()
         self.dips = index_dip_buyer.IndexDipBuyer(index_dip_buyer.path_for(), 2_000, exchange)
-        self.coins = None
+        self.coins = self.joint = None
 
     def start(self):
         self.alarm = bot_alarm.BotAlarm(self.health)
@@ -63,6 +63,8 @@ class Bot:
             if self.coins:
                 for self.coins.feed.now in range(self.now, self.now + MINUTE, 20_000):
                     self.coins.tick(self.coins.feed.now)
+            if self.joint:
+                self.joint.tick()
             if self.rounds and (self.trading_rounds or self.now // MINUTE % 15):
                 self.alarm.worked(trading=self.now // MINUTE % 15 == 0)
             self.health.set_status("bg-housekeeping", SubsystemState.FAILED if self.failed(self.now // MINUTE) else SubsystemState.HEALTHY)
@@ -79,6 +81,7 @@ def bot(tmp_path, monkeypatch, service):
     """One whose alarm is set up and has reported for an hour."""
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "bot.db"))
     monkeypatch.setattr(config, "COIN_DIP_BUYER_ENABLED", False)
+    monkeypatch.setattr(config, "JOINT_ACCOUNT_ENABLED", False)
     monkeypatch.setattr(db, "get_open_paper_trades", lambda: [{}, {}])
     monkeypatch.setattr(bot_alarm.shutil, "disk_usage", lambda folder: SimpleNamespace(free=15e9))
     monkeypatch.setattr(bot_alarm, "get_all_mids", lambda: {"BTC": 87_000.0} if bot.prices else {})
@@ -192,7 +195,7 @@ def cannot_read_its_account(bot, monkeypatch):
     (hangs, 52, "it hangs or keeps failing: no good round since 2027-03-08 18:59 UTC"),
     (fails_every_trading_round, 82, "it cannot look for new trades: no good look since 2027-03-08 18:45 UTC"),
     (fails_one_trading_round_in_two, None, None),
-    (has_a_dip_buyer_that_hangs, 40, "the index dip buyer does not look at its markets any more"),
+    (has_a_dip_buyer_that_hangs, 40, "the index dip buyer does not work any more"),
     (gets_no_prices_for_it, 90, "the index dip buyer gets no answer from the exchange"),
     (gets_no_closing_prices, 160, "the index dip buyer could not act on the last close of the stock market"),
     (never_started_it, 35, "the index dip buyer has not started"),
@@ -238,7 +241,7 @@ def test_it_tells_about_the_coin_dip_buyer_too(both, service):
 
 
 @pytest.mark.parametrize("trouble, within, words", [
-    ("hangs", 40, "the coin dip buyer does not look at its markets any more"),
+    ("hangs", 40, "the coin dip buyer does not work any more"),
     ("has no file", 35, "the coin dip buyer has not started"),
     ("contexts", 150, "the coin dip buyer gets no answer from the exchange"),
     ("candles", 130, "the coin dip buyer could not act on the prices of the last hour"),
@@ -266,6 +269,57 @@ def test_what_can_be_wrong_with_the_coin_dip_buyer(both, service, monkeypatch, t
         return
     ((state, when, text),) = service.emails
     assert state == "DOWN" and words in text and began + 29 * MINUTE <= when <= began + within * MINUTE
+
+
+@pytest.fixture
+def joint(bot, service, monkeypatch):
+    """One with the joint account, whose pool and buyers a test can change."""
+    monkeypatch.setattr(config, "JOINT_ACCOUNT_ENABLED", True)
+    world = test_joint_account.World()
+    bot.joint = joint_account.JointAccount(joint_account.path_for(), 2_000, world, {buyer: world.hear(buyer) for buyer in ("crash", "dips")})
+    bot.live(60)
+    assert service.emails == [] and "2 paper trades, the index dip buyer 0. If" in service.last
+    return bot
+
+
+@pytest.mark.parametrize("trouble, within, words", [
+    ("hangs", 40, "the joint account does not work any more"),
+    ("has no file", 35, "the joint account has not started"),
+    ("no answer", 150, "the joint account gets no answer from the exchange"),
+    ("no crash buyer", 95, "the joint account does not hear from the crash buyer"),
+    ("no buyers", 95, "the joint account does not hear from the crash buyer and the index dip buyer"),
+    ("pool", 95, "Hyperliquid's own pool has lost money: it is 2.5% below its best value"),
+    ("stopped", 40, "the joint account has stopped for good, by its loss limit or the close command"),
+    ("not wanted", None, None),
+])
+def test_what_can_be_wrong_with_the_joint_account(joint, service, monkeypatch, trouble, within, words):
+    began, account = joint.now, joint.joint
+    if trouble in ("hangs", "has no file", "not wanted"):
+        joint.joint = None
+    if trouble in ("has no file", "not wanted"):
+        account.path.unlink()
+    if trouble == "stopped":
+        with sqlite3.connect(account.path) as db_file:
+            joint_account.stop(db_file, joint.now)
+    if trouble == "pool":
+        account.feed.moves(pool=-.025)
+    account.feed.silent = {"no answer": {"pool"}, "no crash buyer": {"crash"}, "no buyers": {"crash", "dips"}}.get(trouble, set())
+    monkeypatch.setattr(config, "JOINT_ACCOUNT_ENABLED", trouble != "not wanted")
+    for _ in range(4):
+        joint.live(60)
+    if words is None:
+        assert service.emails == []
+        return
+    ((state, when, text),) = service.emails
+    assert state == "DOWN" and f"{words}. " in text and began + 29 * MINUTE <= when <= began + within * MINUTE
+
+
+def test_a_pool_that_stays_low_does_not_hide_that_the_bot_stops(joint, service):
+    joint.joint.feed.moves(pool=-.025)
+    joint.live(27 * 60)
+    assert [state for state, *_ in service.emails] == ["DOWN", "UP"] and "You know already that Hyperliquid's own pool has lost money" in service.last
+    joint.off(100)
+    assert [state for state, *_ in service.emails] == ["DOWN", "UP", "DOWN"]
 
 
 def test_the_worst_comes_first_and_something_worse_is_told_too(bot, service, monkeypatch):

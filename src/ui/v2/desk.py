@@ -1,6 +1,7 @@
 """Read-only inputs for the trading overview and settings pages."""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from itertools import accumulate
 import json
 import logging
 from pathlib import Path
@@ -103,22 +104,24 @@ def paper_book(path: Path, start: datetime) -> dict:
     return result
 
 
+def chart_lines(*series: list[float]) -> dict:
+    """Series over the same time as lines in a picture of 600 by 170, and the height of zero in it."""
+    lo, hi = min(map(min, series)), max(map(max, series))
+    padding = max((hi - lo) * 0.12, 0.01)
+    lo, hi = lo - padding, hi + padding
+
+    def height(value: float) -> float:
+        return round(162 - (value - lo) / (hi - lo) * 154, 1)
+    return {"lines": [" ".join(f"{round(i * 600 / (len(values) - 1), 1)},{height(v)}" for i, v in enumerate(values)) for values in series],
+            "zero": height(0), "last_y": height(series[0][-1])}
+
+
 def chart_for(closes: list[dict]) -> dict | None:
     if not closes:
         return None
-    values = [0.0]
-    for trade in reversed(closes):
-        values.append(values[-1] + trade["pnl"])
-    lo, hi = min(values), max(values)
-    padding = max((hi - lo) * 0.12, 0.01)
-    lo, hi = lo - padding, hi + padding
-    xy = [
-        (round(i * 600 / (len(values) - 1), 1), round(162 - (v - lo) / (hi - lo) * 154, 1))
-        for i, v in enumerate(values)
-    ]
-    points = " ".join(f"{x},{y}" for x, y in xy)
-    return {"points": points, "fill": f"0,170 {points} 600,170",
-            "zero": round(162 - (0 - lo) / (hi - lo) * 154, 1), "last_y": xy[-1][1]}
+    chart = chart_lines([0.0, *accumulate(trade["pnl"] for trade in reversed(closes))])
+    points, = chart.pop("lines")
+    return {**chart, "points": points, "fill": f"0,170 {points} 600,170"}
 
 
 def snapshot(hours: int = 24) -> dict:

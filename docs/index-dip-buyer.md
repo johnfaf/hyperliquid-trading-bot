@@ -4,7 +4,7 @@ Buys falls of the S&P 500 and the Nasdaq-100 when the US stock market closes, an
 On Hyperliquid both are markets that never close, run by the company trade.xyz. After the
 [crash buyer](crash-buyer.md) it is the second strategy in this repository that passes the
 [strategy check](strategy-check.md). **It trades on paper only:** prices, order books, fees and funding are real, but
-there is no key and no code that could send an order.
+there is no key and no code that could send an order. The [joint account](joint-account.md) shows what both earn together.
 
 ## The rules
 

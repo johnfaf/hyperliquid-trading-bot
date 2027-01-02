@@ -203,6 +203,20 @@ def get_funding_history(coin: str, start_time: int) -> Optional[List[Dict[str, A
     return data if isinstance(data, list) else None
 
 
+def get_vault(address: str) -> Optional[Dict[str, float]]:
+    """What a vault is worth and what it has earned since it began, in dollars and right now.  None without an answer.
+
+    ``yearly`` is the rate that the exchange shows for it.
+    """
+    data = _post({"type": "vaultDetails", "vaultAddress": address}, priority=Priority.LOW)
+    try:
+        ever = dict(data["portfolio"])["allTime"]        # The last point of each series is the time of the request
+        return {"value": float(ever["accountValueHistory"][-1][1]), "earned": float(ever["pnlHistory"][-1][1]),
+                "yearly": float(data["apr"])}
+    except (TypeError, KeyError, IndexError, ValueError):
+        return None
+
+
 def get_user_fee_rate(address: str) -> Optional[dict]:
     """Fetch the account's current maker/taker fee rates from Hyperliquid.
 

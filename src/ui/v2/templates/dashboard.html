@@ -23,6 +23,11 @@
       {{ badge("Paper mode" if desk.crypto.paper_only else "Review live configuration", "good" if desk.crypto.paper_only else "warn") }}
     </div>
     <div class="desk-venue">
+      <span class="desk-venue-icon crypto-icon">{{ icon("layers", 21) }}</span>
+      <div><b><a href="/joint-account">Joint account</a></b><span>Crash buyer, index dips and a pool</span></div>
+      {{ badge(*joint.state) }}
+    </div>
+    <div class="desk-venue">
       <span class="desk-venue-icon crypto-icon">{{ icon("shield", 21) }}</span>
       <div><b><a href="/crash-buyer">Crash buyer</a></b><span>{{ crash.accounts|map(attribute="name")|unique|join(" · ") or "Large coins after a crash" }}</span></div>
       {{ badge(*crash.state) }}

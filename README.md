@@ -41,6 +41,7 @@ It starts with the bot at `http://127.0.0.1:8080`. `DASHBOARD_AUTH_TOKEN` is wha
 | Status | Every part of the bot: whether it works right now, and what it waits for |
 | Refusals | Why ideas did not become trades, and whether refusing them was right |
 | Positions, Trades | Open and closed trades, with the reasons to open and close each |
+| Joint Account | The two strategies that pass the check in one account, with half of the money in Hyperliquid's own pool |
 | Crash Buyer, Index Dips, Coin Dips, Rewards, Stock Pilot | The accounts that trade by rules of their own |
 | Sources, Traders | Where ideas come from, how each source did, and which wallets are followed |
 | Audit | Every single decision, step by step |
@@ -48,7 +49,7 @@ It starts with the bot at `http://127.0.0.1:8080`. `DASHBOARD_AUTH_TOKEN` is wha
 
 ## Email Alarm
 
-The bot cannot tell you that its own server is down. A free account at [Healthchecks.io](https://healthchecks.io) can: you get an email when nothing was heard from the bot for an hour, and when it hangs or one of its dip buyers cannot do its job.
+The bot cannot tell you that its own server is down. A free account at [Healthchecks.io](https://healthchecks.io) can: you get an email when nothing was heard from the bot for an hour, and when it hangs or an account inside it cannot do its job.
 
 - [How to set it up, and **what to do when you get one**](docs/email-alarm.md)
 
@@ -64,6 +65,12 @@ It passes the [strategy check](docs/strategy-check.md): it buys market-wide cras
 The second strategy that passes the [strategy check](docs/strategy-check.md): it buys falls of the S&P 500 and the Nasdaq-100 on Hyperliquid at the close of the US stock market, and sells a day or a few days later. The main bot runs it, on paper only.
 
 - [Its rules, how it was tested, and how to follow it](docs/index-dip-buyer.md)
+
+## Joint Account
+
+It puts these two together in one account of $2,000, with half of the money in Hyperliquid's own pool. In the crash buyer's worst two weeks since 2023 that pool gained 8.8%. On prices since June 2024 a year ended at +10% in the middle after paying $20 a month for the server, and at -4% at worst. It trades on paper only, and the main bot runs it.
+
+- [How it works, how it was tested, and how to put money into the pool yourself](docs/joint-account.md)
 
 ## Coin Dip Buyer
 
@@ -148,6 +155,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── crash_lock.py            # When it may use real money
 │   │   ├── index_dip_buyer.py       # Paper account that buys falls of the two stock indices
 │   │   ├── coin_dip_buyer.py        # Paper account that buys coins after a deep fall
+│   │   ├── joint_account.py         # The crash buyer, the index dip buyer and Hyperliquid's pool in one paper account
 │   │   ├── polymarket_rewards.py    # Practice account that earns Polymarket's rewards
 │   │   ├── live_trader.py           # Real orders of the main bot
 │   │   └── scaling_tiers.py         # Steps from small to larger real orders
@@ -202,6 +210,10 @@ python -m scripts.crash_buyer real-check           # What real money is still wa
 python -m scripts.index_dip_buyer status
 python -m scripts.index_dip_buyer check            # Put its rules through the strategy check, on prices since 2003
 python -m scripts.index_dip_buyer close            # Sell everything and stop for good
+
+# The crash buyer, the index dip buyer and Hyperliquid's own pool in one account, on paper. Runs inside the bot. See docs/joint-account.md
+python -m scripts.joint_account status
+python -m scripts.joint_account close              # Take everything out and stop for good
 
 # Buys coins after a deep fall, on paper. Runs inside the bot. See docs/coin-dip-buyer.md
 python -m scripts.coin_dip_buyer status
@@ -396,6 +408,9 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `INDEX_DIP_BUYER_BALANCE` | `2000` | Starting balance of that account |
 | `COIN_DIP_BUYER_ENABLED` | `true` | Buy coins after a deep fall in a paper account of its own. See [docs/coin-dip-buyer.md](docs/coin-dip-buyer.md) |
 | `COIN_DIP_BUYER_BALANCE` | `2000` | Starting balance of that account |
+| `JOINT_ACCOUNT_ENABLED` | `true` | Put the crash buyer, the index dip buyer and Hyperliquid's own pool together in one paper account. See [docs/joint-account.md](docs/joint-account.md) |
+| `JOINT_ACCOUNT_BALANCE` | `2000` | Starting balance of that account |
+| `JOINT_ACCOUNT_SERVER_COST` | `20` | What your server costs a month, in dollars. Its page shows the result with and without it |
 | `POLYMARKET_REWARDS_ENABLED` | `true` | Earn Polymarket's rewards for resting offers with practice money. See [docs/polymarket-rewards.md](docs/polymarket-rewards.md) |
 | `POLYMARKET_REWARDS_BALANCE` | `2000` | Practice money of that account |
 | `DASHBOARD_AUTH_TOKEN` | _(none)_ | What you type to sign in to the dashboard. Without one nobody gets in |

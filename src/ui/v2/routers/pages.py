@@ -14,8 +14,8 @@ from starlette.concurrency import run_in_threadpool
 
 from src.data.decision_coverage import read_report as decision_coverage_report
 from src.signals.moments import LEAST, table
-from src.trading import coin_dip_buyer, index_dip_buyer, polymarket_rewards
-from src.ui.v2 import coin_dip_page, crash_page, dip_page, parts, refusal_report
+from src.trading import coin_dip_buyer, index_dip_buyer, joint_account, polymarket_rewards
+from src.ui.v2 import coin_dip_page, crash_page, dip_page, joint_page, parts, refusal_report
 from src.ui.v2.auth import require_auth, verify_cookie
 from src.ui.v2.cache import get_ttl
 from src.ui.v2.copy_risk_progress import read_progress
@@ -41,7 +41,7 @@ async def index(request: Request, hours: int = Query(default=24)):
     crash = await run_in_threadpool(get_ttl, "crash-buyer", 15, crash_page.snapshot)
     return get_templates().TemplateResponse(request, "dashboard.html", {
         "title": "Overview", "desk": desk, "ideas": ideas, "crash": crash,
-        "dips": await _dips(request), "coins": await _coin_dips(request)})
+        "dips": await _dips(request), "coins": await _coin_dips(request), "joint": await _joint(request)})
 
 
 @router.get("/running", response_class=HTMLResponse)
@@ -64,6 +64,19 @@ async def refusals(request: Request, hours: int = 24):
         "title": "Why ideas are refused", "report": report, "windows": refusal_report.WINDOWS,
         "cycle_minutes": round(config.TRADING_CYCLE_INTERVAL / 60),
         "least": LEAST if config.FIREWALL_MOMENT_RULE_ENABLED else None, "good": table()["good"]})
+
+
+@router.get("/joint-account", response_class=HTMLResponse)
+async def joint(request: Request):
+    if not verify_cookie(request):
+        return RedirectResponse("/login", status_code=303)
+    from src.ui.v2.app import get_templates
+    return get_templates().TemplateResponse(request, "joint_account.html", {"title": "Joint account", "report": await _joint(request)})
+
+
+async def _joint(request: Request) -> dict:
+    path = joint_account.path_for() if request.app.state.restored_ledger is None else None
+    return await run_in_threadpool(get_ttl, ("joint-account", path), 15, lambda: joint_page.snapshot(path))
 
 
 @router.get("/crash-buyer", response_class=HTMLResponse)

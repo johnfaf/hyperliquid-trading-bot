@@ -439,6 +439,11 @@ INDEX_DIP_BUYER_BALANCE = _safe_env_float("INDEX_DIP_BUYER_BALANCE", 2_000.0, lo
 # Buys coins after a deep fall and holds them for a day, on paper.  See docs/coin-dip-buyer.md.
 COIN_DIP_BUYER_ENABLED = _safe_env_bool("COIN_DIP_BUYER_ENABLED", True)
 COIN_DIP_BUYER_BALANCE = _safe_env_float("COIN_DIP_BUYER_BALANCE", 2_000.0, lo=500.0, hi=10_000_000.0)
+# The crash buyer, the index dip buyer and Hyperliquid's own pool in one account, on paper.  See docs/joint-account.md.
+JOINT_ACCOUNT_ENABLED = _safe_env_bool("JOINT_ACCOUNT_ENABLED", True)
+JOINT_ACCOUNT_BALANCE = _safe_env_float("JOINT_ACCOUNT_BALANCE", 2_000.0, lo=500.0, hi=10_000_000.0)
+# What the server costs a month.  Only its page and its command count that.
+JOINT_ACCOUNT_SERVER_COST = _safe_env_float("JOINT_ACCOUNT_SERVER_COST", 20.0, lo=0.0, hi=100_000.0)
 PAPER_FUNDING_LEDGER_ENABLED = _safe_env_bool("PAPER_FUNDING_LEDGER_ENABLED", False)
 PAPER_DAILY_EQUITY_LOSS_PCT = _safe_env_float("PAPER_DAILY_EQUITY_LOSS_PCT", .03, lo=.001, hi=.25)
 PAPER_MAX_EQUITY_DRAWDOWN_PCT = _safe_env_float("PAPER_MAX_EQUITY_DRAWDOWN_PCT", .10, lo=.001, hi=.50)

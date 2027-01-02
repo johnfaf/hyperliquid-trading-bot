@@ -14,7 +14,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 # What deploy/rollout-vps-paper.sh saves, with the version that the update went to
-NAME = re.compile(r"(?:bot|decisions|orders|risk|funding|signals|crash|rewards|dips|coindips|stock)-pre-[a-f0-9]{40}\.db")
+NAME = re.compile(r"(?:bot|decisions|orders|risk|funding|signals|crash|rewards|dips|coindips|joint|stock)-pre-[a-f0-9]{40}\.db")
 
 
 def archive(root, name, *, allow_empty_wal=False):

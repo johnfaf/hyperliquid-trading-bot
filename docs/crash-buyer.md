@@ -3,8 +3,9 @@
 Buys market-wide crashes and sells a day later. It passes the [strategy check](strategy-check.md), as only the
 [index dip buyer](index-dip-buyer.md) does besides it. It runs on paper, or with [test orders](#test-orders) on
 Hyperliquid's test network, which uses play money. **[Real money](#real-money) is locked** until those two have
-shown enough. The [coin dip buyer](coin-dip-buyer.md) uses a wider form of the same effect. That one is not proven, and in
-a crash both hold the same coins.
+shown enough. The [joint account](joint-account.md) shows what it earns together with the index dip buyer and with
+Hyperliquid's own pool. The [coin dip buyer](coin-dip-buyer.md) uses a wider form of the same effect. That one is not
+proven, and in a crash both hold the same coins.
 
 ## The rule
 
