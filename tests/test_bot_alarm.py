@@ -1,4 +1,5 @@
-"""The main bot's email alarm: an email when it stops, hangs or fails, or when its index dip buyer cannot do its job."""
+"""The main bot's email alarm: an email when it stops, hangs or fails, or when one of its dip buyers cannot do its job."""
+import contextlib
 import json
 import os
 import re
@@ -17,7 +18,8 @@ from src.core.cycles import trading_cycle
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
 from src.data import database as db
 from src.signals.index_dips import Day, session
-from src.trading import crash_report, index_dip_buyer
+from src.trading import coin_dip_buyer, crash_report, index_dip_buyer
+from tests import test_coin_dip_buyer
 from tests.test_crash_buyer import ADDRESS, Service
 from tests.test_index_dip_buyer import ALL_THREE, MON, TUE, WED, Exchange, quiet, rising
 
@@ -45,6 +47,7 @@ class Bot:
         self.health.register("bg-housekeeping")
         self.start()
         self.dips = index_dip_buyer.IndexDipBuyer(index_dip_buyer.path_for(), 2_000, exchange)
+        self.coins = None
 
     def start(self):
         self.alarm = bot_alarm.BotAlarm(self.health)
@@ -57,6 +60,9 @@ class Bot:
             if self.dip_buyer_looks:
                 self.dips.feed.now = self.now
                 self.dips.tick()
+            if self.coins:
+                for self.coins.feed.now in range(self.now, self.now + MINUTE, 20_000):
+                    self.coins.tick(self.coins.feed.now)
             if self.rounds and (self.trading_rounds or self.now // MINUTE % 15):
                 self.alarm.worked(trading=self.now // MINUTE % 15 == 0)
             self.health.set_status("bg-housekeeping", SubsystemState.FAILED if self.failed(self.now // MINUTE) else SubsystemState.HEALTHY)
@@ -72,6 +78,7 @@ class Bot:
 def bot(tmp_path, monkeypatch, service):
     """One whose alarm is set up and has reported for an hour."""
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "bot.db"))
+    monkeypatch.setattr(config, "COIN_DIP_BUYER_ENABLED", False)
     monkeypatch.setattr(db, "get_open_paper_trades", lambda: [{}, {}])
     monkeypatch.setattr(bot_alarm.shutil, "disk_usage", lambda folder: SimpleNamespace(free=15e9))
     monkeypatch.setattr(bot_alarm, "get_all_mids", lambda: {"BTC": 87_000.0} if bot.prices else {})
@@ -84,11 +91,21 @@ def bot(tmp_path, monkeypatch, service):
     return bot
 
 
+@pytest.fixture
+def both(bot, monkeypatch):
+    """One whose coin dip buyer, which looks every minute, has bought a coin in the last hour."""
+    monkeypatch.setattr(config, "COIN_DIP_BUYER_ENABLED", True)
+    bot.coins = coin_dip_buyer.CoinDipBuyer(coin_dip_buyer.path_for(), 2_000, test_coin_dip_buyer.Exchange())
+    bot.coins.feed.falls("DOGE", .35, hour=(bot.now - test_coin_dip_buyer.NOON) // HOUR)
+    bot.live(60)
+    return bot
+
+
 def test_while_all_is_well_no_email_comes(bot, service):
     bot.live(26 * 60)
     assert service.emails == [] and service.status == "up"
     assert "Last report of the main bot, 2027-03-09 " in service.last
-    assert "all is well, and it holds 2 paper trades, and the index dip buyer holds 3. If the subject says DOWN, nothing" in service.last
+    assert "all is well, and it holds 2 paper trades, the index dip buyer 3. If the subject says DOWN, nothing" in service.last
 
 
 def test_an_email_comes_an_hour_after_it_stopped_but_not_for_an_update(bot, service):
@@ -213,6 +230,42 @@ def test_what_may_last_is_told_once_and_does_not_hide_that_the_bot_stops(bot, se
     bot.start()
     bot.live(20)
     assert [state for state, *_ in service.emails] == ["DOWN", "UP", "DOWN"]    # Told again after a restart
+
+
+def test_it_tells_about_the_coin_dip_buyer_too(both, service):
+    both.live(60)
+    assert service.emails == [] and "2 paper trades, the index dip buyer 0, the coin dip buyer 1. If" in service.last
+
+
+@pytest.mark.parametrize("trouble, within, words", [
+    ("hangs", 40, "the coin dip buyer does not look at its markets any more"),
+    ("has no file", 35, "the coin dip buyer has not started"),
+    ("contexts", 150, "the coin dip buyer gets no answer from the exchange"),
+    ("candles", 130, "the coin dip buyer could not act on the prices of the last hour"),
+    ("mids", 52, "it gets no prices from Hyperliquid: none since 2027-03-08 19:59 UTC"),
+    ("stopped", 40, "the coin dip buyer has stopped for good, by its loss limit or the close command"),
+    ("not wanted", None, None),
+])
+def test_what_can_be_wrong_with_the_coin_dip_buyer(both, service, monkeypatch, trouble, within, words):
+    began, buyer = both.now, both.coins
+    if trouble in ("hangs", "has no file", "not wanted"):
+        both.coins = None
+    if trouble in ("has no file", "not wanted"):
+        buyer.path.unlink()
+    with sqlite3.connect(buyer.path) if both.coins else contextlib.nullcontext() as account:
+        if trouble == "candles":                                # And without the prices of a week ago it cannot decide
+            account.execute("DELETE FROM prices WHERE hour < ?", (both.now // HOUR - 24,))
+        if trouble == "stopped":
+            account.execute("UPDATE account SET stopped_ms = ?", (both.now,))
+    monkeypatch.setattr(config, "COIN_DIP_BUYER_ENABLED", trouble != "not wanted")
+    buyer.feed.silent, both.prices = {trouble}, trouble != "mids"
+    for _ in range(4):                                          # Each of them by the minute
+        both.live(60)
+    if words is None:
+        assert service.emails == []
+        return
+    ((state, when, text),) = service.emails
+    assert state == "DOWN" and words in text and began + 29 * MINUTE <= when <= began + within * MINUTE
 
 
 def test_the_worst_comes_first_and_something_worse_is_told_too(bot, service, monkeypatch):

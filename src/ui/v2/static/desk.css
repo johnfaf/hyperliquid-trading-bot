@@ -15,6 +15,12 @@
   --desk-focus: #a1efbf;
   --desk-stock: #8bbedf;
   --desk-stock-bg: #203443;
+  --heat-2: #7d3433;
+  --heat-1: #5a2f2e;
+  --heat0: #323733;
+  --heat1: #24405c;
+  --heat2: #1f5185;
+  --heat3: #1f66b8;
 }
 
 html.theme-light {
@@ -34,6 +40,12 @@ html.theme-light {
   --desk-focus: #16784a;
   --desk-stock: #195a82;
   --desk-stock-bg: #e2eff7;
+  --heat-2: #f4b5b2;
+  --heat-1: #f9d9d6;
+  --heat0: #e9ebe8;
+  --heat1: #d3e5f8;
+  --heat2: #a6ccf3;
+  --heat3: #6aabf1;
 }
 
 /* Take the browser's own looks away */
@@ -91,10 +103,11 @@ svg { display: block; vertical-align: middle; }
 .desk-muted, .desk-actions time { color: var(--desk-muted); }
 .desk-actions { display: flex; gap: 10px; align-items: center; font-size: 12px; }
 .desk-actions time { white-space: nowrap; }
-.desk-venue-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--desk-line); border-radius: 8px; margin-bottom: 18px; }
+.desk-venue-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--desk-line); border-radius: 8px; margin-bottom: 18px; }
 .desk-venue { display: flex; align-items: center; gap: 11px; padding: 12px 15px; min-width: 0; }
 .desk-venue + .desk-venue { border-inline-start: 1px solid var(--desk-line); }
 .desk-venue > div { flex: 1; min-width: 0; }
+.desk-venue .desk-badge { max-width: 48%; }
 .desk-venue b, .desk-venue > div span { display: block; overflow-wrap: anywhere; }
 .desk-venue b { font-size: 14px; }
 .desk-venue > div span { color: var(--desk-muted); font-size: 12px; }
@@ -183,6 +196,23 @@ svg { display: block; vertical-align: middle; }
 .desk-overlap { margin-inline-start: 6px; color: var(--desk-warn); }
 .timeline-table { min-width: 590px; }
 :is(#standing-offers, #reward-trades, #index-markets) table { min-width: 760px; }
+/* A table whose cells are shaded from red, a loss, over gray to blue, a gain */
+.heat-table { width: 100%; min-width: 980px; padding: 0 14px; border-collapse: separate; border-spacing: 2px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.heat-table th { padding: 4px 6px; color: var(--desk-muted); font-size: 11px; font-weight: 550; text-align: center; }
+.heat-table tbody th { position: sticky; left: 0; background: var(--desk-panel); text-align: end; white-space: nowrap; }
+.heat-table tbody td { position: relative; height: 32px; border-radius: 3px; text-align: center; }
+.heat-table tbody td:hover { outline: 2px solid var(--desk-ink); }
+.heat-2 { background: var(--heat-2); }
+.heat-1 { background: var(--heat-1); }
+.heat0 { background: var(--heat0); }
+.heat1 { background: var(--heat1); }
+.heat2 { background: var(--heat2); }
+.heat3 { background: var(--heat3); }
+td.heat3 { font-weight: 750; }
+:is(.heat-table td, .heat-legend i) > i { position: absolute; top: 2px; right: 2px; min-width: 14px; padding: 0 3px; border-radius: 7px; background: var(--desk-ink); color: var(--desk-panel); font-size: 9px; font-style: normal; font-weight: 700; line-height: 14px; text-align: center; }
+.heat-legend { display: flex; flex-wrap: wrap; gap: 5px 16px; padding: 10px 16px 12px; color: var(--desk-muted); font-size: 12px; }
+.heat-legend li { display: flex; gap: 6px; align-items: center; }
+.heat-legend li > i { position: relative; width: 26px; height: 18px; border-radius: 3px; }
 .timeline-table td:last-child, .timeline-table th:last-child { text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .evidence-list > div { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); }
 .evidence-list dd { white-space: normal; }
@@ -228,7 +258,8 @@ svg { display: block; vertical-align: middle; }
   .desk-nav { gap: 2px; }
   .desk-nav a { padding-inline: 6px; }
   .desk-venue-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .desk-venue:nth-child(3) { border-inline-start: 0; }
+  .desk-venue:nth-child(odd) { border-inline-start: 0; }
+  .desk-venue:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .desk-venue:nth-child(n+3) { border-top: 1px solid var(--desk-line); }
 }
 @media (max-width: 820px) {
@@ -252,7 +283,6 @@ svg { display: block; vertical-align: middle; }
   .desk-nav a { padding: 7px; }
   .desk-venue-strip { margin-bottom: 13px; }
   .desk-venue { padding: 9px; }
-  .desk-venue .desk-badge { max-width: 48%; }
   .desk-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .desk-kpis > div { padding: 8px 10px; }
   .desk-kpis > div:nth-child(3) { border-inline-start: 0; }

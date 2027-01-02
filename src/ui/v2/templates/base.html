@@ -21,7 +21,7 @@
         {% for path, label, glyph in [
           ("/", "Overview", "layout"), ("/running", "Status", "activity"), ("/refusals", "Refusals", "shield"),
           ("/positions", "Positions", "layers"), ("/trades", "Trades", "file"), ("/crash-buyer", "Crash Buyer", "chart"),
-          ("/index-dip-buyer", "Dip Buyer", "chart"), ("/reward-offers", "Rewards", "layers"), ("/stock-pilot", "Stock Pilot", "chart"), ("/sources", "Sources", "activity"),
+          ("/index-dip-buyer", "Index Dips", "chart"), ("/coin-dip-buyer", "Coin Dips", "chart"), ("/reward-offers", "Rewards", "layers"), ("/stock-pilot", "Stock Pilot", "chart"), ("/sources", "Sources", "activity"),
           ("/traders", "Traders", "users"), ("/audit", "Audit", "shield"), ("/settings", "Settings", "sliders")
         ] %}
         <a href="{{ path }}"{% if request.url.path == path or (path != "/" and request.url.path.startswith(path ~ "/")) %} aria-current="page"{% endif %}>

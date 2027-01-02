@@ -20,8 +20,9 @@ python -m scripts.strategy_check run --strategies volume_breakout --timeframe 4h
 `--strategies` takes candle strategy names, `all`, the rules of the former Arena as
 `agent:breakout`, or `agents`. These use their own sizing, exits and risk policy; run them
 on `1h`, the timeframe the bot used. `crash_buyer` has its own rule and size too. `--json report.json`
-saves the full numbers. The [index dip buyer](index-dip-buyer.md) trades stock indices, so a command of its own puts it
-through the same check: `python -m scripts.index_dip_buyer check`.
+saves the full numbers. Two strategies have a command of their own that puts them through the same check: the
+[index dip buyer](index-dip-buyer.md), which trades stock indices (`python -m scripts.index_dip_buyer check`), and the
+[coin dip buyer](coin-dip-buyer.md), which learns from the years before (`python -m scripts.coin_dip_buyer check`).
 
 ## What it takes to pass
 
@@ -55,7 +56,9 @@ because of it, it no longer counts as unseen, and you need newer data.
 ## First results (25 December 2026)
 
 The [crash buyer](crash-buyer.md) passed, and on 1 January 2027 the [index dip buyer](index-dip-buyer.md) did too; their
-pages have the numbers. Everything the bot already had failed. Ten coins, selection from December 2023, holdout 24 December 2025 to 30 November 2026.
+pages have the numbers. The [coin dip buyer](coin-dip-buyer.md) made money in both periods on 2 January 2027, but
+failed: with 20 versions tried, its lead over random trades is not clear enough. Everything the bot already had failed
+too. Ten coins, selection from December 2023, holdout 24 December 2025 to 30 November 2026.
 
 | Checked together | Passed | Best in the holdout | Worst in the holdout |
 |---|---|---|---|

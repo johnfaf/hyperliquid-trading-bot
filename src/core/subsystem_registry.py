@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Optional, Any
 
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
+from src.signals import moments
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -355,6 +356,7 @@ def build_subsystems(
             "entry_max_price_extension_pct": float(
                 getattr(_fw_cfg, "FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.035)
             ),
+            "min_expected_gain": moments.LEAST if _fw_cfg.FIREWALL_MOMENT_RULE_ENABLED else None,
             "canary_mode": bool(getattr(_fw_cfg, "FIREWALL_CANARY_MODE", False)),
             "canary_max_positions": int(getattr(_fw_cfg, "FIREWALL_CANARY_MAX_POSITIONS", 2)),
             # AUDIT M1 — leveraged-notional cap + margin cap are independent
@@ -409,6 +411,7 @@ def build_subsystems(
             )
             return RiskPolicyEngine(
                 {
+                    "min_expected_gain": moments.LEAST if config.FIREWALL_MOMENT_RULE_ENABLED else None,
                     # H11: explicit rr_mode selector — surfaces TP/SL policy
                     # to operators via config so the dynamic adjustments
                     # are no longer an implicit hidden default.
@@ -466,7 +469,8 @@ def build_subsystems(
         from src.signals.signal_processor import SignalProcessor
         c.signal_processor = _safe_init(
             "signal_processor",
-            lambda: SignalProcessor({"coin_phase": getattr(c.regime_detector, "detect_regime", None)}),
+            lambda: SignalProcessor({"coin_phase": getattr(c.regime_detector, "detect_regime", None),
+                                     "is_good_moment": moments.is_good if config.FIREWALL_MOMENT_RULE_ENABLED else None}),
             health,
         )
 

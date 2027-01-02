@@ -44,6 +44,7 @@ ORIGINS = {
     "crash.db": f"{PAPER_DIR}/bot.crash_buyer.sqlite3",
     "rewards.db": f"{PAPER_DIR}/bot.polymarket_rewards.sqlite3",
     "dips.db": f"{PAPER_DIR}/bot.index_dip_buyer.sqlite3",
+    "coindips.db": f"{PAPER_DIR}/bot.coin_dip_buyer.sqlite3",
     "stock.db": "/var/lib/hyperliquid-stock-paper/orders.sqlite3",
 }
 

@@ -28,6 +28,7 @@ LEDGERS = {
     "crash.db": {"account", "trades", "equity"},
     "rewards.db": {"account", "questions", "offers", "trades", "days", "equity"},
     "dips.db": {"account", "markets", "days", "trades", "equity"},
+    "coindips.db": {"account", "coins", "prices", "trades", "equity"},
     "stock.db": {"orders", "fills"},
 }
 REQUIRED = {"bot.db", "decisions.db", "risk.db", "funding.db", "stock.db"}

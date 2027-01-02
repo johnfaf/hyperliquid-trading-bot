@@ -436,6 +436,9 @@ POLYMARKET_REWARDS_BALANCE = _safe_env_float("POLYMARKET_REWARDS_BALANCE", 2_000
 # Buys dips of the S&P 500 and the Nasdaq-100 on Hyperliquid, on paper.  See docs/index-dip-buyer.md.
 INDEX_DIP_BUYER_ENABLED = _safe_env_bool("INDEX_DIP_BUYER_ENABLED", True)
 INDEX_DIP_BUYER_BALANCE = _safe_env_float("INDEX_DIP_BUYER_BALANCE", 2_000.0, lo=500.0, hi=10_000_000.0)
+# Buys coins after a deep fall and holds them for a day, on paper.  See docs/coin-dip-buyer.md.
+COIN_DIP_BUYER_ENABLED = _safe_env_bool("COIN_DIP_BUYER_ENABLED", True)
+COIN_DIP_BUYER_BALANCE = _safe_env_float("COIN_DIP_BUYER_BALANCE", 2_000.0, lo=500.0, hi=10_000_000.0)
 PAPER_FUNDING_LEDGER_ENABLED = _safe_env_bool("PAPER_FUNDING_LEDGER_ENABLED", False)
 PAPER_DAILY_EQUITY_LOSS_PCT = _safe_env_float("PAPER_DAILY_EQUITY_LOSS_PCT", .03, lo=.001, hi=.25)
 PAPER_MAX_EQUITY_DRAWDOWN_PCT = _safe_env_float("PAPER_MAX_EQUITY_DRAWDOWN_PCT", .10, lo=.001, hi=.50)
@@ -973,6 +976,9 @@ FIREWALL_ENTRY_LOCATION_FILTER_ENABLED = os.environ.get(
 FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT = float(
     os.environ.get("FIREWALL_ENTRY_MAX_PRICE_EXTENSION_PCT", 0.035)
 )
+# Only ideas at moments after which a trade brought at least 1.5% within a day, on average since 2020, after costs.
+# What passes is held for a day, without borrowed money and without a tight stop.  See docs/coin-dip-buyer.md.
+FIREWALL_MOMENT_RULE_ENABLED = _safe_env_bool("FIREWALL_MOMENT_RULE_ENABLED", True)
 
 # Regime-flip exit on live positions (DEFAULT OFF).
 # ────────────────────────────────────────────────────────────────

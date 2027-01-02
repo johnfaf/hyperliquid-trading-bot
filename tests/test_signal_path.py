@@ -1,6 +1,7 @@
 """A decent signal of every route must end as a paper trade with the settings the bot starts with.
 
-Each gate has its own tests, and all of them passed while the bot turned down everything it saw.
+Each gate has its own tests, and all of them passed while the bot turned down everything it saw.  The rule about the
+moment of a trade is off here, because this market is a quiet one: tests/test_moments.py.
 """
 from __future__ import annotations
 
@@ -34,13 +35,15 @@ CALM = {"overall_regime": "trending_up", "overall_confidence": 0.6, "strategy_gu
 class Exchange:
     """Answers like Hyperliquid's public address, with a market that rises a little every hour."""
 
+    price = 105
+    closes = [100 * 1.0005 ** (100 - back) * (1.001 if back % 3 else 0.998) for back in range(100, -1, -1)]
+
     def post(self, payload, **_kwargs):
-        kind = payload["type"]
+        kind, price = payload["type"], self.price
         if kind == "candleSnapshot":
             last = NOW // HOUR_MS
             rows = []
-            for back in range(100, -1, -1):
-                close = 100 * 1.0005 ** (100 - back) * (1.001 if back % 3 else 0.998)
+            for back, close in zip(range(len(self.closes) - 1, -1, -1), self.closes):
                 rows.append({"t": (last - back) * HOUR_MS, "T": (last - back + 1) * HOUR_MS - 1, "i": "1h",
                              "s": payload["req"]["coin"], "o": str(close * 0.999), "h": str(close * 1.004),
                              "l": str(close * 0.996), "c": str(close), "v": "500000", "n": 900})
@@ -48,14 +51,14 @@ class Exchange:
             return [row for row in rows if asked["startTime"] <= row["t"] <= asked.get("endTime", NOW)]
         if kind == "metaAndAssetCtxs":
             return [{"universe": [{"name": coin, "maxLeverage": 20, "szDecimals": 2} for coin in COINS]},
-                    [{"funding": "0.0000125", "openInterest": "1000000", "markPx": "105", "midPx": "105",
-                      "oraclePx": "105", "prevDayPx": "104", "dayNtlVlm": "900000000"} for _ in COINS]]
+                    [{"funding": "0.0000125", "openInterest": "1000000", "markPx": str(price), "midPx": str(price),
+                      "oraclePx": str(price), "prevDayPx": "104", "dayNtlVlm": "900000000"} for _ in COINS]]
         if kind == "allMids":
-            return {coin: "105" for coin in COINS}
+            return {coin: str(price) for coin in COINS}
         if kind == "l2Book":
             return {"coin": payload["coin"], "time": NOW, "levels": [
-                [{"px": str(105 - 0.01 * i), "sz": "5000", "n": 9} for i in range(1, 11)],
-                [{"px": str(105 + 0.01 * i), "sz": "5000", "n": 9} for i in range(1, 11)]]}
+                [{"px": str(price - 0.01 * i), "sz": "5000", "n": 9} for i in range(1, 11)],
+                [{"px": str(price + 0.01 * i), "sz": "5000", "n": 9} for i in range(1, 11)]]}
         return None
 
 
@@ -80,12 +83,12 @@ def bot(monkeypatch):
     clock_provider.restore(before)
 
 
-def as_on_the_server(bot, monkeypatch):
+def as_on_the_server(bot, monkeypatch, exchange=Exchange):
     """Turns on what deploy/dashboard/hyperliquid-dashboard.compose.yml does.  Both are off by default."""
     monkeypatch.setattr(config, "PAPER_PORTFOLIO_GUARD_ENABLED", True)
     monkeypatch.setattr(config, "PAPER_WATCH_ENABLED", True)
     monkeypatch.setattr(paper_watch, "WATCH", paper_watch.PaperWatch())
-    monkeypatch.setattr(paper_watch, "public", Exchange().post)
+    monkeypatch.setattr(paper_watch, "public", exchange().post)
     with ThreadPoolExecutor(2) as pool:
         paper_watch.WATCH.tick(bot.paper_trader, pool)
 

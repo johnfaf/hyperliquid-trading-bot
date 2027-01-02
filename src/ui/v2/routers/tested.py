@@ -10,6 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from src.data import signal_log
+from src.signals.moments import table
 from src.ui.v2.auth import verify_cookie
 from src.ui.v2.cache import get_ttl
 from src.ui.v2.refusal_report import source_name
@@ -44,7 +45,7 @@ async def tested_page(request: Request):
         return RedirectResponse("/login", status_code=303)
     from src.ui.v2.app import get_templates
     return get_templates().TemplateResponse(request, "tested.html", {
-        "title": "What was tested", "rules": ENTRY_RULES, "used": USED,
+        "title": "What was tested", "rules": ENTRY_RULES, "used": USED, "good": table()["good"],
         "recorded": await run_in_threadpool(get_ttl, "recorded", 60, recorded)})
 
 

@@ -5,6 +5,10 @@ short in a rising market" and the like. Others look at [what past trades earned]
 [what a trade costs](#costs). This page says which of those rules the bot uses, whether they earned their place on
 real prices, and what was changed because of it in December 2026.
 
+**Since January 2027 an idea also has to come at a [good moment](coin-dip-buyer.md#the-main-account-uses-the-same-table).**
+The rules on this page sort out the worst entries, but what they let through still lost about the costs. A good moment is
+always a steep fall, and only 0.8% of all hours are one.
+
 ## The price rules
 
 1. **Each coin is judged by its own market phase, never by the market as a whole.** A coin without a trend of
@@ -149,6 +153,9 @@ And what the rules did together, in 60 such groups:
 The old rules refused three of four ideas, and what was left was not proven better (+1.1, -0.7 to +2.8). Today's rule
 lets 2.6 times as many through at the same quality. It is a brake, not a guide: a source that keeps losing money has to
 stop, but its loss does not say which trade comes next.
+
+Since January 2027 paper trades go by the moment instead. These results come from trades with close stops and say nothing
+about one that is held for a day, so they no longer stop or shrink it. With real money both would have to agree.
 
 ## Costs
 

@@ -53,6 +53,9 @@ class SignalProcessor:
         # Options: "own_trend" (the side of the coin's own trend, else of the best score),
         #          "block_both" (if opposing, skip the coin entirely)
         self._detect_phase = cfg.get("coin_phase")  # asked for the phase of a coin that regime_data lacks
+        # Whether a trade of this coin and side pays at the moment (moments.is_good).  Such ideas stay whatever
+        # their score: what the strategy did at other moments says nothing about them.
+        self._is_good_moment = cfg.get("is_good_moment")
 
         # ─── Compression ────────────────────────────────
         self.max_signals_out = cfg.get("max_signals_out", 8)
@@ -87,6 +90,10 @@ class SignalProcessor:
 
         if not strategies:
             return []
+
+        for s in strategies if self._is_good_moment else ():
+            coins = strategy_coins(strategy_parameters(s))
+            s["_good_moment"] = bool(coins) and self._is_good_moment(coins[0], self._side(s, regime_data))
 
         # Step 1: Cull garbage
         survivors = self._cull(strategies, regime_data=regime_data)
@@ -158,6 +165,9 @@ class SignalProcessor:
                             "mean_reversion_short", "mean_reversion_long"}
 
         for s in strategies:
+            if s.get("_good_moment"):
+                survivors.append(s)
+                continue
             kind = strategy_type(s)
             score = s.get("current_score", 0)
             trade_count = s.get("trade_count", 0)
@@ -249,7 +259,7 @@ class SignalProcessor:
         """
         Handle cases where we have both LONG and SHORT signals on the same coin.
 
-        The side of the coin's own trend stays; without a trend, the side of the best-scored one.
+        The side that pays at this moment stays, else that of the coin's own trend, else that of the best-scored one.
         """
         # Group by coin (using a primary coin key only). A strategy may carry
         # multiple coins in params, but appending the same dict to every coin
@@ -277,7 +287,8 @@ class SignalProcessor:
                 continue
 
             best = max(range(len(sigs)), key=lambda i: sigs[i].get("current_score", 0) if sides[i] != "neutral" else -1)
-            wanted = own_trend(coin, regime_data, self._detect_phase) or sides[best]
+            good = next((side for s, side in zip(sigs, sides) if s.get("_good_moment")), "")
+            wanted = good or own_trend(coin, regime_data, self._detect_phase) or sides[best]
             resolved.extend(s for s, side in zip(sigs, sides) if side == wanted)
             logger.debug("Conflict on %s: keeping %s, dropped %d opposing signal(s)",
                          coin, wanted, len(sigs) - sides.count(wanted))
@@ -309,7 +320,7 @@ class SignalProcessor:
             return strategies
 
         # Sort by score, keep top N
-        strategies.sort(key=lambda x: x.get("current_score", 0), reverse=True)
+        strategies.sort(key=lambda x: (x.get("_good_moment", False), x.get("current_score", 0)), reverse=True)
         return strategies[:self.max_signals_out]
 
     # ─── Stats ──────────────────────────────────────────────────

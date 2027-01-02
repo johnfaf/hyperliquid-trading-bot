@@ -255,7 +255,7 @@ HELPERS = (
     ("Loss limits", "Stop new paper trades after a bad day or a long fall.", None, _loss_limits),
     ("Idea recorder", "Writes down every idea, to test it on real prices later.", None, _recorder),
     ("Database", "Holds everything the bot knows. Old prices are deleted.", "bg-housekeeping", _database),
-    ("Email alarm", "Tells you when the bot stops or hangs, or when its index dip buyer cannot do its job.", "bg-alarm", _alarm),
+    ("Email alarm", "Tells you when the bot stops or hangs, or when one of its dip buyers cannot do its job.", "bg-alarm", _alarm),
 )
 
 

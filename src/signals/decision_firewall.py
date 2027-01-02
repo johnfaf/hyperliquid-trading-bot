@@ -25,6 +25,7 @@ from src.analysis.regime_detector import REGIME_STRATEGY_MAP, coin_phase, phase_
 from src.analysis.trade_analytics import may_try_again
 from src.signals.calibration import bucket_regime, compose_calibration_key
 from src.signals.ev_gate import check_costs
+from src.signals.moments import expected_for
 from src.signals.signal_schema import TradeSignal
 from src.data import database as db
 
@@ -131,6 +132,9 @@ class DecisionFirewall:
         self.entry_max_price_extension_pct = float(
             cfg.get("entry_max_price_extension_pct", 0.035)
         )
+        # Only moments after which such a trade brought this much more than it cost (src/signals/moments.py).  Off
+        # without a number, as in a firewall that somebody builds directly.
+        self.min_expected_gain = cfg.get("min_expected_gain")
         self.daily_loss_limit_pct = cfg.get("daily_loss_limit_pct", 0.03)
         if self.canary_mode:
             self.max_positions = min(self.max_positions, self.canary_max_positions)
@@ -219,6 +223,7 @@ class DecisionFirewall:
             "rejected_event_risk": 0,
             "rejected_side_policy": 0,
             "rejected_entry_location": 0,
+            "rejected_moment": 0,
             "rejected_unknown_source": 0,
             "rejected_data_readiness": 0,
             "rejected_costs": 0,
@@ -616,6 +621,23 @@ class DecisionFirewall:
             return True, ""
         return False, f"Entry too extended for short: {self._below_average(signal):.1%} below the 20-hour average"
 
+    def _apply_moment_rule(self, signal: TradeSignal) -> Tuple[bool, str]:
+        """Only at moments after which such a trade brought enough on average, costs included.
+
+        What passes is held for a day, through further falls if need be (RiskPolicyEngine), so without borrowed money.
+        """
+        if self.min_expected_gain is None:
+            return True, ""
+        gain = expected_for(signal)
+        if gain is None:
+            return False, "No good moment: nothing is known about it, as the coin has no price of a week ago"
+        signal.context["expected_gain"] = gain
+        if gain < self.min_expected_gain:
+            return False, (f"No good moment: after one like it, a {getattr(signal.side, 'value', signal.side)} brought {gain:+.2%} "
+                           f"within a day on average, costs included. It takes {self.min_expected_gain:+.1%}")
+        signal.leverage = 1.0
+        return True, ""
+
     def _apply_event_risk(self, signal: TradeSignal, dry_run: bool = False) -> Tuple[bool, str]:
         if not self.event_risk_enabled or not self.event_scanner:
             return True, ""
@@ -960,8 +982,15 @@ class DecisionFirewall:
         if not entry_location_ok:
             return _reject("rejected_entry_location", entry_location_reason)
 
+        moment_ok, moment_reason = self._apply_moment_rule(signal)
+        if not moment_ok:
+            return _reject("rejected_moment", moment_reason)
+        # At such a moment it does not matter who had the idea.  The record of a source comes from trades that were
+        # opened at any moment and sold by tight stops.  With real money both must agree.
+        by_moment = self.min_expected_gain is not None and not require_live_balance
+
         # 2. Minimum confidence
-        if signal.confidence < self.min_confidence:
+        if signal.confidence < self.min_confidence and not by_moment:
             return _reject("rejected_confidence",
                           f"Low confidence {signal.confidence:.0%} < {self.min_confidence:.0%}")
 
@@ -995,11 +1024,11 @@ class DecisionFirewall:
         self._clamp_new_leverage(signal, source_key, regime_data)
 
         # 2c. Track record of the source, and how many trades a day it may open
-        policy_ok, policy_reason, source_policy = self._apply_source_policy(signal, source_key)
+        policy_ok, policy_reason, source_policy = (True, "", {}) if by_moment else self._apply_source_policy(signal, source_key)
         if not policy_ok:
             return _reject("rejected_source_policy", policy_reason)
 
-        effective_source_cap = self._effective_source_cap(source_policy)
+        effective_source_cap = 0 if by_moment else self._effective_source_cap(source_policy)
         if effective_source_cap > 0:
             used = self._source_signal_counts.get(source_key, 0)
             if used >= effective_source_cap:
@@ -1324,6 +1353,7 @@ class DecisionFirewall:
             "averaging_max_loss_roe_pct": float(self.averaging_max_loss_roe_pct),
             "entry_location_filter_enabled": bool(self.entry_location_filter_enabled),
             "entry_max_price_extension_pct": float(self.entry_max_price_extension_pct),
+            "min_expected_gain": self.min_expected_gain,
             "max_signals_per_source_per_day": int(self.max_signals_per_source_per_day),
             "source_signal_counts": dict(self._source_signal_counts),
             "source_policies": self.agent_scorer.get_scorecard() if self.agent_scorer else [],

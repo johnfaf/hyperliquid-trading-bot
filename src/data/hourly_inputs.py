@@ -10,7 +10,9 @@ from src.core.coin_names import exchange_coin
 logger = logging.getLogger(__name__)
 
 HOUR_MS = 3_600_000
-LOOKBACK_HOURS = 100
+NUMBER_HOURS = 100          # the numbers about the market come from these
+WEEK_HOURS = 168
+LOOKBACK_HOURS = WEEK_HOURS + 2   # one request for both: the price a week before the last finished hour is in it
 MIN_CANDLES = 20            # FeatureEngine returns nothing useful with fewer
 MAX_AGE_MS = 2 * HOUR_MS    # the newest candle starts with the running hour, or with the one before it
 
@@ -53,10 +55,16 @@ def finished(candles: List[Dict[str, Any]]) -> List[Dict[str, float]]:
     """The candles whose hour is over, as numbers: a few minutes of volume say nothing next to full hours."""
     now = clock_provider.unix_ms()
     return [
-        {"open": float(row["o"]), "high": float(row["h"]), "low": float(row["l"]), "close": float(row["c"]),
-         "volume": float(row.get("v") or 0)}
+        {"time": int(row["t"]), "open": float(row["o"]), "high": float(row["h"]), "low": float(row["l"]),
+         "close": float(row["c"]), "volume": float(row.get("v") or 0)}
         for row in candles if int(row["t"]) + HOUR_MS <= now
     ]
+
+
+def _week_ago(hours: List[Dict[str, float]]) -> Optional[float]:
+    """The closing price a week before that of the last finished hour; None for a coin that is younger."""
+    then = hours[-1]["time"] - WEEK_HOURS * HOUR_MS
+    return next((hour["close"] for hour in hours if hour["time"] == then), None)
 
 
 def funding_per_8h(coin: str) -> Optional[float]:
@@ -83,8 +91,8 @@ def entry_features(coin: str, engine: Any = None) -> Dict[str, Any]:
             from src.analysis.features import FeatureEngine
 
             engine = FeatureEngine()
-        found = engine.compute(coin, hours, funding_rate=funding_per_8h(coin) or 0.0)
-        return {name: getattr(found, name) for name in _FEATURES}
+        found = engine.compute(coin, hours[-NUMBER_HOURS:], funding_rate=funding_per_8h(coin) or 0.0)
+        return {**{name: getattr(found, name) for name in _FEATURES}, "week_ago_price": _week_ago(hours)}
     except Exception as exc:
         logger.debug("Entry features for %s: %s", coin, exc)
         return {}

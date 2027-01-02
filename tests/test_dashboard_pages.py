@@ -1,4 +1,4 @@
-"""The pages that say what the bot does right now: Status, Refusals, the two dip buyers, Positions, Traders, Audit and What was tested."""
+"""The pages that say what the bot does right now: Status, Refusals, the dip buyers, Positions, Traders, Audit and What was tested."""
 import json
 import os
 import re
@@ -16,10 +16,10 @@ from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
 from src.core.price_text import price_text
 from src.data import database as db, decision_journal, refusals, signal_log
 from src.notifications import telegram_bot
-from src.signals import index_dips
-from src.trading import crash_buyer, crash_report, index_dip_buyer
+from src.signals import index_dips, moments
+from src.trading import coin_dip_buyer, crash_buyer, crash_report, index_dip_buyer
 from src.ui.reporter import Reporter
-from src.ui.v2 import crash_page, dip_page, parts, refusal_report, state
+from src.ui.v2 import coin_dip_page, crash_page, dip_page, parts, refusal_report, state
 from src.ui.v2.app import _TEMPLATES_DIR, create_app
 from src.ui.v2.cache import invalidate
 from src.ui.v2.routers import audit, tested, traders
@@ -27,7 +27,7 @@ from src.ui.v2.trade_review import open_book
 from src.ui.v2.words import plain
 
 NOW = datetime.now(timezone.utc)
-PAGES = ("/running", "/refusals", "/crash-buyer", "/index-dip-buyer", "/positions", "/traders", "/audit", "/tested")
+PAGES = ("/running", "/refusals", "/crash-buyer", "/index-dip-buyer", "/coin-dip-buyer", "/positions", "/traders", "/audit", "/tested")
 
 
 @pytest.fixture(autouse=True)
@@ -470,6 +470,66 @@ def test_trouble_of_the_index_dip_buyer_is_seen_on_the_overview(client, changes,
     assert words in client.get("/").text and words in client.get("/index-dip-buyer").text
 
 
+# ── Coin dip buyer ───────────────────────────────────────────────
+
+def coin_dips(ago_s=20, **changes):
+    """The account with one coin held, one sold at a loss, and three that it looks at."""
+    now, path = int(time.time() * 1000), coin_dip_buyer.path_for()
+    hour = now // 3_600_000
+    coin_dip_buyer.CoinDipBuyer(path, 2_000.0, feed=None)
+    with sqlite3.connect(path) as file:
+        for name, value in {"value": 1_980, "seen_ms": now - ago_s * 1000, "done_hour": hour, "ranked_day": now // 86_400_000, **changes}.items():
+            file.execute(f"UPDATE account SET {name} = ?", (value,))
+        file.executemany("INSERT INTO coins VALUES (?, ?, ?, ?, ?)", [
+            (coin, price, week, distance, moments.expected(moments.Moment(week, distance)) if week else None)
+            for coin, price, week, distance in (("DOGE", .08, -.35, -.12), ("BTC", 90_000, .01, .002), ("ETH", 3_000, .02, .003), ("SOL", 100, None, None))])
+        file.executemany("INSERT INTO trades (coin, opened_ms, due_ms, week, distance, expected, quantity, entry_mid, entry, fees, closed_ms, exit_mid, exit, net) "
+                         "VALUES (?, ?, ?, ?, ?, .0231, ?, ?, ?, .05, ?, ?, ?, ?)", [
+                             ("ARB", now - 9e7, now - 4e6, -.33, -.15, 100, .5, .5, now - 4e6, .4, .4, -10.1),
+                             ("DOGE", now - 3e6, now + 8e7, -.35, -.12, 625, .081, .0811, None, None, None, None)])
+
+
+def test_the_coin_dip_buyer_shows_its_account_and_the_table_that_it_buys_by(client):
+    text = client.get("/coin-dip-buyer").text
+    assert "No account to show." in text and "What a buy brought within a day" in text and "No account" in client.get("/").text
+    coin_dips()
+    invalidate()
+    text = client.get("/coin-dip-buyer").text
+    for shown in ("$1,980.00", "-1.0% since", "$50.00", "1 of at most 20 coins", "Holds 1 coin", "0% won", "-20.20% on average", "The best of 3 coins",
+                  "Held until", "No buy", "-35% in a week, 12% below its average", "-$10.10 (-20.20%)", "Now: BTC, ETH\">", "<i>2</i>", "Coins that are there now"):
+        assert shown in text, shown
+    assert "Holds 1 coin" in client.get("/").text
+    coin_dip_buyer.path_for().write_text("not a database")
+    invalidate()
+    assert "No account to show." in client.get("/coin-dip-buyer").text
+
+
+@pytest.mark.parametrize("changes, words, tone", [
+    ({"ago_s": 600}, "Not running", "bad"), ({"stopped_ms": 5}, "Stopped for good", "bad"),
+    ({"done_hour": 5}, "No prices", "bad"), ({"done_hour": 0, "resumed_ms": 2**42}, "Loading prices", "neutral"),
+])
+def test_trouble_of_the_coin_dip_buyer_is_seen_on_the_overview(client, changes, words, tone):
+    coin_dips(**changes)
+    assert coin_dip_page.snapshot(coin_dip_buyer.path_for())["state"] == (words, tone)
+    assert words in client.get("/").text and words in client.get("/coin-dip-buyer").text
+
+
+def test_the_heat_map_is_the_table_that_decides():
+    seen = coin_dip_page.snapshot(None)["table"]
+    known = moments.table()
+    assert [[cell["gain"] for cell in cells] for _, cells in seen["rows"]] == known["long"]
+    assert {cell["shade"] for _, cells in seen["rows"] for cell in cells if cell["gain"] >= moments.LEAST} == {3}
+    assert all(cell["shade"] < 3 for _, cells in seen["rows"] for cell in cells if cell["gain"] < moments.LEAST)
+    assert [name for name, _ in seen["rows"]][:2] == ["Below −40%", "−40% to −30%"] and seen["distances"][5:8] == ["−2% to −1%", "−1% to 0%", "0% to +2%"]
+    assert seen["rows"][-1][0] == "Above +60%"
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_refusals_page_says_how_rare_good_moments_are(client, monkeypatch, on):
+    monkeypatch.setattr(config, "FIREWALL_MOMENT_RULE_ENABLED", on)
+    assert (f"That holds in {moments.table()['good']:.1%} of all hours" in client.get("/refusals").text) is on
+
+
 # ── Positions ────────────────────────────────────────────────────
 
 def hold(coin="BTC", side="long", entry=100.0, size=2.0, leverage=2.0):
@@ -771,7 +831,7 @@ def test_a_stop_of_real_orders_is_kept_and_shown(client):
 
 def test_the_tests_of_the_past_are_shown_with_their_numbers(client):
     page = client.get("/tested").text
-    assert "2 of 76" in page and "12 of 31" in page and "33%" in page
+    assert "2 of 77" in page and "12 of 31" in page and f"{moments.table()['good']:.1%}" in page and "It was 86%" in page
     for rule in tested.ENTRY_RULES["rows"]:
         assert str(rule["name"]).replace("'", "&#39;") in page, rule
         assert rule["used"] in tested.USED

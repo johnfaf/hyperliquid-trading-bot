@@ -205,6 +205,7 @@ class CopyTrader:
             risk=RiskParams(stop_loss_pct=0.04, take_profit_pct=0.20, risk_basis="roe"),
             context={
                 "features": {},
+                "expected_gain": signal.get("expected_gain"),
                 "atr_pct": signal.get("atr_pct"),
                 "volatility": signal.get("volatility"),
                 "confidence_inputs": signal.get("confidence_inputs") or {},
@@ -846,9 +847,9 @@ class CopyTrader:
         shadow_mode = rotation_enabled and rotation_dry_run
         for candidate in sorted(
             pending_entries,
-            key=lambda item: self.rotation_manager.candidate_score(
+            key=lambda item: (item["trade_signal"].context.get("expected_gain", 0.0), self.rotation_manager.candidate_score(
                 item["trade_signal"], regime_data=regime_data
-            ),
+            )),
             reverse=True,
         ):
             signal = candidate["signal"]
@@ -981,6 +982,7 @@ class CopyTrader:
                     continue
                 signal["confidence"] = trade_signal.confidence
                 signal["leverage"] = trade_signal.leverage
+                signal["expected_gain"] = trade_signal.context.get("expected_gain")
 
             # Retain local reductions as well as any tighter firewall sizing.
             try:

@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "partials/desk_macros.html" import icon, badge, money %}
+{% macro share(part, digits=1) %}{% set shown = (100 * part)|round(digits) %}{{ (("%+." if shown else "%.") ~ digits ~ "f%%")|format(shown or 0) }}{% endmacro %}
+{% macro percent(part) %}<span class="{{ 'tone-text-bad' if part < 0 else 'tone-text-good' }}">{{ share(part) }}</span>{% endmacro %}
+{% macro stood(at) %}{{ share(at.week, 0) }} in a week, {{ "%.0f%%"|format(100 * at.distance|abs) }} {{ "below" if at.distance < 0 else "above" }} its average{% endmacro %}
+{% block content %}
+{% set a = report.account %}
+{% set t = report.table %}
+<div class="desk-content">
+  <header class="desk-pagehead">
+    <div><div class="desk-kicker">{{ icon("chart", 15) }} The 50 most traded coins on Hyperliquid</div><h1>Coin dip buyer</h1>
+      <p class="desk-muted">Paper money. Buys a coin after a deep fall and sells it a day later &middot; <a class="desk-table-link" href="{{ report.guide }}" target="_blank" rel="noopener noreferrer">How it was tested</a></p></div>
+    <div class="desk-actions">{{ badge(*report.state) }}<time datetime="{{ report.updated.isoformat() }}">As of {{ report.updated.strftime("%H:%M UTC") }}</time>
+      <a href="/coin-dip-buyer" class="desk-icon-btn" title="Refresh" aria-label="Refresh">{{ icon("refresh") }}</a></div>
+  </header>
+  {% if not a %}
+  <section class="desk-panel"><p class="desk-decision-empty">No account to show. The main bot creates it unless COIN_DIP_BUYER_ENABLED is false, and backups open without it.</p></section>
+  {% else %}
+  <section class="desk-kpis" aria-label="Results">
+    <div><span>Account</span><strong>{{ money(a.value) }}</strong><small>{{ share(a.value / a.start - 1) }} since {{ a.started }} &middot; Lowest {{ share(a.lowest / a.start - 1) }}</small></div>
+    <div><span>In the market now</span><strong>{{ money(a.invested) }}</strong><small>{{ a.open }} of at most {{ report.places }} coins &middot; 2.5% of the account in each</small></div>
+    <div><span>Finished trades</span><strong>{{ a.closed }}</strong><small>{% if a.closed %}{{ "{:.0%}".format(a.won / a.closed) }} won &middot; {{ share(a.average, 2) }} on average{% else %}Often none for weeks, then many on one day{% endif %}</small></div>
+    <div><span>Next decision</span><strong>{{ "None" if a.stopped_ms else a.next }}</strong><small>{{ "Stopped for good" if a.stopped_ms else "UTC, as at every full hour" }}</small></div>
+  </section>
+  {% if report.state[1] == "bad" %}
+  <section class="desk-panel"><p class="desk-decision-empty">
+    {% if a.state == "not running" %}It does not run, or the exchange sends no prices. Last look: {{ a.seen or "never" }} UTC. {% endif %}
+    {% if a.state == "stuck" %}The exchange did not send all it needs for its last decision. It keeps asking, and trades when it has it. {% endif %}
+    {% if a.stopped_ms %}It buys nothing more, after its loss limit or the close command.{% endif %}</p></section>
+  {% endif %}
+  <section class="desk-panel" id="coin-now">
+    <div class="desk-panel-heading"><div><h2>Closest to a buy</h2><p>{% if a.coins %}The best of {{ a.looked_at }} coins at {{ a.decided }} UTC. It buys when a day is expected to bring {{ share(report.least) }} or more, after costs{% else %}It loads the prices of the last month first{% endif %}</p></div></div>
+    {% if a.coins %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Closest to a buy">
+      <table class="desk-table review-table"><thead><tr><th scope="col">Coin</th><th scope="col">Price</th><th scope="col">In a week</th><th scope="col">From its 20-hour average</th><th scope="col">A day is expected to bring</th><th scope="col">Now</th></tr></thead>
+        <tbody>{% for c in a.coins %}
+          <tr><th scope="row">{{ c.coin }}</th><td>{{ "%g"|format(c.price) if c.price else "None" }}</td><td>{{ share(c.week) }}</td><td>{{ share(c.distance) }}</td><td>{{ percent(c.expected) }}</td>
+            <td>{{ "Held until " ~ c.until if c.until else "Good moment" if c.expected >= report.least else "No buy" }}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>{% endif %}
+  </section>
+  <section class="desk-panel" id="coin-trades">
+    <div class="desk-panel-heading"><div><h2>Trades</h2><p>Newest first &middot; Results after fees and funding</p></div></div>
+    {% if a.trades %}
+    <div class="desk-table-scroll" tabindex="0" aria-label="Trades">
+      <table class="desk-table review-table"><thead><tr><th scope="col">Bought (UTC)</th><th scope="col">Coin</th><th scope="col">Why</th><th scope="col">Expected</th><th scope="col">Amount</th><th scope="col">Price</th><th scope="col">Sold (UTC)</th><th scope="col">Result</th></tr></thead>
+        <tbody>{% for t in a.trades %}
+          <tr><td>{{ t.opened }}</td><th scope="row">{{ t.coin }}</th><td>{{ stood(t) }}</td><td>{{ share(t.expected) }}</td><td>{{ money(t.dollars) }}</td><td>{{ "%g"|format(t.entry) }}</td><td>{{ t.closed or "At " ~ t.due }}</td>
+            <td>{% if t.closed_ms %}<span class="{{ 'tone-text-bad' if t.net < 0 else 'tone-text-good' }}">{{ money(t.net, true) }} ({{ share(t.net / t.dollars, 2) }})</span>{% else %}Open{% endif %}</td></tr>
+        {% endfor %}</tbody></table>
+    </div>
+    {% else %}<p class="desk-decision-empty">No trade yet.</p>{% endif %}
+  </section>
+  {% endif %}
+  <section class="desk-panel" id="coin-table">
+    <div class="desk-panel-heading"><div><h2>What a buy brought within a day</h2><p>On average after costs, from {{ "{:,}".format(t.hours) }} hours of {{ t.coins }} coins, {{ t.from }} to {{ t.to }}. Each row is a change within a week, each column a distance from the average price of the last 20 hours</p></div></div>
+    <div class="desk-table-scroll" tabindex="0" aria-label="What a buy brought within a day">
+      <table class="heat-table"><thead><tr><td></td>{% for name in t.distances %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for week, cells in t.rows %}
+          <tr><th scope="row">{{ week }}</th>{% for c in cells %}<td class="heat{{ c.shade }}" title="{{ c.where }}: {{ share(c.gain, 2) }}, seen in {{ c.weeks }} different weeks{% if c.coins %}. Now: {{ c.coins|join(", ") }}{% endif %}">{{ share(c.gain) }}{% if c.coins %}<i>{{ c.coins|length }}</i>{% endif %}</td>{% endfor %}</tr>
+        {% endfor %}</tbody></table>
+    </div>
+    <ul class="heat-legend" aria-label="Colors">
+      <li><i class="heat-2"></i>Lost 0.5% or more</li><li><i class="heat-1"></i>Lost 0.1%</li><li><i class="heat0"></i>About nothing</li><li><i class="heat1"></i>Brought 0.1%</li><li><i class="heat2"></i>0.5%</li><li><i class="heat3"></i>{{ "%.1f%%"|format(100 * report.least) }}: it buys</li>{% if a and a.coins %}<li><i class="heat0"><i>3</i></i>Coins that are there now</li>{% endif %}
+    </ul>
+    <p class="desk-decision-empty">The main account goes by the same table: it refuses every idea that promises less than {{ share(report.least) }}. Shorts never reach that, the best moment for one brought {{ share(t.best_short) }}. The table is right on average over years, not for a single trade: of the moments that it calls good, 57% won.</p>
+  </section>
+</div>
+{% endblock %}

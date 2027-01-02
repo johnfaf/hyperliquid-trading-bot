@@ -2,16 +2,21 @@
 Dynamic risk policy engine.
 
 Works out stop-loss, take-profit, trailing and time limit of one trade from how much the coin moves, the phase of the
-market, how sure the signal is, and which way funding is paid.
+market, how sure the signal is, and which way funding is paid.  A trade that the next day is expected to pay for, which
+only happens after a deep fall, is held for that day instead (src/signals/moments.py).
 """
 
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Dict, Iterable, Optional
 
+from src.signals.moments import HOLD_HOURS, expected_for
 from src.signals.signal_schema import SignalSource, TradeSignal
+
+DAY_STOP, DAY_TARGET = 0.25, 1.0    # Of the price, for a trade that is held for a day: only there for the extremes
+_NEVER = 99.0
 
 
 @dataclass
@@ -34,6 +39,14 @@ class ResolvedRiskPolicy:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+    def for_a_day(self, gain: float) -> "ResolvedRiskPolicy":
+        """Hold until the day is over.  Every tighter stop that was tested sold into the fall, before the recovery."""
+        return replace(
+            self, stop_roe_pct=DAY_STOP, take_profit_roe_pct=DAY_TARGET, reward_multiple=DAY_TARGET / DAY_STOP,
+            time_limit_hours=float(HOLD_HOURS), breakeven_at_r=_NEVER, trail_after_r=_NEVER, trailing_enabled=False,
+            rationale=[f"held for a day: {gain:+.1%} on average after such a fall"],
+        )
 
     def apply_to_signal(self, signal: TradeSignal) -> TradeSignal:
         adjusted = copy.deepcopy(signal)
@@ -80,6 +93,8 @@ class RiskPolicyEngine:
                 f"Invalid rr_mode={raw_mode!r}.  Expected one of {sorted(self.RR_MODES)}."
             )
         self.rr_mode = raw_mode
+        # From this expected gain on, a trade is held for a day.  None: never.
+        self.min_expected_gain = cfg.get("min_expected_gain")
         self.fixed_r_target = float(cfg.get("fixed_r_target", 5.0))
         self.hybrid_min_r_floor = float(cfg.get("hybrid_min_r_floor", 5.0))
         self.short_caution_enabled = bool(cfg.get("short_caution_enabled", True))
@@ -425,7 +440,15 @@ class RiskPolicyEngine:
             return signal
 
         resolved = self.resolve(signal, regime_data=regime_data)
-        adjusted = resolved.apply_to_signal(signal)
+        gain = None
+        if self.min_expected_gain is not None:
+            gain = (signal.context or {}).get("expected_gain")      # the firewall's own number, if it was asked first
+            gain = expected_for(signal) if gain is None else gain
+        if gain is not None and gain >= self.min_expected_gain:
+            adjusted = resolved.for_a_day(gain).apply_to_signal(signal)
+            adjusted.risk.risk_basis = "price"      # the firewall lowers the leverage afterwards, and the stop stays
+        else:
+            adjusted = resolved.apply_to_signal(signal)
         adjusted.context["risk_policy"]["policy_version"] = "dynamic_v1"
         return adjusted
 

@@ -81,7 +81,7 @@ Since 2013 it held something on 31% of all days, and then on average 59% of the 
 ## Follow it
 
 The main bot runs it in the background with $2,000 of paper money. There is nothing to install: it starts with the first
-version that has it. The dashboard shows the account, what each rule sees and every trade on the page **Dip Buyer**.
+version that has it. The dashboard shows the account, what each rule sees and every trade on the page **Index Dips**.
 The same on the server:
 
 ```bash

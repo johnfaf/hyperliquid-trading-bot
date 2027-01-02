@@ -350,6 +350,20 @@ class HyperliquidResearchBot:
                 self._startup_background_task_names.append("bg-index-dip-buyer")
             except Exception as exc:
                 self.logger.warning("Index dip buyer not started: %s", exc)
+        if config.COIN_DIP_BUYER_ENABLED:
+            try:
+                from src.trading import coin_dip_buyer
+
+                self.task_runner.register(
+                    "bg-coin-dip-buyer",
+                    coin_dip_buyer.CoinDipBuyer(coin_dip_buyer.path_for(), config.COIN_DIP_BUYER_BALANCE).tick,
+                    interval_seconds=20,
+                    max_retries=10,
+                )
+                health_registry.register("bg-coin-dip-buyer", affects_trading=False)
+                self._startup_background_task_names.append("bg-coin-dip-buyer")
+            except Exception as exc:
+                self.logger.warning("Coin dip buyer not started: %s", exc)
 
         from src.analysis import refused_signals
 

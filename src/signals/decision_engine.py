@@ -194,9 +194,12 @@ class DecisionEngine:
             qualified = [s for s in scored if _ev_ok(s)]
             disqualified = [s for s in scored if not _ev_ok(s)]
         else:
-            scored.sort(key=lambda x: x["_composite_score"], reverse=True)
-            qualified = [s for s in scored if s["_composite_score"] >= self.min_decision_score]
-            disqualified = [s for s in scored if s["_composite_score"] < self.min_decision_score]
+            # A moment that pays (SignalProcessor) counts for more than any score.
+            def _good_enough(x):
+                return x.get("_good_moment") or x["_composite_score"] >= self.min_decision_score
+            scored.sort(key=lambda x: (x.get("_good_moment", False), x["_composite_score"]), reverse=True)
+            qualified = [s for s in scored if _good_enough(s)]
+            disqualified = [s for s in scored if not _good_enough(s)]
 
         # ─── Portfolio correlation / net-exposure cap (algo #7) ─────
         ranked_refs = {s.get("_coverage_ticket") for s in qualified}

@@ -16,11 +16,12 @@ and collects results. `COPY_TRADER_ENABLED=false` switches it off.
 4. It copies the best of those with at least 10 (`TRADER_MIN_CLOSED_TRADES`) finished positions and a profit in that
    test. The minute scan watches the first 10 (`COPY_TRADER_SCAN_TOP_N`), a live feed the next 10.
 
-A copy opens when the wallet goes into a coin. When the bot looks at a wallet for the first time (after a start, or when
-the daily search has found it), it treats what the wallet already holds the same way. Each scan opens only the best new
-copy (`COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE`); the others are not offered again. A copy closes at the bot's own stop,
-target or time limit, or when the wallet closes or halves its position. The Traders page shows the test of every wallet,
-and you can leave one out by hand.
+A copy opens when the wallet goes into a coin. Since January 2027 that also has to happen at a
+[good moment](coin-dip-buyer.md#the-main-account-uses-the-same-table), and the copy is held for up to a day. When the bot
+looks at a wallet for the first time (after a start, or when the daily search has found it), it treats what the wallet
+already holds the same way. Each scan opens only the best new copy (`COPY_TRADER_MAX_NEW_TRADES_PER_CYCLE`); the others
+are not offered again. A copy closes at the bot's own stop, target or time limit, or when the wallet closes or halves its
+position. The Traders page shows the test of every wallet, and you can leave one out by hand.
 
 ## What the test showed
 

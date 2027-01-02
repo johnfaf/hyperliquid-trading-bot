@@ -845,9 +845,10 @@ class PaperTrader:
                         )
                         continue
 
-                # Trade memory lookup — check similar past trades
+                # Trade memory lookup — check similar past trades, which were sold by tight stops: they say nothing
+                # about a trade that is held for a day
                 memory_result, one_try = None, False
-                if self.trade_memory:
+                if self.trade_memory and "expected_gain" not in trade_signal.context:
                     try:
                         memory_result = self.trade_memory.find_similar(
                             features=sig.get("features", {}),
@@ -965,7 +966,7 @@ class PaperTrader:
         max_executable = max(0, int(getattr(config, "PAPER_EXECUTION_MAX_TRADES_PER_CYCLE", 3) or 3))
         for candidate in sorted(
             rotation_candidates,
-            key=lambda item: float(item.get("quality_score", 0.0) or 0.0),
+            key=lambda item: (item["trade_signal"].context.get("expected_gain", 0.0), float(item["quality_score"] or 0.0)),
             reverse=True,
         ):
             if max_executable > 0 and len(executed) >= max_executable:
@@ -1308,8 +1309,8 @@ class PaperTrader:
         strategy_type = strategy.get("strategy_type", strategy.get("type", ""))
         score = strategy.get("current_score", 0)
 
-        # Only trade strategies with decent scores
-        if score < 0.3:
+        # Only trade strategies with decent scores, unless the moment itself pays (SignalProcessor)
+        if score < 0.3 and not strategy.get("_good_moment"):
             strategy["_decision_skip_reason"] = f"score_too_low: {score:.2f} < 0.30"
             return None
 

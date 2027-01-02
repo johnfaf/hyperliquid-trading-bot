@@ -29,7 +29,7 @@ The bot runs on three clocks:
 - **Every 15 minutes:** reads the market phase of each coin, scores strategies, and sends every idea through the [signal pipeline](#signal-pipeline).
 - **Once a day:** goes through the exchange's leaderboard, looks at the 500 best wallets that trade as much as a person can, tests what copying each would have paid, and works out how they trade. Copies have [not made a profit](docs/copying-wallets.md) so far.
 
-Most ideas are refused, on purpose. Each one has to pass checks on its data, its size, the limits for losses and open trades, waiting times, funding, and the coin's own trend. [Which price rules are used, and how they did on real prices since 2020](docs/entry-rules.md). Every refusal has a name: the dashboard page **Refusals** counts them and shows an hour later whether each kind was right.
+Nearly all ideas are refused, on purpose: trades at most moments [lost money on real prices since 2020](docs/coin-dip-buyer.md#the-main-account-uses-the-same-table). An idea passes at a good moment only, which means after a deep fall, and then it is held for a day. Before that it has to pass checks on its data, its size, the limits for losses and open trades, waiting times, funding, and [the coin's own trend](docs/entry-rules.md). Every refusal has a name: the dashboard page **Refusals** counts them and shows a day later whether each kind was right.
 
 ## Dashboard
 
@@ -41,14 +41,14 @@ It starts with the bot at `http://127.0.0.1:8080`. `DASHBOARD_AUTH_TOKEN` is wha
 | Status | Every part of the bot: whether it works right now, and what it waits for |
 | Refusals | Why ideas did not become trades, and whether refusing them was right |
 | Positions, Trades | Open and closed trades, with the reasons to open and close each |
-| Crash Buyer, Dip Buyer, Rewards, Stock Pilot | The accounts that trade by rules of their own |
+| Crash Buyer, Index Dips, Coin Dips, Rewards, Stock Pilot | The accounts that trade by rules of their own |
 | Sources, Traders | Where ideas come from, how each source did, and which wallets are followed |
 | Audit | Every single decision, step by step |
 | Settings | What is switched on |
 
 ## Email Alarm
 
-The bot cannot tell you that its own server is down. A free account at [Healthchecks.io](https://healthchecks.io) can: you get an email when nothing was heard from the bot for an hour, and when it hangs or its index dip buyer cannot do its job.
+The bot cannot tell you that its own server is down. A free account at [Healthchecks.io](https://healthchecks.io) can: you get an email when nothing was heard from the bot for an hour, and when it hangs or one of its dip buyers cannot do its job.
 
 - [How to set it up, and **what to do when you get one**](docs/email-alarm.md)
 
@@ -64,6 +64,12 @@ It passes the [strategy check](docs/strategy-check.md): it buys market-wide cras
 The second strategy that passes the [strategy check](docs/strategy-check.md): it buys falls of the S&P 500 and the Nasdaq-100 on Hyperliquid at the close of the US stock market, and sells a day or a few days later. The main bot runs it, on paper only.
 
 - [Its rules, how it was tested, and how to follow it](docs/index-dip-buyer.md)
+
+## Coin Dip Buyer
+
+It buys a coin after a deep fall and sells it a day later. That is the one kind of trade that paid when all decisions of the main bot were measured on real prices. It has earned money in most years since 2021 but nothing in the last half year, and it fails the strict check, so it trades on paper only. The main bot runs it.
+
+- [Its rule, how it was tested, and how to follow it](docs/coin-dip-buyer.md)
 
 ## Reward Offers on Polymarket
 
@@ -128,6 +134,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── alpha_arena.py           # Rules of the former Arena, for tests only
 │   │   ├── crash_dips.py            # When to buy a market-wide crash
 │   │   ├── index_dips.py            # When to buy a fall of the S&P 500 or the Nasdaq-100
+│   │   ├── moments.py               # What a trade at a moment like this one brought since 2020
 │   │   └── polymarket_offers.py     # Where to rest offers that earn Polymarket's rewards
 │   ├── trading/
 │   │   ├── paper_trader.py          # The paper account
@@ -140,6 +147,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── crash_orders.py          # The same with orders on Hyperliquid
 │   │   ├── crash_lock.py            # When it may use real money
 │   │   ├── index_dip_buyer.py       # Paper account that buys falls of the two stock indices
+│   │   ├── coin_dip_buyer.py        # Paper account that buys coins after a deep fall
 │   │   ├── polymarket_rewards.py    # Practice account that earns Polymarket's rewards
 │   │   ├── live_trader.py           # Real orders of the main bot
 │   │   └── scaling_tiers.py         # Steps from small to larger real orders
@@ -148,6 +156,7 @@ Polymarket pays every day for offers that just stand there. The main bot earns s
 │   │   ├── simulator.py             # One market for all tests: fills, exits, costs, funding
 │   │   ├── strategy_check.py        # Pass or fail for a strategy
 │   │   ├── index_dip_check.py       # The same for the index dip buyer, on prices since 2003
+│   │   ├── moment_study.py          # The same for the coin dip buyer, and the table that it buys by
 │   │   ├── history.py               # Checked 5-minute prices and funding since 2020
 │   │   ├── backtester.py            # Replays the fills of wallets
 │   │   └── replay/                  # Runs the whole bot on stored prices
@@ -193,6 +202,11 @@ python -m scripts.crash_buyer real-check           # What real money is still wa
 python -m scripts.index_dip_buyer status
 python -m scripts.index_dip_buyer check            # Put its rules through the strategy check, on prices since 2003
 python -m scripts.index_dip_buyer close            # Sell everything and stop for good
+
+# Buys coins after a deep fall, on paper. Runs inside the bot. See docs/coin-dip-buyer.md
+python -m scripts.coin_dip_buyer status
+python -m scripts.coin_dip_buyer check             # Put its rule through the strategy check, on prices since 2020
+python -m scripts.coin_dip_buyer close             # Sell everything and stop for good
 
 # Polymarket's rewards for resting offers, with practice money. Runs inside the bot. See docs/polymarket-rewards.md
 python -m scripts.polymarket_rewards status
@@ -305,6 +319,9 @@ Decision Firewall (multi-gate validation)
   │  Direction: not against the coin's own trend · no short after a
   │        steep fall · strategies rest in a phase that does not suit
   │        them
+  │  Moment: only after a fall deep enough that such a trade brought
+  │        1.5% within a day. Then it is held for that day, and
+  │        nobody asks for the source's results or confidence
   │  Sources: trades per day · smaller size until 30 trades have
   │        finished · a pause when they clearly lost money, with one
   │        small try a day
@@ -377,6 +394,8 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `CRASH_BUYER_BALANCE` | `2000` | Starting balance of that account |
 | `INDEX_DIP_BUYER_ENABLED` | `true` | Buy falls of the S&P 500 and the Nasdaq-100 in a paper account of its own. See [docs/index-dip-buyer.md](docs/index-dip-buyer.md) |
 | `INDEX_DIP_BUYER_BALANCE` | `2000` | Starting balance of that account |
+| `COIN_DIP_BUYER_ENABLED` | `true` | Buy coins after a deep fall in a paper account of its own. See [docs/coin-dip-buyer.md](docs/coin-dip-buyer.md) |
+| `COIN_DIP_BUYER_BALANCE` | `2000` | Starting balance of that account |
 | `POLYMARKET_REWARDS_ENABLED` | `true` | Earn Polymarket's rewards for resting offers with practice money. See [docs/polymarket-rewards.md](docs/polymarket-rewards.md) |
 | `POLYMARKET_REWARDS_BALANCE` | `2000` | Practice money of that account |
 | `DASHBOARD_AUTH_TOKEN` | _(none)_ | What you type to sign in to the dashboard. Without one nobody gets in |
@@ -402,6 +421,7 @@ DISCOVERY_CYCLE_INTERVAL = 86400     # 24h  (env: DISCOVERY_CYCLE_INTERVAL)
 | `FIREWALL_CANARY_MODE` | `false` | Enable firewall canary constraints |
 | `FIREWALL_CANARY_MAX_POSITIONS` | `2` | Max open positions enforced when firewall canary mode is on |
 | `FIREWALL_AGGREGATE_EXPOSURE_FLOOR_USD` | `5000` | Absolute $ floor for the leveraged-notional exposure cap so a tiny live wallet isn't structurally deadlocked (margin cap stays the real capital-at-risk control) |
+| `FIREWALL_MOMENT_RULE_ENABLED` | `true` | Let the main account trade only at moments after which such a trade brought at least 1.5% within a day. See [why](docs/coin-dip-buyer.md#the-main-account-uses-the-same-table) |
 | `FIREWALL_MARKET_READ_USES_OPTIONS_FLOW` | `true` | Let an idea that comes from what options traders pay, and that is sure enough, go against the coin's own trend |
 | `SOURCE_POLICY_JUDGE_AFTER_TRADES` | `30` | So many finished trades it takes before the results of a source decide whether it may go on. See [past results](docs/entry-rules.md#past-results) |
 | `FIREWALL_RECENT_SIDE_BLOCK_MAX_HOURS` | `24` | What is paused for past losses (a source, copying, trades like earlier ones) may try one paper trade of half the size after this many hours without such a trade; 0 = never, and never with real money |

@@ -4,6 +4,7 @@
 
 - [Crash buyer](crash-buyer.md): buys market-wide crashes, and passes the check. How it works, test orders, the email alarm, real money.
 - [Index dip buyer](index-dip-buyer.md): buys falls of the S&P 500 and the Nasdaq-100 on paper, and passes the check.
+- [Coin dip buyer](coin-dip-buyer.md): buys coins after a deep fall on paper, and why the main account trades at such moments only. Not proven yet.
 - [Entry rules](entry-rules.md): why an idea is refused (price, past results, costs), and how these rules did on real prices since 2020.
 - [Copying wallets](copying-wallets.md): whom the bot copies, and why that stays on paper.
 - [Reward offers on Polymarket](polymarket-rewards.md): earns Polymarket's daily rewards with practice money.

@@ -16,7 +16,7 @@ STATES = {"not running": ("Not running", "bad"), "stopped": ("Stopped for good",
           "starting": ("Loading prices", "neutral"), "fee": ("Fee too high to buy", "warn")}
 
 
-def _utc(ms, shape="%Y-%m-%d %H:%M"):
+def utc(ms, shape="%Y-%m-%d %H:%M"):
     return ms and datetime.fromtimestamp(ms / 1000, timezone.utc).strftime(shape)
 
 
@@ -45,11 +45,11 @@ def snapshot(path: Path | None) -> dict:
         page["state"] = STATES.get(account["state"], waits)
         held = [trade for trade in account["trades"] if not trade["closed_ms"]]
         account.update(
-            started=_utc(account["started_ms"], "%Y-%m-%d"), seen=_utc(account["seen_ms"]), next=_utc(account["next_ms"], "%a %d %b, %H:%M"),
+            started=utc(account["started_ms"], "%Y-%m-%d"), seen=utc(account["seen_ms"]), next=utc(account["next_ms"], "%a %d %b, %H:%M"),
             invested=sum(trade["quantity"] * market["price"] for trade in held for market in account["markets"] if market["market"] == trade["market"]))
         for market in account["markets"]:
             market.update(sees=_sees(market), until=[trade["until"] for trade in held if trade["market"] == market["market"]])
         for trade in account["trades"]:
-            trade.update(opened=_utc(trade["opened_ms"]), closed=_utc(trade["closed_ms"]), dollars=trade["quantity"] * trade["entry"])
+            trade.update(opened=utc(trade["opened_ms"]), closed=utc(trade["closed_ms"]), dollars=trade["quantity"] * trade["entry"])
         account["trades"] = account["trades"][::-1][:SHOWN_TRADES]
     return page

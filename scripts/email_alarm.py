@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Get an email when the main bot stops or hangs, or when its index dip buyer cannot do its job.
+"""Get an email when the main bot stops or hangs, or when one of its dip buyers cannot do its job.
 
     python -m scripts.email_alarm     # Shows whether it works, and sets it up
 

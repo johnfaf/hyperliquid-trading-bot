@@ -1,4 +1,4 @@
-"""What the main bot tells its email alarm: whether it still works, and with it the index dip buyer.
+"""What the main bot tells its email alarm: whether it still works, and with it the two dip buyers.
 
 This runs in a thread of its own.  When the main loop hangs, nothing else notices: the other parts go on, and so does
 the dashboard.  When the whole bot is down, the alarm falls silent, and that causes an email too.
@@ -15,7 +15,7 @@ from src.core.email_alarm import MINUTE_MS, Alarm, utc
 from src.core.health_registry import SubsystemHealthRegistry, SubsystemState
 from src.data import database as db
 from src.data.hyperliquid_client import get_all_mids
-from src.trading import index_dip_buyer
+from src.trading import coin_dip_buyer, index_dip_buyer
 
 GUIDE = "https://github.com/johnfaf/hyperliquid-trading-bot#email-alarm"   # Short, or phones shrink the whole email
 HOUR_MS = 60 * MINUTE_MS
@@ -23,6 +23,9 @@ DAY_MS = 24 * HOUR_MS
 LATE_MS = 15 * MINUTE_MS      # Without a good round or a price.  A round takes seconds or a few minutes
 FAILED_MS = 15 * MINUTE_MS    # A part that keeps failing is started again after a while, and looks well for some minutes
 MIN_FREE = 2e9                # Bytes on the disk.  Everything on the server stops when it is full
+# The accounts that run inside the bot, the setting that switches each one on, and what it acts on
+BUYERS = (("the index dip buyer", "INDEX_DIP_BUYER_ENABLED", index_dip_buyer, "the last close of the stock market"),
+          ("the coin dip buyer", "COIN_DIP_BUYER_ENABLED", coin_dip_buyer, "the prices of the last hour"))
 
 
 def alarm() -> Alarm:
@@ -52,19 +55,19 @@ class BotAlarm:
         Trouble that can last counts for a day.  The alarm goes off only once, so after that it must be quiet again, or
         nobody would hear that the bot itself is down.
         """
-        path = index_dip_buyer.path_for()
-        dips = index_dip_buyer.status(path, now) if config.INDEX_DIP_BUYER_ENABLED and path.exists() else None
-        wrong = {what: (details, lasts) for what, details, lasts in self._wrong(now, dips)}
+        buyers = {name: buyer.status(buyer.path_for(), now) if buyer.path_for().exists() else None
+                  for name, switch, buyer, _ in BUYERS if getattr(config, switch)}
+        wrong = {what: (details, lasts) for what, details, lasts in self._wrong(now, buyers)}
         self._since = {what: self._since.get(what, now) for what in wrong}
         told = [what for what, (_, lasts) in wrong.items() if lasts and now >= self._since[what] + DAY_MS]
         for what, (details, _) in wrong.items():
             if what not in told:
                 return f"{what}: {details}" if details else what, ""
         count = len(db.get_open_paper_trades())
-        held = f"{count} paper trade{'s' * (count != 1)}" + (f", and the index dip buyer holds {dips['open']}" if dips else "")
-        return "", held + (f". You know already that {' and that '.join(told)}" if told else "")
+        held = [f"{count} paper trade{'s' * (count != 1)}", *(f"{name} {buyer['open']}" for name, buyer in buyers.items() if buyer)]
+        return "", ", ".join(held) + (f". You know already that {' and that '.join(told)}" if told else "")
 
-    def _wrong(self, now: int, dips: Optional[Mapping[str, Any]]) -> Iterator[Tuple[str, str, bool]]:
+    def _wrong(self, now: int, buyers: Mapping[str, Optional[Mapping[str, Any]]]) -> Iterator[Tuple[str, str, bool]]:
         """(What, details, whether it can last), the worst first."""
         if get_all_mids():
             self._priced = now
@@ -75,19 +78,20 @@ class BotAlarm:
         last = self._trading_round or self._started
         if now > last + 2 * config.TRADING_CYCLE_INTERVAL * 1_000 + LATE_MS:
             yield "it cannot look for new trades", f"no good look since {utc(last)}", False
-        if config.INDEX_DIP_BUYER_ENABLED:
-            if not dips:
-                yield "the index dip buyer has not started", "", False
-            elif dips["state"] == "not running":
-                yield "the index dip buyer does not look at its markets any more", "", False
-            elif now // HOUR_MS > dips["hour"] + 1:
-                yield "the index dip buyer gets no answer from the exchange", "", False
-            elif dips["state"] == "stuck":
-                yield "the index dip buyer could not act on the last close of the stock market", "", False
-            if dips and dips["stopped_ms"]:
-                yield "the index dip buyer has stopped for good, by its loss limit or the close command", "", True
-            elif dips and dips["state"] == "fee":
-                yield "the index dip buyer buys nothing, because an order there costs too much now", "", True
+        acts_on = {name: what for name, _, _, what in BUYERS}
+        for name, buyer in buyers.items():
+            if not buyer:
+                yield f"{name} has not started", "", False
+            elif buyer["state"] == "not running":
+                yield f"{name} does not look at its markets any more", "", False
+            elif now // HOUR_MS > buyer["hour"] + 1:
+                yield f"{name} gets no answer from the exchange", "", False
+            elif buyer["state"] == "stuck":
+                yield f"{name} could not act on {acts_on[name]}", "", False
+            if buyer and buyer["stopped_ms"]:
+                yield f"{name} has stopped for good, by its loss limit or the close command", "", True
+            elif buyer and buyer["state"] == "fee":
+                yield f"{name} buys nothing, because an order there costs too much now", "", True
         free = shutil.disk_usage(Path(config.DB_PATH).resolve().parent).free
         if free < MIN_FREE:
             yield "the disk is nearly full", f"{free / 1e9:.1f} GB left", True

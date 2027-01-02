@@ -523,7 +523,7 @@ class RegimeDetector:
                         "close": float(c.get("c", 0)),
                         "volume": float(c.get("v", 0)),
                     }
-                    for c in candles
+                    for c in candles[-hourly_inputs.NUMBER_HOURS - 1:]     # the last one is still running
                 ]
         except Exception as e:
             logger.debug(f"Candle fetch for {coin}: {e}")
