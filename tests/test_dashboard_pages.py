@@ -257,12 +257,15 @@ def test_the_email_alarm_says_whether_it_works_and_never_its_address(client, tmp
 
 def test_a_source_shows_what_its_ideas_became(client):
     running("options_flow")
+    running("decision_firewall")
+    assert row("Safety rules")["now"] == "No idea to judge in the last 24 hours."
     refuse("Low confidence 14% < 40%", source="options_flow")
     refuse("Low confidence 31% < 40%", source="options_flow")
     refuse(None, source="options_flow", trade=5)
     refuse("Low confidence 14% < 40%", source="options_flow", hours_ago=30)
     seen = row("Options traders")
     assert (seen["ideas"], seen["trades"], seen["refused"]) == (3, 1, "Too little confidence")
+    assert row("Safety rules")["now"] == "1 of 3 ideas became paper trades in the last 24 hours."
 
 
 def test_the_first_wallet_search_is_not_called_the_last():

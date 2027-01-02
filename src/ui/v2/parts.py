@@ -137,10 +137,10 @@ def _other_exchanges(bot, facts):
 
 
 def _rules(bot, facts):
-    stats = bot.firewall.get_stats()
-    if not stats["total_signals"]:
-        return WAITING, "No idea to judge since the start."
-    return ON, f"Let {stats['passed']} of {many(stats['total_signals'], 'idea')} through since the start."
+    seen = facts["decided"]
+    if not seen.get("total"):
+        return WAITING, "No idea to judge in the last 24 hours."
+    return ON, f"{seen['executed']} of {many(seen['total'], 'idea')} became paper trades in the last 24 hours."
 
 
 def _second_look(bot, facts):
@@ -316,7 +316,7 @@ def snapshot() -> dict:
     now, path, bot = datetime.now(timezone.utc), Path(config.DB_PATH), get_components()
     health = bot.health_registry.get_all() if bot.health_registry else {}
     facts = _facts(path, bot.data_source_registry.snapshot() if bot.data_source_registry else {}, time.time())
-    decided = decision_journal.summarize_recent_decisions(hours=24)
+    decided = facts["decided"] = decision_journal.summarize_recent_decisions(hours=24)
     sources = {row["source"]: row for row in decided.get("by_source", ())}
     def row(name, what, record, how):
         state, text = _look(bot, health, facts, record, how)
