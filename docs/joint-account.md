@@ -103,7 +103,8 @@ index dip buyer cannot, so for now only the third line of the second table above
    similar names, so check that the address ends in `10df303`.
 3. **Click "Deposit",** type `1000` and confirm. The money comes from your Perps balance. If yours is under Spot, transfer
    it to Perps first.
-4. **Start the crash buyer** [as its guide says](crash-buyer.md#start-it), and let it count with $2,000.
+4. **Start the crash buyer** [as its guide says](crash-buyer.md#start-it). As the amount, type what both halves are worth
+   together, so `2000`. It takes at most twice what is left in its account.
 5. **Look at both once a month.** If less than 40% or more than 60% of your money is in the pool, bring it back to half.
    Take money away from the crash buyer only while it holds nothing.
 
